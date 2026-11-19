@@ -361,6 +361,12 @@
       "Theta": 0
     },
     {
+      "Name": "ChoThangMay_T2",
+      "X": -0.9,
+      "Y": -2.93,
+      "Theta": 0
+    },
+    {
       "Name": "Positioning Point",
       "X": -1.08,
       "Y": -2.86,
@@ -368,6 +374,12 @@
     },
     {
       "Name": "TrongThangMay",
+      "X": -3.44,
+      "Y": -2.1,
+      "Theta": 0
+    },
+    {
+      "Name": "TrongThangMay_T2",
       "X": -3.44,
       "Y": -2.1,
       "Theta": 0

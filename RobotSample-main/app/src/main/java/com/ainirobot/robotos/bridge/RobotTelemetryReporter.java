@@ -94,6 +94,14 @@ public class RobotTelemetryReporter {
         }
     };
 
+    public void setEstimated(boolean estimated) {
+        mIsEstimated = estimated;
+    }
+
+    public boolean isEstimated() {
+        return mIsEstimated;
+    }
+
     public RobotTelemetryReporter(RobotBridgeServer server) {
         this.mServer = server;
     }
@@ -301,8 +309,11 @@ public class RobotTelemetryReporter {
             boolean isEstimated = mIsEstimated;
             try {
                 if (RobotApi.getInstance().isApiConnectedService()) {
-                    isEstimated = RobotApi.getInstance().isRobotEstimate();
-                    mIsEstimated = isEstimated;
+                    boolean coreEst = RobotApi.getInstance().isRobotEstimate();
+                    if (coreEst) {
+                        mIsEstimated = true;
+                    }
+                    isEstimated = mIsEstimated;
                 }
             } catch (Throwable ignored) {
             }

@@ -2826,6 +2826,10 @@
                                                 Content="📍 Tại Điểm Chờ" Style="{StaticResource CyberButton}" Background="#0284C7" FontSize="10" Padding="8,4" Margin="0,0,6,0"
                                                 ToolTip="1-Chạm: Khôi phục định vị tức thì khi robot đang ở Điểm Chờ ban đầu" />
 
+                                        <Button Command="{Binding RelocalizeAtStationCommand}" CommandParameter="TrongThangMay"
+                                                Content="🛗 Tại Trong Thang" Style="{StaticResource CyberButton}" Background="#7C3AED" FontSize="10" Padding="8,4" Margin="0,0,6,0"
+                                                ToolTip="1-Chạm: Khôi phục định vị tức thì khi robot đang đứng trong buồng thang máy" />
+
                                         <!-- Click on Map Relocalize -->
                                         <Button Command="{Binding ToggleRelocalizeModeCommand}" Content="{Binding RelocalizeModeText}"
                                                 Style="{StaticResource CyberButton}" Background="#E11D48" FontSize="10" Padding="8,4" Margin="0,0,6,0"

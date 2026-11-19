@@ -3317,9 +3317,29 @@ public class DeliveryFragment extends Fragment {
         if (TextUtils.isEmpty(mapName)) return null;
         try {
             JsonObject mapData = RobotMapManager.buildMapDataJson(mapName);
-            if (mapData != null && mapData.has("places")) {
-                JsonArray places = mapData.getAsJsonArray("places");
+            JsonArray places = (mapData != null && mapData.has("places")) ? mapData.getAsJsonArray("places") : null;
 
+            // Bổ sung các điểm lấy trực tiếp từ CoreService nếu chưa có trong mapData
+            if ((places == null || places.size() == 0) && RobotApi.getInstance().isApiConnectedService()) {
+                try {
+                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance().getPlaceList();
+                    if (livePlaces != null && livePlaces.size() > 0) {
+                        places = new JsonArray();
+                        for (com.ainirobot.coreservice.client.actionbean.Pose lp : livePlaces) {
+                            if (lp != null && !TextUtils.isEmpty(lp.getName())) {
+                                JsonObject obj = new JsonObject();
+                                obj.addProperty("name", lp.getName());
+                                obj.addProperty("x", lp.getX());
+                                obj.addProperty("y", lp.getY());
+                                obj.addProperty("theta", lp.getTheta());
+                                places.add(obj);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            if (places != null && places.size() > 0) {
                 // 1. Exact priority matches
                 String[] priorities = isCabin
                         ? new String[]{"TrongThangMay", "TrongThangMay_T2", "TrongThangMay_T1", "TrongThangMay_TG", "TrongTM", "TrongTha", "Cabin"}
@@ -3630,17 +3650,30 @@ public class DeliveryFragment extends Fragment {
                             checkAndSyncCurrentMap(true);
 
                             // Find TrongThangMay on target map
-                            JsonObject p = RobotMapManager.getPlaceByName(mMissionTargetMap, mMissionCabinStation);
+                            JsonObject p = findBestElevatorPoint(mMissionTargetMap, true);
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, mMissionCabinStation);
+                            }
                             if (p == null) {
                                 p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay");
+                            }
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_T2");
+                            }
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_T1");
+                            }
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_TG");
                             }
                             if (p != null) {
                                 float x = p.get("x").getAsFloat();
                                 float y = p.get("y").getAsFloat();
                                 float theta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
+                                String cabinLabel = p.has("name") ? p.get("name").getAsString() : "TrongThangMay";
 
                                 if (RobotPosePersistenceManager.getInstance() != null) {
-                                    RobotPosePersistenceManager.getInstance().applyPoseEstimate(x, y, theta, mMissionCabinStation,
+                                    RobotPosePersistenceManager.getInstance().applyPoseEstimate(x, y, theta, cabinLabel,
                                             new RobotPosePersistenceManager.RelocalizeCallback() {
                                                 @Override
                                                 public void onResult(final boolean success, final String msg) {
@@ -3862,12 +3895,11 @@ public class DeliveryFragment extends Fragment {
             }
 
             if (p == null) {
-                Log.w(TAG, "navigateToElevatorPoint: Point '" + destName + "' not found on map '" + activeMap + "'! Auto-advancing step.");
+                Log.w(TAG, "navigateToElevatorPoint: Point '" + destName + "' not found on map '" + activeMap + "'!");
                 mHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(getContext(), "⚠️ Chưa có điểm '" + destName + "' trên map, tự động hoàn tất bước này.", Toast.LENGTH_SHORT).show();
-                        if (onArrival != null) onArrival.run();
+                        Toast.makeText(getContext(), "⚠️ Không tìm thấy điểm '" + destName + "' trên map. Vui lòng kiểm tra lại điểm hoặc bấm '⏩ BỎ QUA BƯỚC NÀY'.", Toast.LENGTH_LONG).show();
                     }
                 });
                 return;
@@ -3878,22 +3910,26 @@ public class DeliveryFragment extends Fragment {
             final Float posY = p.has("y") ? p.get("y").getAsFloat() : null;
             final Float posTheta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
 
-            // 1. Proximity check: If robot is ALREADY at/near destination (<0.65m), complete immediately!
-            if (posX != null && posY != null && RobotPosePersistenceManager.getInstance() != null) {
-                float curX = RobotPosePersistenceManager.getInstance().getLastX();
-                float curY = RobotPosePersistenceManager.getInstance().getLastY();
-                double dist = Math.hypot(curX - posX, curY - posY);
-                if (dist < 0.65) {
-                    Log.i(TAG, "navigateToElevatorPoint: Robot is ALREADY at " + actualDest + " (dist=" + dist + "m < 0.65m). Advancing immediately!");
-                    mHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (onArrival != null) onArrival.run();
+            // 1. Proximity check bằng tọa độ SLAM thực tế thời gian thực
+            try {
+                if (RobotApi.getInstance().isApiConnectedService()) {
+                    com.ainirobot.coreservice.client.actionbean.Pose livePose = RobotApi.getInstance().getCurrentPose();
+                    if (livePose != null && posX != null && posY != null) {
+                        double dist = Math.hypot(livePose.getX() - posX, livePose.getY() - posY);
+                        if (dist < 0.30) {
+                            Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest + " (dist=" + dist + "m < 0.30m). Hoàn tất bước!");
+                            mHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    Toast.makeText(getContext(), "✅ Robot đã ở sát điểm '" + actualDest + "' (" + String.format(Locale.US, "%.2f", dist) + "m). Chuyển bước tiếp!", Toast.LENGTH_SHORT).show();
+                                    if (onArrival != null) onArrival.run();
+                                }
+                            });
+                            return;
                         }
-                    });
-                    return;
+                    }
                 }
-            }
+            } catch (Throwable ignored) {}
 
             // 2. Register mapping pose to CoreService SLAM so local planner knows the target
             if (posX != null && posY != null) {

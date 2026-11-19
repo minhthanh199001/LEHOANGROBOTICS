@@ -184,6 +184,14 @@ public class RobotPosePersistenceManager {
                     com.ainirobot.coreservice.client.actionbean.Pose p =
                             new com.ainirobot.coreservice.client.actionbean.Pose(x, y, theta, label);
                     RobotApi.getInstance().saveMappingPose(0, p, null);
+
+                    // Đồng bộ các biến thể tên điểm thang máy phổ biến
+                    if (label.toLowerCase().contains("trong") || label.toLowerCase().contains("thang")) {
+                        RobotApi.getInstance().saveMappingPose(0, new com.ainirobot.coreservice.client.actionbean.Pose(x, y, theta, "TrongThangMay"), null);
+                        RobotApi.getInstance().saveMappingPose(0, new com.ainirobot.coreservice.client.actionbean.Pose(x, y, theta, "TrongThangMay_T2"), null);
+                        RobotApi.getInstance().saveMappingPose(0, new com.ainirobot.coreservice.client.actionbean.Pose(x, y, theta, "TrongThangMay_T1"), null);
+                        RobotApi.getInstance().saveMappingPose(0, new com.ainirobot.coreservice.client.actionbean.Pose(x, y, theta, "TrongThangMay_TG"), null);
+                    }
                 } catch (Throwable ignored) {}
             }
 
@@ -196,9 +204,15 @@ public class RobotPosePersistenceManager {
                     Log.i(TAG, "Fast setForceEstimate kết quả: " + resForce + ", msg=" + msgForce + " (" + label + ")");
                     savePose(x, y, theta, label);
 
-                    // 3. Bổ trợ setPoseEstimate và setLocation
+                    // 3. Khóa vị trí cố định và lưu định vị vào SLAM
+                    try {
+                        RobotApi.getInstance().setFixedEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
                     try {
                         RobotApi.getInstance().setPoseEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
+                    try {
+                        RobotApi.getInstance().saveRobotEstimate(0, null);
                     } catch (Throwable ignored) {}
 
                     if (!TextUtils.isEmpty(label) && !label.contains("Tự động") && !label.contains("Vị trí")) {
@@ -206,6 +220,13 @@ public class RobotPosePersistenceManager {
                             RobotApi.getInstance().setLocation(0, label, null);
                         } catch (Throwable ignored) {}
                     }
+
+                    // 4. Cập nhật ngay cờ định vị thành TRUE cho telemetry và UI
+                    try {
+                        if (RobotBridgeManager.getInstance() != null && RobotBridgeManager.getInstance().getTelemetryReporter() != null) {
+                            RobotBridgeManager.getInstance().getTelemetryReporter().setEstimated(true);
+                        }
+                    } catch (Throwable ignored) {}
 
                     if (callback != null) {
                         callback.onResult(true, "Định vị tức thì thành công tại " + label);

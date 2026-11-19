@@ -712,7 +712,7 @@ public class RobotCommandHandler {
             params.put(Definition.JSON_NAVI_POSITION_Y, y);
             params.put(Definition.JSON_NAVI_POSITION_THETA, theta);
 
-            // CƯỠNG BỨC KHÓA VỊ TRÍ TỨC THÌ (setForceEstimate) -> Thu gọn đám mây hạt về đúng (x, y, theta) mà KHÔNG CẦN XOAY 360°
+            // CƯỠNG BỨC KHÓA VỊ TRÍ TỨC THÌ (setForceEstimate + setFixedEstimate) -> Thu gọn đám mây hạt về đúng (x, y, theta) mà KHÔNG CẦN XOAY 360°
             RobotApi.getInstance().setForceEstimate(0, params.toString(), new CommandListener() {
                 @Override
                 public void onResult(int resF, String msgF) {
@@ -720,7 +720,19 @@ public class RobotCommandHandler {
                     Log.i(TAG, "Fast setForceEstimate result: " + resF + ", msg=" + msgF);
 
                     try {
+                        RobotApi.getInstance().setFixedEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
+                    try {
                         RobotApi.getInstance().setPoseEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
+                    try {
+                        RobotApi.getInstance().saveRobotEstimate(0, null);
+                    } catch (Throwable ignored) {}
+
+                    try {
+                        if (RobotBridgeManager.getInstance() != null && RobotBridgeManager.getInstance().getTelemetryReporter() != null) {
+                            RobotBridgeManager.getInstance().getTelemetryReporter().setEstimated(true);
+                        }
                     } catch (Throwable ignored) {}
 
                     sendResult(client, msgId, "CMD_SET_POSE_ESTIMATE", okF, resF, msgF);
@@ -908,7 +920,13 @@ public class RobotCommandHandler {
                         // 4. Fallback search for any elevator/charging point on targetMap if still null
                         if (targetX == null || targetY == null) {
                             JsonObject p = RobotMapManager.getPlaceByName(mapName, "TrongThangMay");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "TrongThangMay_T2");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "TrongThangMay_T1");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "TrongThangMay_TG");
                             if (p == null) p = RobotMapManager.getPlaceByName(mapName, "ChoThangMay");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "ChoThangMay_T2");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "ChoThangMay_T1");
+                            if (p == null) p = RobotMapManager.getPlaceByName(mapName, "ChoThangMay_TG");
                             if (p == null) p = RobotMapManager.getPlaceByName(mapName, "Charging Point");
                             if (p == null) p = RobotMapManager.getPlaceByName(mapName, "Stand-by Point");
                             if (p != null) {
@@ -1052,7 +1070,13 @@ public class RobotCommandHandler {
                     Log.i(TAG, "Fast setForceEstimate completed: " + resF + ", msg=" + msgF);
 
                     try {
+                        RobotApi.getInstance().setFixedEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
+                    try {
                         RobotApi.getInstance().setPoseEstimate(0, params.toString(), null);
+                    } catch (Throwable ignored) {}
+                    try {
+                        RobotApi.getInstance().saveRobotEstimate(0, null);
                     } catch (Throwable ignored) {}
 
                     if (!TextUtils.isEmpty(label)) {
@@ -1060,6 +1084,12 @@ public class RobotCommandHandler {
                             RobotApi.getInstance().setLocation(0, label, null);
                         } catch (Throwable ignored) {}
                     }
+
+                    try {
+                        if (RobotBridgeManager.getInstance() != null && RobotBridgeManager.getInstance().getTelemetryReporter() != null) {
+                            RobotBridgeManager.getInstance().getTelemetryReporter().setEstimated(true);
+                        }
+                    } catch (Throwable ignored) {}
 
                     if (client != null && msgId != null) {
                         sendResult(client, msgId, "CMD_SWITCH_MAP_AND_RELOCALIZE", true, 0, "Đã định vị tức thì tại " + label);
