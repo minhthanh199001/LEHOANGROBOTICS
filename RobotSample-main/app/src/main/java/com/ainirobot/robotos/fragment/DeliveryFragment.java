@@ -2514,7 +2514,7 @@ public class DeliveryFragment extends Fragment {
                     Log.w(TAG, "setLineSpeed error: " + t.getMessage());
                 }
 
-                RobotApi.getInstance().startNavigation(0, dest, 1.2, (double) mCurrentSpeed, 90 * 1000, new ActionListener() {
+                RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, new ActionListener() {
                     @Override
                     public void onResult(int status, String responseString) throws android.os.RemoteException {
                         Log.i(TAG, "startNavigation onResult: " + status + ", " + responseString);
@@ -2538,6 +2538,15 @@ public class DeliveryFragment extends Fragment {
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                    Log.i(TAG, "Robot is already in destination (-113) to " + dest + ", marking arrived successfully!");
+                                    if (mIsReturningHome) {
+                                        onReturnedHome();
+                                    } else {
+                                        onArrivedAtDestination();
+                                    }
+                                    return;
+                                }
                                 Toast.makeText(getContext(), "Lỗi điều hướng (" + errorCode + "): " + errorString, Toast.LENGTH_LONG).show();
                                 if (mIsEnglish) {
                                     TTSPlayer.playEnglishText("Navigation error, please check path.", null);
@@ -3207,7 +3216,7 @@ public class DeliveryFragment extends Fragment {
                     RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
                 } catch (Throwable ignored) {}
 
-                RobotApi.getInstance().startNavigation(0, dest, 1.5, (double) speed, 90 * 1000, new ActionListener() {
+                RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) speed, 90 * 1000, new ActionListener() {
                     @Override
                     public void onResult(int status, String responseString) throws android.os.RemoteException {
                         if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
@@ -3226,6 +3235,13 @@ public class DeliveryFragment extends Fragment {
                         mHandler.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                    Log.i(TAG, "Cruise robot already in destination (-113) to " + dest + ", marking arrived!");
+                                    if (mIsCruising && !mIsCruisePaused) {
+                                        onArrivedAtCruiseStation(dest);
+                                    }
+                                    return;
+                                }
                                 if (mIsCruising && !mIsCruisePaused) {
                                     checkEmergencyStatusAndRecover(dest);
                                 }
@@ -3508,7 +3524,7 @@ public class DeliveryFragment extends Fragment {
                             RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
                         } catch (Throwable ignored) {}
 
-                        RobotApi.getInstance().startNavigation(0, homeStation, 1.5, (double) speed, 90 * 1000, new ActionListener() {
+                        RobotApi.getInstance().startNavigation(0, homeStation, 0.75, (double) speed, 90 * 1000, new ActionListener() {
                             @Override
                             public void onResult(int status, String responseString) throws android.os.RemoteException {
                                 if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
@@ -3519,6 +3535,14 @@ public class DeliveryFragment extends Fragment {
                             @Override
                             public void onError(int errorCode, String errorString) throws android.os.RemoteException {
                                 Log.e(TAG, "Return to standby error: " + errorCode + " " + errorString);
+                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                    mHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            TTSPlayer.playVietnameseText("Robot đã ở ngay vị trí chờ.", null);
+                                        }
+                                    });
+                                }
                             }
 
                             @Override
@@ -5196,6 +5220,16 @@ public class DeliveryFragment extends Fragment {
                 @Override
                 public void onError(int errorCode, String errorString) throws RemoteException {
                     Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString + ". Trying pose fallback...");
+                    if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                        Log.i(TAG, "startNavigation already in destination (-113) to " + actualDest);
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (onArrival != null) onArrival.run();
+                            }
+                        });
+                        return;
+                    }
                     if (posX != null && posY != null) {
                         startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
                     } else {
@@ -5249,7 +5283,17 @@ public class DeliveryFragment extends Fragment {
 
                 @Override
                 public void onError(int errorCode, String errorString) throws RemoteException {
-                    Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", " + errorString + ", fallback to named navigation...");
+                    Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", " + errorString);
+                    if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                        Log.i(TAG, "startPoseNavigation already in destination (-113) to " + destName);
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (onArrival != null) onArrival.run();
+                            }
+                        });
+                        return;
+                    }
                     fallbackNamedNavigation(destName, onArrival);
                 }
 
@@ -5277,6 +5321,16 @@ public class DeliveryFragment extends Fragment {
 
                     @Override
                     public void onError(int errorCode, String errorString) throws RemoteException {
+                        if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                            Log.i(TAG, "startNavigation standard pose already in destination (-113) to " + destName);
+                            mHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (onArrival != null) onArrival.run();
+                                }
+                            });
+                            return;
+                        }
                         fallbackNamedNavigation(destName, errorString != null ? onArrival : null);
                     }
 
@@ -5302,7 +5356,7 @@ public class DeliveryFragment extends Fragment {
 
     private void fallbackNamedNavigation(final String dest, final Runnable onArrival) {
         float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
-        RobotApi.getInstance().startNavigation(0, dest, 1.2, (double) spd, 90 * 1000, new ActionListener() {
+        RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) spd, 90 * 1000, new ActionListener() {
             @Override
             public void onResult(int status, String responseString) throws RemoteException {
                 Log.i(TAG, "fallbackNamedNavigation (" + dest + ") onResult: " + status + ", " + responseString);
@@ -5322,6 +5376,16 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onError(int errorCode, String errorString) throws RemoteException {
                 Log.e(TAG, "fallbackNamedNavigation (" + dest + ") onError: " + errorCode + ", " + errorString);
+                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                    Log.i(TAG, "fallbackNamedNavigation already in destination (-113) to " + dest);
+                    mHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (onArrival != null) onArrival.run();
+                        }
+                    });
+                    return;
+                }
                 handleNavFailed(dest, errorString);
             }
 
