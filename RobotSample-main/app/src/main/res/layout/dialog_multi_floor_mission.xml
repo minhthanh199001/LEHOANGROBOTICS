@@ -85,7 +85,7 @@
             android:layout_weight="1"
             android:background="@drawable/bg_station_glass_button"
             android:gravity="center"
-            android:text="4. Ra Sảnh"
+            android:text="4. Tự Đến Bàn"
             android:textColor="#94A3B8"
             android:textSize="10sp"
             android:layout_marginEnd="4dp" />
@@ -97,7 +97,7 @@
             android:layout_weight="1"
             android:background="@drawable/bg_station_glass_button"
             android:gravity="center"
-            android:text="5. Giao Bàn"
+            android:text="5. Về Điểm Chờ"
             android:textColor="#94A3B8"
             android:textSize="10sp" />
     </LinearLayout>

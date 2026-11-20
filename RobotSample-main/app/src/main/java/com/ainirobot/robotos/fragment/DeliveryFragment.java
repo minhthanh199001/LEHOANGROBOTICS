@@ -314,10 +314,16 @@ public class DeliveryFragment extends Fragment {
         STEP_2_ENTERING_CABIN,
         STEP_2_IN_CABIN,
         STEP_3_SWITCHING_MAP_AND_RELOCALIZING,
-        STEP_4_EXITING_CABIN_TO_HALL,
-        STEP_4_ARRIVED_TARGET_HALL,
-        STEP_5_GOING_TO_DESTINATION,
-        COMPLETED
+        STEP_4_EXITING_AND_GOING_TO_TABLE,
+        STEP_4_DELIVERING_AT_TABLE,
+
+        STEP_RETURN_GOING_TO_HALL,
+        STEP_RETURN_ARRIVED_HALL,
+        STEP_RETURN_ENTERING_CABIN,
+        STEP_RETURN_IN_CABIN,
+        STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING,
+        STEP_RETURN_EXITING_AND_GOING_HOME,
+        STEP_RETURN_COMPLETED
     }
 
     private ElevatorMissionStep mElevatorMissionStep = ElevatorMissionStep.IDLE;
@@ -4088,65 +4094,277 @@ public class DeliveryFragment extends Fragment {
             });
         }
         else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
-            // Advance to Step 4: Exit Cabin to Target Hall
-            mElevatorMissionStep = ElevatorMissionStep.STEP_4_EXITING_CABIN_TO_HALL;
+            // Lượt đi: Robot lăn bánh ra ngoài sảnh VÀ TỰ ĐỘNG TIẾP TỤC ĐẾN BÀN GIAO MÓN!
+            mElevatorMissionStep = ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE;
             updateMissionStepUI(4,
                     "Robot đang lăn bánh ra ngoài sảnh: '" + mMissionTargetHallStation + "'...",
-                    "Vui lòng quan sát robot ra khỏi cabin thang máy an toàn.",
+                    "Vui lòng quan sát robot ra khỏi cabin thang máy an toàn. Robot sẽ tự động tiếp tục đến bàn.",
                     false,
                     "ĐANG LĂN BÁNH RA NGOÀI SẢNH...");
 
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh.", null);
-            Log.i(TAG, "MultiFloorMission: Step 4 navigating to " + mMissionTargetHallStation);
+            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh và tự động đi đến bàn giao món.", null);
+            Log.i(TAG, "MultiFloorMission: Step 4 navigating to hall " + mMissionTargetHallStation);
 
             navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
                 @Override
                 public void run() {
-                    mElevatorMissionStep = ElevatorMissionStep.STEP_4_ARRIVED_TARGET_HALL;
+                    // KHI RA TỚI SẢNH: TỰ ĐỘNG ĐI GIAO MÓN LUÔN (BỎ BƯỚC BẤM NÚT DỪNG)!
                     updateMissionStepUI(4,
-                            "Robot đã ra ngoài sảnh tầng đích an toàn!",
-                            "Bấm nút bên dưới để robot di chuyển đến bàn '" + mMissionTargetStation + "' phục vụ khách.",
-                            true,
-                            "🍽️ BẮT ĐẦU GIAO MÓN TỚI BÀN: " + mMissionTargetStation);
-                    TTSPlayer.playVietnameseText("Đã ra sảnh an toàn. Bấm bắt đầu giao món tới bàn để tiếp tục.", null);
+                            "Đã ra sảnh an toàn ➔ Đang tự động đến bàn: '" + mMissionTargetStation + "'...",
+                            "Robot đang tự động di chuyển đến bàn để giao món.",
+                            false,
+                            "ĐANG TỰ ĐỘNG DI CHUYỂN TỚI BÀN...");
+
+                    TTSPlayer.playVietnameseText("Robot đã ra ngoài sảnh an toàn. Đang tự động di chuyển đến bàn " + mMissionTargetStation + " để giao món.", null);
+                    Log.i(TAG, "MultiFloorMission: Auto-navigating from hall to target table " + mMissionTargetStation);
+
+                    navigateToElevatorPoint(mMissionTargetMap, mMissionTargetStation, new Runnable() {
+                        @Override
+                        public void run() {
+                            mElevatorMissionStep = ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE;
+                            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
+                            updateMissionStepUI(4,
+                                    "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
+                                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ " + sourceFloor + ".",
+                                    true,
+                                    "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
+                            TTSPlayer.playVietnameseText("Xin chào quý khách, món ăn đã được giao tới bàn " + mMissionTargetStation + ". Kính mời quý khách nhận món!", null);
+                        }
+                    });
                 }
             });
         }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_ARRIVED_TARGET_HALL) {
-            // Advance to Step 5: Deliver to Table
-            mElevatorMissionStep = ElevatorMissionStep.STEP_5_GOING_TO_DESTINATION;
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
+            // Khách lấy món xong -> Dọn dẹp khay và tự động bắt đầu nhiệm vụ đi thang máy chiều về!
+            for (TraySlot slot : mTraySlots) {
+                slot.destination = "";
+                slot.targetMap = "";
+                slot.targetFloorLabel = "";
+            }
+            mActiveTray = 1;
+            refreshTrayShelvesUi();
+            startReturnTripFromTable();
+        }
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL) {
+            // Lượt về: Robot tiến vào buồng cabin
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN;
             updateMissionStepUI(5,
-                    "Robot đang di chuyển đến bàn: '" + mMissionTargetStation + "'...",
-                    "Robot đang tự động giao món tới bàn phục vụ khách hàng.",
+                    "Robot đang tiến vào trong buồng thang máy: '" + mMissionCabinStation + "'...",
+                    "Vui lòng giữ cửa thang mở để robot đi vào an toàn.",
                     false,
-                    "ĐANG GIAO MÓN TỚI BÀN...");
+                    "ĐANG TIẾN VÀO BUỒNG CABIN...");
 
-            TTSPlayer.playVietnameseText("Robot đang di chuyển đến bàn " + mMissionTargetStation + " để giao món.", null);
-            Log.i(TAG, "MultiFloorMission: Step 5 navigating to " + mMissionTargetStation);
+            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang tiến vào trong buồng thang máy.", null);
+            Log.i(TAG, "MultiFloorMission Return: Entering cabin " + mMissionCabinStation);
 
-            navigateToElevatorPoint(mMissionTargetMap, mMissionTargetStation, new Runnable() {
+            navigateToElevatorPoint(mMissionTargetMap, mMissionCabinStation, new Runnable() {
                 @Override
                 public void run() {
-                    mElevatorMissionStep = ElevatorMissionStep.COMPLETED;
-                    String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
+                    mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_IN_CABIN;
+                    String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
                     updateMissionStepUI(5,
-                            "🎉 HOÀN THÀNH XUẤT SẮC!",
-                            "Robot đã giao món thành công đến bàn '" + mMissionTargetStation + "' tại " + targetFloor + "!",
+                            "Robot đã vào trong buồng cabin an toàn!",
+                            "Hãy bấm chọn " + sourceFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
                             true,
-                            "🎉 HOÀN TẤT & ĐÓNG");
-                    TTSPlayer.playVietnameseText("Xin chào quý khách, món ăn đã được giao tới bàn " + mMissionTargetStation + ". Chúc quý khách ngon miệng!", null);
+                            "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
+                    TTSPlayer.playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang về " + sourceFloor + ".", null);
                 }
             });
         }
-        else if (mElevatorMissionStep == ElevatorMissionStep.COMPLETED) {
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN) {
+            // Lượt về: Đổi Map về tầng xuất phát & Khóa vị trí tức thì
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING;
+            final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
+            updateMissionStepUI(5,
+                    "Đang đổi sang bản đồ '" + mMissionSourceMap + "'...",
+                    "Hệ thống đang nạp bản đồ tầng xuất phát và neo vị trí tức thì (ForceEstimate).",
+                    false,
+                    "ĐANG ĐỔI BẢN ĐỒ & KHÓA VỊ TRÍ...");
+
+            TTSPlayer.playVietnameseText("Thang máy đã về " + sourceFloor + ". Đang đổi bản đồ và tự động định vị lại.", null);
+            Log.i(TAG, "MultiFloorMission Return: Switching map to " + mMissionSourceMap);
+
+            RobotMapManager.switchMap(mMissionSourceMap, new CommandListener() {
+                @Override
+                public void onResult(int result, String message) {
+                    mHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            mCurrentMap = mMissionSourceMap;
+                            checkAndSyncCurrentMap(true);
+
+                            JsonObject p = findBestElevatorPoint(mMissionSourceMap, true);
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionSourceMap, mMissionCabinStation);
+                            }
+                            if (p == null) {
+                                p = RobotMapManager.getPlaceByName(mMissionSourceMap, "TrongThangMay");
+                            }
+                            if (p != null) {
+                                float x = p.get("x").getAsFloat();
+                                float y = p.get("y").getAsFloat();
+                                float theta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
+                                String cabinLabel = p.has("name") ? p.get("name").getAsString() : "TrongThangMay";
+
+                                if (RobotPosePersistenceManager.getInstance() != null) {
+                                    RobotPosePersistenceManager.getInstance().applyPoseEstimate(x, y, theta, cabinLabel,
+                                            new RobotPosePersistenceManager.RelocalizeCallback() {
+                                                @Override
+                                                public void onResult(final boolean success, final String msg) {
+                                                    mHandler.post(new Runnable() {
+                                                        @Override
+                                                        public void run() {
+                                                            updateLocalizationBadge(true);
+                                                            updateMissionStepUI(5,
+                                                                    "Đã về " + sourceFloor + " & Khóa vị trí tức thì!",
+                                                                    "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
+                                                                    true,
+                                                                    "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
+                                                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor + " và định vị thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                    return;
+                                }
+                            }
+
+                            updateLocalizationBadge(true);
+                            updateMissionStepUI(5,
+                                    "Đã về " + sourceFloor + "!",
+                                    "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
+                                    true,
+                                    "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
+                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                        }
+                    }, 1200);
+                }
+            });
+        }
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING) {
+            // Lượt về: Lăn bánh ra sảnh xuất phát VÀ TỰ ĐỘNG CHẠY TIẾP VỀ STAND-BY POINT!
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME;
+            final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
+            final String homeStation = findStandbyStationForMap(mMissionSourceMap);
+
+            updateMissionStepUI(5,
+                    "Robot đang lăn bánh ra ngoài sảnh: '" + mMissionSourceHallStation + "'...",
+                    "Quan sát robot ra khỏi cabin an toàn. Robot sẽ tự động chạy tiếp về điểm chờ '" + homeStation + "'.",
+                    false,
+                    "ĐANG LĂN BÁNH RA SẢNH...");
+
+            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra sảnh và tự động trở về điểm chờ.", null);
+            Log.i(TAG, "MultiFloorMission Return: Exiting to source hall " + mMissionSourceHallStation);
+
+            navigateToElevatorPoint(mMissionSourceMap, mMissionSourceHallStation, new Runnable() {
+                @Override
+                public void run() {
+                    // RA TỚI SẢNH: TỰ ĐỘNG CHẠY TIẾP VỀ STAND-BY POINT LUÔN!
+                    updateMissionStepUI(5,
+                            "Đã ra sảnh an toàn ➔ Đang tự động về điểm chờ: '" + homeStation + "'...",
+                            "Robot đang tự động di chuyển về vị trí điểm chờ ban đầu.",
+                            false,
+                            "ĐANG VỀ ĐIỂM CHỜ: " + homeStation);
+
+                    TTSPlayer.playVietnameseText("Robot đã ra sảnh an toàn. Đang tự động trở về điểm chờ " + homeStation + ".", null);
+                    Log.i(TAG, "MultiFloorMission Return: Navigating to standby home " + homeStation);
+
+                    navigateToElevatorPoint(mMissionSourceMap, homeStation, new Runnable() {
+                        @Override
+                        public void run() {
+                            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
+                            updateMissionStepUI(5,
+                                    "🎉 HOÀN THÀNH XUẤT SẮC!",
+                                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + homeStation + "' an toàn!",
+                                    true,
+                                    "🎉 HOÀN TẤT & ĐÓNG");
+                            TTSPlayer.playVietnameseText("Nhiệm vụ hoàn thành xuất sắc! Robot đã trở về điểm chờ " + homeStation + " an toàn. Sẵn sàng phục vụ!", null);
+                        }
+                    });
+                }
+            });
+        }
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED) {
             // Close mission dialog
             if (mElevatorMissionDialog != null) {
                 try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
                 mElevatorMissionDialog = null;
             }
             mElevatorMissionStep = ElevatorMissionStep.IDLE;
-            Toast.makeText(getContext(), "🎉 Nhiệm vụ đi thang máy liên tầng đã hoàn thành!", Toast.LENGTH_LONG).show();
+            Toast.makeText(getContext(), "🎉 Nhiệm vụ đi thang máy liên tầng đã hoàn thành xuất sắc!", Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void startReturnTripFromTable() {
+        mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL;
+        String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
+        String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
+        String homeStation = findStandbyStationForMap(mMissionSourceMap);
+
+        if (mMissionTvRoute != null) {
+            mMissionTvRoute.setText("Lộ trình về: " + targetFloor + " ➔ " + sourceFloor + " (" + homeStation + ")");
+        }
+
+        updateMissionStepUI(5,
+                "Đang di chuyển ra sảnh chờ thang máy tầng " + targetFloor + "...",
+                "Robot đang di chuyển ra sảnh thang máy để đi thang về lại " + sourceFloor + ".",
+                false,
+                "ĐANG DI CHUYỂN RA SẢNH THANG...");
+
+        TTSPlayer.playVietnameseText("Cảm ơn quý khách. Robot đang di chuyển ra sảnh thang máy để trở về " + sourceFloor + ".", null);
+        Log.i(TAG, "MultiFloorMission Return: Going to hall " + mMissionTargetHallStation + " on " + mMissionTargetMap);
+
+        navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
+            @Override
+            public void run() {
+                mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL;
+                updateMissionStepUI(5,
+                        "Đã tới sảnh chờ thang máy!",
+                        "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
+                        true,
+                        "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
+                TTSPlayer.playVietnameseText("Đã tới sảnh thang máy. Vui lòng mở cửa buồng thang để robot vào trong.", null);
+            }
+        });
+    }
+
+    private String findStandbyStationForMap(String mapName) {
+        try {
+            JsonObject mapData = RobotMapManager.buildMapDataJson(mapName);
+            if (mapData != null && mapData.has("places")) {
+                JsonArray places = mapData.getAsJsonArray("places");
+                for (JsonElement el : places) {
+                    JsonObject obj = el.getAsJsonObject();
+                    if (!obj.has("name")) continue;
+                    String s = obj.get("name").getAsString();
+                    String lower = s.toLowerCase(Locale.ROOT).trim();
+                    if (lower.equals("stand-by point") || lower.equals("standby point") || lower.equals("standby")
+                            || lower.equals("điểm chờ") || lower.equals("diem cho")) {
+                        return s;
+                    }
+                }
+                for (JsonElement el : places) {
+                    JsonObject obj = el.getAsJsonObject();
+                    if (!obj.has("name")) continue;
+                    String s = obj.get("name").getAsString();
+                    String lower = s.toLowerCase(Locale.ROOT).trim();
+                    if ((lower.contains("stand") || lower.contains("chờ") || lower.contains("cho"))
+                            && !lower.contains("chothang") && !lower.contains("chờ thang") && !lower.contains("thang")) {
+                        return s;
+                    }
+                }
+                for (JsonElement el : places) {
+                    JsonObject obj = el.getAsJsonObject();
+                    if (!obj.has("name")) continue;
+                    String s = obj.get("name").getAsString();
+                    String lower = s.toLowerCase(Locale.ROOT).trim();
+                    if (lower.contains("charg") || lower.contains("sạc") || lower.contains("pile") || lower.contains("dock")) {
+                        return s;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "Stand-by Point";
     }
 
     private void onMissionSkipButtonClicked() {
@@ -4169,27 +4387,43 @@ public class DeliveryFragment extends Fragment {
                     "🏢 THANG ĐÃ ĐẾN " + targetFloor + " ➔ ĐỔI MAP & ĐỊNH VỊ");
             TTSPlayer.playVietnameseText("Robot đã ở trong buồng cabin. Vui lòng điều khiển thang lên " + targetFloor + ".", null);
         }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_4_ARRIVED_TARGET_HALL;
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING ||
+                 mElevatorMissionStep == ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE) {
+            mElevatorMissionStep = ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE;
+            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
             updateMissionStepUI(4,
-                    "Robot đã ra ngoài sảnh tầng đích!",
-                    "Bấm nút bên dưới để robot di chuyển đến bàn '" + mMissionTargetStation + "'.",
+                    "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
+                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ " + sourceFloor + ".",
                     true,
-                    "🍽️ BẮT ĐẦU GIAO MÓN TỚI BÀN: " + mMissionTargetStation);
+                    "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
         }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_EXITING_CABIN_TO_HALL) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_4_ARRIVED_TARGET_HALL;
-            updateMissionStepUI(4,
-                    "Robot đã ra ngoài sảnh tầng đích an toàn!",
-                    "Bấm nút bên dưới để robot di chuyển đến bàn '" + mMissionTargetStation + "' phục vụ khách.",
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
+            startReturnTripFromTable();
+        }
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL) {
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL;
+            updateMissionStepUI(5,
+                    "Đã tới sảnh chờ thang máy!",
+                    "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
                     true,
-                    "🍽️ BẮT ĐẦU GIAO MÓN TỚI BÀN: " + mMissionTargetStation);
+                    "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
         }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_5_GOING_TO_DESTINATION) {
-            mElevatorMissionStep = ElevatorMissionStep.COMPLETED;
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN) {
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_IN_CABIN;
+            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
+            updateMissionStepUI(5,
+                    "Robot đã vào trong buồng cabin an toàn!",
+                    "Hãy bấm chọn " + sourceFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
+                    true,
+                    "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
+        }
+        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
+                 mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME) {
+            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
+            String home = findStandbyStationForMap(mMissionSourceMap);
             updateMissionStepUI(5,
                     "🎉 HOÀN THÀNH XUẤT SẮC!",
-                    "Robot đã giao món thành công đến bàn '" + mMissionTargetStation + "'!",
+                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + home + "' an toàn!",
                     true,
                     "🎉 HOÀN TẤT & ĐÓNG");
         }
@@ -4197,7 +4431,18 @@ public class DeliveryFragment extends Fragment {
 
     private void updateMissionStepUI(int stepIndex, String title, String detail, boolean actionEnabled, String actionText) {
         if (mMissionTvStepBadge != null) {
-            mMissionTvStepBadge.setText("BƯỚC " + stepIndex + "/5");
+            boolean isReturn = (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME ||
+                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED);
+            if (isReturn) {
+                mMissionTvStepBadge.setText("LƯỢT VỀ (BƯỚC 5)");
+            } else {
+                mMissionTvStepBadge.setText("BƯỚC " + stepIndex + "/5");
+            }
         }
         if (mMissionTvStatusTitle != null) {
             mMissionTvStatusTitle.setText(title);
