@@ -16,7 +16,7 @@
             android:id="@+id/tv_config_dialog_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="🏢 CÀI ĐẶT THANG MÁY (CẤU HÌNH TẦNG)"
+            android:text="🏢 CÀI ĐẶT THANG MÁY"
             android:textColor="#38BDF8"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -27,7 +27,7 @@
             android:layout_height="wrap_content"
             android:layout_below="@id/tv_config_dialog_title"
             android:layout_marginTop="2dp"
-            android:text="Quản lý danh sách tầng và liên kết bản đồ (Map) tương ứng"
+            android:text="Quản lý danh sách tầng và liên kết bản đồ (Map)"
             android:textColor="#94A3B8"
             android:textSize="11sp" />
     </RelativeLayout>
