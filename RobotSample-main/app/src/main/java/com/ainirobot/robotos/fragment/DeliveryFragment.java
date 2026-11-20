@@ -273,7 +273,7 @@ public class DeliveryFragment extends Fragment {
     private int mCruiseCurrentLoop = 1;
     private int mCruiseCurrentIndex = 0;
     private float mCruiseSpeed = 0.6f;
-    private String mCruiseGreetingSpeech = "Xin chào quý khách, mời quý khách tự nhiên dùng nước!";
+    private String mCruiseGreetingSpeech = "Đã đến điểm dừng";
     private boolean mIsCruising = false;
     private boolean mIsCruisePaused = false;
     private CountDownTimer mCruiseArrivalTimer;
@@ -3165,7 +3165,7 @@ public class DeliveryFragment extends Fragment {
 
     private void navigateCruiseTo(final String dest) {
         if (mPanelCruiseArrival != null)
-            mPanelCruiseArrival.setVisibility(View.GONE);
+            mPanelCruiseArrival.setVisibility(View.INVISIBLE);
         if (mTvCruiseActiveCurrentDest != null) {
             mTvCruiseActiveCurrentDest.setText(dest.toUpperCase());
         }
@@ -3178,7 +3178,7 @@ public class DeliveryFragment extends Fragment {
         }
 
         if (mBtnCruisePauseResume != null) {
-            mBtnCruisePauseResume.setText("⏸️ Tạm dừng");
+            mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
             mIsCruisePaused = false;
         }
 
@@ -3236,11 +3236,11 @@ public class DeliveryFragment extends Fragment {
         if (mPanelCruiseArrival != null)
             mPanelCruiseArrival.setVisibility(View.VISIBLE);
         if (mTvCruiseArrivalStation != null) {
-            mTvCruiseArrivalStation.setText("XIN CHÀO " + dest.toUpperCase() + "!");
+            mTvCruiseArrivalStation.setText(dest != null ? dest.toUpperCase() : "");
         }
 
-        // Play voice announcement
-        TTSPlayer.playVietnameseText(mCruiseGreetingSpeech, null);
+        // Voice announcement: Short, informative announcement
+        TTSPlayer.playVietnameseText("Đã đến " + dest, null);
 
         if (mCruiseArrivalTimer != null) {
             mCruiseArrivalTimer.cancel();
@@ -3253,7 +3253,7 @@ public class DeliveryFragment extends Fragment {
                 public void onTick(long millisUntilFinished) {
                     if (mTvCruiseCountdown != null) {
                         int secLeft = (int) Math.ceil(millisUntilFinished / 1000.0);
-                        mTvCruiseCountdown.setText("⏳ " + secLeft + "s");
+                        mTvCruiseCountdown.setText(secLeft + "s");
                     }
                 }
 
@@ -3264,7 +3264,7 @@ public class DeliveryFragment extends Fragment {
             }.start();
         } else {
             if (mTvCruiseCountdown != null) {
-                mTvCruiseCountdown.setText("Chờ bấm Đi tiếp");
+                mTvCruiseCountdown.setText(mIsEnglish ? "Tap Next" : "Bấm Đi tiếp");
             }
         }
     }
@@ -3302,7 +3302,7 @@ public class DeliveryFragment extends Fragment {
         mIsCruisePaused = !mIsCruisePaused;
         if (mIsCruisePaused) {
             if (mBtnCruisePauseResume != null)
-                mBtnCruisePauseResume.setText("▶️ Tiếp tục");
+                mBtnCruisePauseResume.setText(mIsEnglish ? "Resume" : "Tiếp tục");
             try {
                 if (RobotApi.getInstance().isApiConnectedService()) {
                     RobotApi.getInstance().stopMove(0, null);
@@ -3315,7 +3315,7 @@ public class DeliveryFragment extends Fragment {
             TTSPlayer.playVietnameseText("Tạm dừng.", null);
         } else {
             if (mBtnCruisePauseResume != null)
-                mBtnCruisePauseResume.setText("⏸️ Tạm dừng");
+                mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
             TTSPlayer.playVietnameseText("Tiếp tục du thuyền.", null);
             if (mCruiseCurrentIndex < mCruiseSelectedStations.size()) {
                 navigateCruiseTo(mCruiseSelectedStations.get(mCruiseCurrentIndex));

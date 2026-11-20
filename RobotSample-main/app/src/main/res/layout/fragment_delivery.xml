@@ -1421,106 +1421,108 @@
         android:padding="20dp"
         android:visibility="gone">
 
-        <!-- Robot Cyber Eyes -->
+        <!-- Robot Cyber Eyes (2 mắt tròn công nghệ sáng rõ) -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center"
-            android:layout_marginBottom="20dp">
+            android:layout_marginBottom="24dp">
 
             <TextView
-                android:layout_width="80dp"
-                android:layout_height="44dp"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
                 android:background="@drawable/bg_circle_icon"
                 android:gravity="center"
-                android:text="●  ●"
+                android:text="●"
                 android:textColor="#38BDF8"
-                android:textSize="20sp"
+                android:textSize="28sp"
                 android:textStyle="bold"
-                android:layout_marginEnd="20dp" />
+                android:layout_marginEnd="18dp" />
 
             <TextView
-                android:layout_width="80dp"
-                android:layout_height="44dp"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
                 android:background="@drawable/bg_circle_icon"
                 android:gravity="center"
-                android:text="●  ●"
+                android:text="●"
                 android:textColor="#38BDF8"
-                android:textSize="20sp"
+                android:textSize="28sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Status Badge -->
         <TextView
             android:id="@+id/tv_cruise_active_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_power"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="5dp"
             android:text="ĐANG DU THUYỀN TUẦN TRA"
             android:textColor="#38BDF8"
-            android:textSize="14sp"
+            android:textSize="12sp"
             android:textStyle="bold"
-            android:layout_marginBottom="6dp" />
+            android:layout_marginBottom="12dp" />
 
+        <!-- Tên Bàn Lớn Sắc Nét -->
         <TextView
             android:id="@+id/tv_cruise_active_current_dest"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="BÀN 1"
             android:textColor="#FFFFFF"
-            android:textSize="36sp"
+            android:textSize="44sp"
             android:textStyle="bold"
-            android:layout_marginBottom="6dp" />
+            android:layout_marginBottom="8dp" />
 
+        <!-- Vòng lặp & Tiến trình -->
         <TextView
             android:id="@+id/tv_cruise_active_loop_info"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_settings_row"
+            android:paddingHorizontal="14dp"
+            android:paddingVertical="5dp"
             android:text="Vòng 1 • Điểm 1/3"
             android:textColor="#94A3B8"
             android:textSize="13sp"
-            android:layout_marginBottom="20dp" />
+            android:layout_marginBottom="28dp" />
 
-        <!-- Arrival Card (Only visible when stopped at table) -->
+        <!-- Dwell Countdown Pill (Chỉ hiện khi robot dừng tại bàn - Gọn gàng, không chữ thừa) -->
         <LinearLayout
             android:id="@+id/panel_cruise_arrival"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_card_frosted_container"
-            android:orientation="vertical"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_pill_close_countdown"
+            android:orientation="horizontal"
             android:gravity="center"
-            android:padding="16dp"
-            android:layout_marginBottom="24dp"
-            android:visibility="gone">
+            android:paddingHorizontal="22dp"
+            android:layout_marginBottom="32dp"
+            android:visibility="invisible">
 
+            <!-- Hidden compatibility view for tv_cruise_arrival_station -->
             <TextView
                 android:id="@+id/tv_cruise_arrival_station"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="XIN CHÀO QUÝ KHÁCH!"
-                android:textColor="#F0FDF4"
-                android:textSize="18sp"
-                android:textStyle="bold"
-                android:layout_marginBottom="4dp" />
+                android:visibility="gone" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Mời quý khách tự nhiên dùng nước"
-                android:textColor="#BAE6FD"
-                android:textSize="13sp"
-                android:layout_marginBottom="10dp" />
+                android:text="Dừng lại: "
+                android:textColor="#FEF08A"
+                android:textSize="15sp"
+                android:textStyle="bold" />
 
-            <!-- Countdown Pill -->
             <TextView
                 android:id="@+id/tv_cruise_countdown"
                 android:layout_width="wrap_content"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_pill_close_countdown"
-                android:paddingHorizontal="14dp"
-                android:gravity="center"
+                android:layout_height="wrap_content"
                 android:text="20s"
-                android:textColor="#FEF08A"
-                android:textSize="13sp"
+                android:textColor="#FFFFFF"
+                android:textSize="17sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -1534,34 +1536,34 @@
 
             <Button
                 android:id="@+id/btn_cruise_next"
-                android:layout_width="140dp"
-                android:layout_height="48dp"
+                android:layout_width="145dp"
+                android:layout_height="50dp"
                 android:background="@drawable/bg_btn_delivery_fast"
                 android:text="Đi tiếp"
                 android:textColor="#FFFFFF"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textStyle="bold"
-                android:layout_marginEnd="10dp" />
+                android:layout_marginEnd="12dp" />
 
             <Button
                 android:id="@+id/btn_cruise_pause_resume"
-                android:layout_width="130dp"
-                android:layout_height="48dp"
+                android:layout_width="145dp"
+                android:layout_height="50dp"
                 android:background="@drawable/bg_btn_table_item"
                 android:text="Tạm dừng"
                 android:textColor="#BAE6FD"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <Button
             android:id="@+id/btn_cruise_finish"
-            android:layout_width="160dp"
-            android:layout_height="38dp"
+            android:layout_width="180dp"
+            android:layout_height="42dp"
             android:background="@drawable/bg_circle_cancel"
             android:text="Về trạm"
             android:textColor="#FCA5A5"
-            android:textSize="12sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
     </LinearLayout>
 
