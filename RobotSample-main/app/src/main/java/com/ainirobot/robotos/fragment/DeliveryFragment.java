@@ -40,6 +40,7 @@ import androidx.fragment.app.Fragment;
 
 import com.ainirobot.coreservice.client.Definition;
 import com.ainirobot.coreservice.client.RobotApi;
+import com.ainirobot.coreservice.client.StatusListener;
 import com.ainirobot.coreservice.client.actionbean.Pose;
 import com.ainirobot.coreservice.client.listener.ActionListener;
 import com.ainirobot.coreservice.client.listener.CommandListener;
@@ -277,6 +278,10 @@ public class DeliveryFragment extends Fragment {
     private boolean mIsCruising = false;
     private boolean mIsCruisePaused = false;
     private CountDownTimer mCruiseArrivalTimer;
+    private long mCruiseRemainingMillis = 0;
+    private boolean mIsArrivedAtCruisePoint = false;
+    private boolean mIsEmergencyStopped = false;
+    private StatusListener mEmergencyListener;
 
     // 5. Delivering In-Progress Overlay Views
     private LinearLayout mOverlayDelivering;
@@ -369,6 +374,7 @@ public class DeliveryFragment extends Fragment {
         updateElevatorConfigStatusUi();
         loadStationsFromMap();
         refreshTrayShelvesUi();
+        initEmergencyListener();
 
         // Đăng ký lắng nghe thay đổi điểm bản đồ từ Desktop PC
         RobotMapManager.addOnMapPlacesChangedListener(mMapPlacesListener);
@@ -1006,6 +1012,7 @@ public class DeliveryFragment extends Fragment {
                 RobotApi.getInstance().updateRadarStatus(0, true, null);
             }
         } catch (Throwable ignored) {}
+        initEmergencyListener();
         updateClock();
         updateBatteryStatus();
         checkAndSyncCurrentMap();
@@ -3148,8 +3155,13 @@ public class DeliveryFragment extends Fragment {
 
         mIsCruising = true;
         mIsCruisePaused = false;
+        mIsEmergencyStopped = false;
+        mIsArrivedAtCruisePoint = false;
+        mCruiseRemainingMillis = 0;
         mCruiseCurrentLoop = 1;
         mCruiseCurrentIndex = 0;
+
+        initEmergencyListener();
 
         if (mPanelCruiseConfig != null)
             mPanelCruiseConfig.setVisibility(View.GONE);
@@ -3164,6 +3176,7 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void navigateCruiseTo(final String dest) {
+        mIsArrivedAtCruisePoint = false;
         if (mPanelCruiseArrival != null)
             mPanelCruiseArrival.setVisibility(View.INVISIBLE);
         if (mTvCruiseActiveCurrentDest != null) {
@@ -3184,7 +3197,17 @@ public class DeliveryFragment extends Fragment {
 
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
-                RobotApi.getInstance().startNavigation(0, dest, 1.5, 90 * 1000, new ActionListener() {
+                // Đảm bảo radar LiDAR luôn mở và hoạt động tốt
+                try {
+                    RobotApi.getInstance().updateRadarStatus(0, true, null);
+                } catch (Throwable ignored) {}
+
+                float speed = (mCruiseSpeed > 0.1f) ? mCruiseSpeed : 0.6f;
+                try {
+                    RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
+                } catch (Throwable ignored) {}
+
+                RobotApi.getInstance().startNavigation(0, dest, 1.5, (double) speed, 90 * 1000, new ActionListener() {
                     @Override
                     public void onResult(int status, String responseString) throws android.os.RemoteException {
                         if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
@@ -3200,10 +3223,19 @@ public class DeliveryFragment extends Fragment {
                     @Override
                     public void onError(int errorCode, String errorString) throws android.os.RemoteException {
                         Log.e(TAG, "Cruise nav error: " + errorCode + " " + errorString);
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (mIsCruising && !mIsCruisePaused) {
+                                    checkEmergencyStatusAndRecover(dest);
+                                }
+                            }
+                        });
                     }
 
                     @Override
                     public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
+                        Log.d(TAG, "Cruise nav onStatusUpdate: " + status + " data: " + data);
                     }
                 });
             } else {
@@ -3211,7 +3243,7 @@ public class DeliveryFragment extends Fragment {
                 mHandler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        if (mIsCruising && !mIsCruisePaused) {
+                        if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
                             onArrivedAtCruiseStation(dest);
                         }
                     }
@@ -3222,10 +3254,87 @@ public class DeliveryFragment extends Fragment {
             mHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (mIsCruising)
+                    if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped)
                         onArrivedAtCruiseStation(dest);
                 }
             }, 3500);
+        }
+    }
+
+    private void checkEmergencyStatusAndRecover(final String dest) {
+        if (!mIsCruising || mIsCruisePaused) return;
+
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().getEmergencyStatus(0, new CommandListener() {
+                    @Override
+                    public void onResult(int status, String responseString) {
+                        Log.i(TAG, "checkEmergencyStatusAndRecover onResult: " + status + ", response: " + responseString);
+                        boolean isEmergency = false;
+                        if (!TextUtils.isEmpty(responseString)) {
+                            String lower = responseString.toLowerCase(Locale.ROOT);
+                            if (lower.contains("true") || lower.contains("press") || lower.contains("emergency")) {
+                                isEmergency = true;
+                            }
+                        }
+                        if (isEmergency) {
+                            mIsEmergencyStopped = true;
+                            mHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (mBtnCruisePauseResume != null && mIsCruising) {
+                                        mBtnCruisePauseResume.setText(mIsEnglish ? "Resume" : "Tiếp tục");
+                                    }
+                                    TTSPlayer.playVietnameseText("Robot tạm dừng do nút dừng khẩn cấp.", null);
+                                }
+                            });
+                        } else if (!mIsEmergencyStopped) {
+                            // Retry after short delay if temporary obstacle
+                            mHandler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                                        Log.i(TAG, "Retrying cruise navigation to " + dest);
+                                        navigateCruiseTo(dest);
+                                    }
+                                }
+                            }, 3000);
+                        }
+                    }
+
+                    @Override
+                    public void onError(int errorCode, String errorString) {
+                        if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                            mHandler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                                        navigateCruiseTo(dest);
+                                    }
+                                }
+                            }, 3000);
+                        }
+                    }
+
+                    @Override
+                    public void onStatusUpdate(int status, String data) {
+                    }
+                });
+                return;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "checkEmergencyStatusAndRecover exception: " + t.getMessage());
+        }
+
+        if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+            mHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                        navigateCruiseTo(dest);
+                    }
+                }
+            }, 3000);
         }
     }
 
@@ -3233,6 +3342,7 @@ public class DeliveryFragment extends Fragment {
         if (!mIsCruising)
             return;
 
+        mIsArrivedAtCruisePoint = true;
         if (mPanelCruiseArrival != null)
             mPanelCruiseArrival.setVisibility(View.VISIBLE);
         if (mTvCruiseArrivalStation != null) {
@@ -3242,31 +3352,46 @@ public class DeliveryFragment extends Fragment {
         // Voice announcement: Short, informative announcement
         TTSPlayer.playVietnameseText("Đã đến " + dest, null);
 
-        if (mCruiseArrivalTimer != null) {
-            mCruiseArrivalTimer.cancel();
-            mCruiseArrivalTimer = null;
-        }
-
         if (mCruiseDwellTimeSec > 0) {
-            mCruiseArrivalTimer = new CountDownTimer(mCruiseDwellTimeSec * 1000L, 1000) {
-                @Override
-                public void onTick(long millisUntilFinished) {
-                    if (mTvCruiseCountdown != null) {
-                        int secLeft = (int) Math.ceil(millisUntilFinished / 1000.0);
-                        mTvCruiseCountdown.setText(secLeft + "s");
-                    }
-                }
-
-                @Override
-                public void onFinish() {
-                    skipToNextCruiseStop();
-                }
-            }.start();
+            startCruiseCountdown(mCruiseDwellTimeSec * 1000L);
         } else {
+            mCruiseRemainingMillis = 0;
             if (mTvCruiseCountdown != null) {
                 mTvCruiseCountdown.setText(mIsEnglish ? "Tap Next" : "Bấm Đi tiếp");
             }
         }
+    }
+
+    private void startCruiseCountdown(long millis) {
+        if (mCruiseArrivalTimer != null) {
+            mCruiseArrivalTimer.cancel();
+            mCruiseArrivalTimer = null;
+        }
+        if (millis <= 0) {
+            if (mTvCruiseCountdown != null) {
+                mTvCruiseCountdown.setText(mIsEnglish ? "Tap Next" : "Bấm Đi tiếp");
+            }
+            return;
+        }
+
+        mCruiseRemainingMillis = millis;
+        mCruiseArrivalTimer = new CountDownTimer(millis, 1000) {
+            @Override
+            public void onTick(long millisUntilFinished) {
+                mCruiseRemainingMillis = millisUntilFinished;
+                if (mTvCruiseCountdown != null) {
+                    int secLeft = (int) Math.ceil(millisUntilFinished / 1000.0);
+                    mTvCruiseCountdown.setText(secLeft + "s");
+                }
+            }
+
+            @Override
+            public void onFinish() {
+                mCruiseRemainingMillis = 0;
+                mIsArrivedAtCruisePoint = false;
+                skipToNextCruiseStop();
+            }
+        }.start();
     }
 
     private void skipToNextCruiseStop() {
@@ -3274,6 +3399,8 @@ public class DeliveryFragment extends Fragment {
             mCruiseArrivalTimer.cancel();
             mCruiseArrivalTimer = null;
         }
+        mIsArrivedAtCruisePoint = false;
+        mCruiseRemainingMillis = 0;
 
         if (!mIsCruising)
             return;
@@ -3299,12 +3426,14 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void toggleCruisePauseResume() {
+        if (!mIsCruising) return;
         mIsCruisePaused = !mIsCruisePaused;
         if (mIsCruisePaused) {
             if (mBtnCruisePauseResume != null)
                 mBtnCruisePauseResume.setText(mIsEnglish ? "Resume" : "Tiếp tục");
             try {
                 if (RobotApi.getInstance().isApiConnectedService()) {
+                    RobotApi.getInstance().stopNavigation(0);
                     RobotApi.getInstance().stopMove(0, null);
                 }
             } catch (Throwable ignored) {
@@ -3312,19 +3441,38 @@ public class DeliveryFragment extends Fragment {
             if (mCruiseArrivalTimer != null) {
                 mCruiseArrivalTimer.cancel();
             }
-            TTSPlayer.playVietnameseText("Tạm dừng.", null);
+            TTSPlayer.playVietnameseText("Tạm dừng du thuyền.", null);
         } else {
             if (mBtnCruisePauseResume != null)
                 mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
             TTSPlayer.playVietnameseText("Tiếp tục du thuyền.", null);
-            if (mCruiseCurrentIndex < mCruiseSelectedStations.size()) {
-                navigateCruiseTo(mCruiseSelectedStations.get(mCruiseCurrentIndex));
+
+            if (mIsArrivedAtCruisePoint) {
+                if (mCruiseRemainingMillis > 1000) {
+                    startCruiseCountdown(mCruiseRemainingMillis);
+                } else {
+                    skipToNextCruiseStop();
+                }
+            } else {
+                if (mCruiseCurrentIndex < mCruiseSelectedStations.size()) {
+                    final String targetDest = mCruiseSelectedStations.get(mCruiseCurrentIndex);
+                    mHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                                navigateCruiseTo(targetDest);
+                            }
+                        }
+                    }, 300);
+                }
             }
         }
     }
 
     private void stopCruiseAndReturnHome() {
         mIsCruising = false;
+        mIsCruisePaused = false;
+        mIsArrivedAtCruisePoint = false;
         if (mCruiseArrivalTimer != null) {
             mCruiseArrivalTimer.cancel();
             mCruiseArrivalTimer = null;
@@ -3332,6 +3480,7 @@ public class DeliveryFragment extends Fragment {
 
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().stopNavigation(0);
                 RobotApi.getInstance().stopMove(0, null);
             }
         } catch (Throwable ignored) {
@@ -3342,21 +3491,149 @@ public class DeliveryFragment extends Fragment {
         if (mPanelCruiseConfig != null)
             mPanelCruiseConfig.setVisibility(View.VISIBLE);
 
-        TTSPlayer.playVietnameseText("Robot quay về vị trí chờ.", null);
-        String homeStation = "Stand-by Point";
-        for (String s : mStationsList) {
-            if (s.toLowerCase().contains("stand-by") || s.toLowerCase().contains("sạc")
-                    || s.toLowerCase().contains("reception")) {
-                homeStation = s;
-                break;
+        final String homeStation = findStandbyStation();
+        TTSPlayer.playVietnameseText("Dừng du thuyền. Robot quay về " + homeStation, null);
+
+        mHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (RobotApi.getInstance().isApiConnectedService()) {
+                        try {
+                            RobotApi.getInstance().updateRadarStatus(0, true, null);
+                        } catch (Throwable ignored) {}
+
+                        float speed = (mSpeedReturn > 0.1f) ? mSpeedReturn : 0.6f;
+                        try {
+                            RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
+                        } catch (Throwable ignored) {}
+
+                        RobotApi.getInstance().startNavigation(0, homeStation, 1.5, (double) speed, 90 * 1000, new ActionListener() {
+                            @Override
+                            public void onResult(int status, String responseString) throws android.os.RemoteException {
+                                if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
+                                    TTSPlayer.playVietnameseText("Robot đã trở về vị trí chờ.", null);
+                                }
+                            }
+
+                            @Override
+                            public void onError(int errorCode, String errorString) throws android.os.RemoteException {
+                                Log.e(TAG, "Return to standby error: " + errorCode + " " + errorString);
+                            }
+
+                            @Override
+                            public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
+                            }
+                        });
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "startNavigation to standby exception: " + t.getMessage());
+                }
             }
+        }, 400);
+    }
+
+    private void initEmergencyListener() {
+        if (mEmergencyListener != null) {
+            try {
+                if (RobotApi.getInstance().isApiConnectedService()) {
+                    RobotApi.getInstance().registerStatusListener(Definition.STATUS_EMERGENCY, mEmergencyListener);
+                }
+            } catch (Throwable ignored) {}
+            return;
         }
+
+        mEmergencyListener = new StatusListener() {
+            @Override
+            public void onStatusUpdate(String type, final String data) throws RemoteException {
+                Log.i(TAG, "Emergency StatusListener onStatusUpdate: type=" + type + ", data=" + data);
+                if (mHandler != null) {
+                    mHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            handleEmergencyStatusUpdate(data);
+                        }
+                    });
+                }
+            }
+        };
 
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
-                RobotApi.getInstance().startNavigation(0, homeStation, 1.5, 90 * 1000, null);
+                RobotApi.getInstance().registerStatusListener(Definition.STATUS_EMERGENCY, mEmergencyListener);
+                Log.i(TAG, "Registered STATUS_EMERGENCY listener successfully.");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Error registering STATUS_EMERGENCY listener: " + t.getMessage());
+        }
+    }
+
+    private void handleEmergencyStatusUpdate(String data) {
+        Log.i(TAG, "handleEmergencyStatusUpdate raw: " + data);
+        boolean isPressed = false;
+        boolean isReleased = false;
+
+        if (!TextUtils.isEmpty(data)) {
+            String lower = data.toLowerCase(Locale.ROOT);
+            if (lower.contains("req_emergency_press") || lower.contains("\"press\":true") || lower.contains("\"status\":true") || lower.contains("press")) {
+                isPressed = true;
+            } else if (lower.contains("req_emergency_release") || lower.contains("\"press\":false") || lower.contains("\"status\":false") || lower.contains("release")) {
+                isReleased = true;
+            }
+        }
+
+        if (isPressed) {
+            mIsEmergencyStopped = true;
+            Log.w(TAG, "EMERGENCY BUTTON PRESSED!");
+            // 1. Dừng đếm ngược nếu đang dừng ở bàn
+            if (mCruiseArrivalTimer != null) {
+                mCruiseArrivalTimer.cancel();
+            }
+            // 2. Dừng ngay lập tức điều hướng và bánh xe
+            try {
+                if (RobotApi.getInstance().isApiConnectedService()) {
+                    RobotApi.getInstance().stopNavigation(0);
+                    RobotApi.getInstance().stopMove(0, null);
+                }
+            } catch (Throwable ignored) {}
+
+            // 3. Cập nhật UI
+            if (mBtnCruisePauseResume != null && mIsCruising) {
+                mBtnCruisePauseResume.setText(mIsEnglish ? "Resume" : "Tiếp tục");
+            }
+            TTSPlayer.playVietnameseText("Đã kích hoạt dừng khẩn cấp.", null);
+        } else if (isReleased) {
+            Log.w(TAG, "EMERGENCY BUTTON RELEASED!");
+            mIsEmergencyStopped = false;
+            TTSPlayer.playVietnameseText("Nút khẩn cấp đã mở.", null);
+
+            if (mIsCruising && !mIsCruisePaused) {
+                // Tự động tiếp tục hành trình du thuyền sau khi mở nút khẩn cấp
+                if (mBtnCruisePauseResume != null) {
+                    mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
+                }
+                mHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
+                            if (mIsArrivedAtCruisePoint) {
+                                TTSPlayer.playVietnameseText("Tiếp tục du thuyền.", null);
+                                if (mCruiseRemainingMillis > 1000) {
+                                    startCruiseCountdown(mCruiseRemainingMillis);
+                                } else {
+                                    skipToNextCruiseStop();
+                                }
+                            } else {
+                                if (mCruiseCurrentIndex < mCruiseSelectedStations.size()) {
+                                    String target = mCruiseSelectedStations.get(mCruiseCurrentIndex);
+                                    TTSPlayer.playVietnameseText("Tiếp tục du thuyền tới " + target, null);
+                                    navigateCruiseTo(target);
+                                }
+                            }
+                        }
+                    }
+                }, 1200); // Đợi 1.2s cho driver động cơ hồi phục nguồn
+            }
         }
     }
 
@@ -5088,5 +5365,10 @@ public class DeliveryFragment extends Fragment {
             mDrawerTimer.cancel();
             mDrawerTimer = null;
         }
+        try {
+            if (mEmergencyListener != null && RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().unregisterStatusListener(mEmergencyListener);
+            }
+        } catch (Throwable ignored) {}
     }
 }
