@@ -2079,7 +2079,11 @@
 
                                 <Button Command="{Binding AutoRelocalizeCurrentMapCommand}" Content="⚡ Tự dò vị trí"
                                         Style="{StaticResource CyberButton}" Background="#059669" FontSize="10" Padding="6,3" Margin="4,0,0,0"
-                                        ToolTip="Tự động định vị toàn diện 100%: Gieo tọa độ trạm và tự xoay quét Laser 360°" />
+                                        ToolTip="Robot tự động xoay 360° quét Laser đối chiếu bản đồ để tìm lại vị trí thực tế" />
+
+                                <Button Command="{Binding ResetEstimateCommand}" Content="🔄 Quét 360°"
+                                        Style="{StaticResource CyberButton}" Background="#0284C7" FontSize="10" Padding="6,3" Margin="4,0,0,0"
+                                        ToolTip="Yêu cầu robot quay 360 độ quét laser xác định lại vị trí" />
 
 
 

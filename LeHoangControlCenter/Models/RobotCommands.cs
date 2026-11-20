@@ -250,5 +250,16 @@ namespace LeHoangControlCenter.Models
         [JsonPropertyName("name")]
         public string Name { get; set; } = string.Empty;
     }
+
+    public class SaveFloorsConfigCommand : BaseRobotCommand
+    {
+        public SaveFloorsConfigCommand()
+        {
+            Type = "CMD_SAVE_FLOORS_CONFIG";
+        }
+
+        [JsonPropertyName("floorsJson")]
+        public string FloorsJson { get; set; } = string.Empty;
+    }
 }
 

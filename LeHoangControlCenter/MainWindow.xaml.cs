@@ -244,8 +244,13 @@ public partial class MainWindow : Window
                     }
                     canvas ??= FindVisualChild<Canvas>(fe);
                 }
-                canvas ??= FindName("MapStudioTransformCanvas") as Canvas 
-                       ?? FindName("MapTransformCanvas") as Canvas;
+                if (canvas == null)
+                {
+                    var studioCanvas = FindName("MapStudioTransformCanvas") as Canvas;
+                    var dashCanvas = FindName("MapTransformCanvas") as Canvas;
+                    if (studioCanvas != null && studioCanvas.IsVisible) canvas = studioCanvas;
+                    else canvas = dashCanvas ?? studioCanvas;
+                }
 
                 if (canvas != null)
                 {

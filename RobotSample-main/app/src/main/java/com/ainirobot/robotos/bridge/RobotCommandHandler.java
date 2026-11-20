@@ -23,6 +23,10 @@ import com.google.gson.JsonParser;
 import org.java_websocket.WebSocket;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -112,6 +116,9 @@ public class RobotCommandHandler {
                     break;
                 case "CMD_DELETE_PLACE":
                     handleDeletePlace(client, msgId, json);
+                    break;
+                case "CMD_SAVE_FLOORS_CONFIG":
+                    handleSaveFloorsConfig(client, msgId, json);
                     break;
                 default:
                     Log.w(TAG, "Unknown command type: " + type);
@@ -303,14 +310,18 @@ public class RobotCommandHandler {
 
     private boolean isElevatorCabin(String destination) {
         if (TextUtils.isEmpty(destination)) return false;
-        String lower = destination.toLowerCase();
-        return (lower.contains("trong") || lower.contains("cabin")) && (lower.contains("thang") || lower.contains("tm") || lower.contains("cabin"));
+        String c = RobotMapManager.canonicalize(destination);
+        return c.contains("trongthang") || c.contains("cabin") || c.contains("buongthang")
+                || (c.contains("trong") && c.contains("thang")) || c.contains("trongtm")
+                || c.contains("diemtrong");
     }
 
     private boolean isElevatorExit(String destination) {
         if (TextUtils.isEmpty(destination)) return false;
-        String lower = destination.toLowerCase();
-        return lower.contains("cho") && (lower.contains("thang") || lower.contains("tm"));
+        String c = RobotMapManager.canonicalize(destination);
+        return c.contains("chothang") || c.contains("sanhthang")
+                || (c.contains("cho") && c.contains("thang")) || c.contains("chotm")
+                || c.contains("sanhcho") || c.contains("diemcho");
     }
 
     private void handleNavigate(final WebSocket client, final String msgId, JsonObject json) {
@@ -331,15 +342,26 @@ public class RobotCommandHandler {
             try { parseTheta = json.get("theta").getAsFloat(); } catch (Exception ignored) {}
         }
 
+        final boolean isCabin = isElevatorCabin(destination);
+        final boolean isExit = isElevatorExit(destination);
+
         // Auto-resolve coordinates from current map places if missing
         if ((parseX == null || parseY == null) && !TextUtils.isEmpty(destination)) {
-            String currentMap = RobotMapManager.getCurrentMapName();
+            String currentMap = (json.has("mapName") && !json.get("mapName").isJsonNull())
+                    ? json.get("mapName").getAsString().trim()
+                    : RobotMapManager.getCurrentMapName();
             JsonObject p = RobotMapManager.getPlaceByName(currentMap, destination);
+            if (p == null && isCabin) {
+                p = RobotMapManager.getPlaceByName(currentMap, "TrongThangMay");
+            }
+            if (p == null && isExit) {
+                p = RobotMapManager.getPlaceByName(currentMap, "ChoThangMay");
+            }
             if (p != null && p.has("x") && p.has("y")) {
                 parseX = p.get("x").getAsFloat();
                 parseY = p.get("y").getAsFloat();
                 if (p.has("theta")) parseTheta = p.get("theta").getAsFloat();
-                Log.i(TAG, "Resolved coordinates for '" + destination + "' from active map: (" + parseX + ", " + parseY + ")");
+                Log.i(TAG, "Resolved coordinates for '" + destination + "' from map " + currentMap + ": (" + parseX + ", " + parseY + ")");
             }
         }
 
@@ -347,8 +369,6 @@ public class RobotCommandHandler {
         final Float y = parseY;
         final Float theta = parseTheta;
 
-        final boolean isCabin = isElevatorCabin(destination);
-        final boolean isExit = isElevatorExit(destination);
         final double effMaxDist = isCabin ? Math.min(maxDistance, 0.25) : (isExit ? Math.min(maxDistance, 0.35) : maxDistance);
 
         if (TextUtils.isEmpty(destination) && (x == null || y == null)) {
@@ -1286,9 +1306,29 @@ public class RobotCommandHandler {
             return;
         }
 
-        // 1. Immediately delete from place.json on disk
-        boolean diskOk = RobotMapManager.deletePlaceFromDisk(targetMap, name);
-        Log.i(TAG, "deletePlaceFromDisk result=" + diskOk + " for " + name);
+        // Collect aliases (e.g. TrongThangMay vs TrongThangMay_T2)
+        final List<String> namesToDelete = new ArrayList<>();
+        namesToDelete.add(name);
+        String lower = name.toLowerCase();
+        if (lower.contains("thang") || lower.contains("cabin")) {
+            String base = name;
+            int idx = name.lastIndexOf('_');
+            if (idx > 0) base = name.substring(0, idx);
+            if (!namesToDelete.contains(base)) namesToDelete.add(base);
+            if (!namesToDelete.contains(base + "_T1")) namesToDelete.add(base + "_T1");
+            if (!namesToDelete.contains(base + "_T2")) namesToDelete.add(base + "_T2");
+            if (!namesToDelete.contains(base + "_T3")) namesToDelete.add(base + "_T3");
+            if (!namesToDelete.contains(base + "_TG")) namesToDelete.add(base + "_TG");
+        }
+
+        // 1. Immediately delete from place.json on disk for all aliases
+        boolean anyDiskOk = false;
+        for (String n : namesToDelete) {
+            boolean d = RobotMapManager.deletePlaceFromDisk(targetMap, n);
+            if (d) anyDiskOk = true;
+        }
+        final boolean diskOk = anyDiskOk;
+        Log.i(TAG, "deletePlaceFromDisk result=" + diskOk + " for names=" + namesToDelete);
 
         String activeMap = RobotMapManager.getCurrentMapName();
         boolean isActiveMap = !TextUtils.isEmpty(activeMap) &&
@@ -1297,15 +1337,25 @@ public class RobotCommandHandler {
         if (isActiveMap) {
             // 2. Delete from CoreService SLAM / navigation (call both removeLocation and deleteMappingPose)
             try {
-                try {
-                    RobotApi.getInstance().removeLocation(0, name, null);
-                } catch (Throwable ignored) {}
+                for (String n : namesToDelete) {
+                    try {
+                        RobotApi.getInstance().removeLocation(0, n, null);
+                    } catch (Throwable ignored) {}
+                }
 
                 RobotApi.getInstance().deleteMappingPose(0, name, new CommandListener() {
                     @Override
                     public void onResult(int result, String message) {
                         boolean ok = (result == Definition.RESULT_OK || "succeed".equalsIgnoreCase(message));
                         Log.i(TAG, "deleteMappingPose onResult: " + result + ", msg=" + message);
+
+                        for (String n : namesToDelete) {
+                            if (!n.equalsIgnoreCase(name)) {
+                                try {
+                                    RobotApi.getInstance().deleteMappingPose(0, n, null);
+                                } catch (Throwable ignored) {}
+                            }
+                        }
 
                         // Persist deletion to CoreService
                         try {
@@ -1338,6 +1388,31 @@ public class RobotCommandHandler {
             sendResult(client, msgId, "CMD_DELETE_PLACE", diskOk, diskOk ? 0 : -1,
                     diskOk ? "Đã xóa điểm '" + name + "' trên bản đồ " + targetMap : "Lỗi xóa điểm");
             broadcastRefreshedMap(targetMap, client);
+        }
+    }
+
+    private void handleSaveFloorsConfig(final WebSocket client, final String msgId, JsonObject json) {
+        try {
+            String floorsJson = json.has("floorsJson") ? json.get("floorsJson").getAsString() : "";
+            if (TextUtils.isEmpty(floorsJson) && json.has("floors")) {
+                floorsJson = json.get("floors").toString();
+            }
+            if (!TextUtils.isEmpty(floorsJson)) {
+                File dir = new File(RobotMapManager.MAP_BASE_PATH);
+                if (!dir.exists()) dir.mkdirs();
+                File target = new File(dir, "floors_config.json");
+                OutputStreamWriter writer = new OutputStreamWriter(new FileOutputStream(target), StandardCharsets.UTF_8);
+                writer.write(floorsJson);
+                writer.flush();
+                writer.close();
+                Log.i(TAG, "Saved floors_config.json successfully to " + target.getAbsolutePath());
+                sendResult(client, msgId, "CMD_SAVE_FLOORS_CONFIG", true, 0, "Đã lưu cấu hình tầng sang robot");
+                return;
+            }
+            sendResult(client, msgId, "CMD_SAVE_FLOORS_CONFIG", false, -1, "floorsJson trống");
+        } catch (Throwable t) {
+            Log.e(TAG, "handleSaveFloorsConfig error: " + t.getMessage(), t);
+            sendResult(client, msgId, "CMD_SAVE_FLOORS_CONFIG", false, -1, t.getMessage());
         }
     }
 

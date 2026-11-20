@@ -1,6 +1,7 @@
 package com.ainirobot.robotos.bridge;
 
 import android.graphics.Bitmap;
+import android.os.Environment;
 import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
@@ -33,7 +34,7 @@ import java.util.Map;
 
 public class RobotMapManager {
     private static final String TAG = "RobotMapManager";
-    private static final String MAP_BASE_PATH = "/sdcard/robot/map";
+    public static final String MAP_BASE_PATH = "/sdcard/robot/map";
 
     public interface OnMapPlacesChangedListener {
         void onPlacesChanged(String mapName);
@@ -61,6 +62,25 @@ public class RobotMapManager {
         }
     }
 
+    public static String canonicalize(String s) {
+        if (s == null) return "";
+        String norm = s.toLowerCase()
+                .replace("à", "a").replace("á", "a").replace("ả", "a").replace("ã", "a").replace("ạ", "a")
+                .replace("â", "a").replace("ầ", "a").replace("ấ", "a").replace("ẩ", "a").replace("ẫ", "a").replace("ậ", "a")
+                .replace("ă", "a").replace("ằ", "a").replace("ắ", "a").replace("ẳ", "a").replace("ẵ", "a").replace("ặ", "a")
+                .replace("è", "e").replace("é", "e").replace("ẻ", "e").replace("ẽ", "e").replace("ẹ", "e")
+                .replace("ê", "e").replace("ề", "e").replace("ế", "e").replace("ể", "e").replace("ễ", "e").replace("ệ", "e")
+                .replace("ì", "i").replace("í", "i").replace("ỉ", "i").replace("ĩ", "i").replace("ị", "i")
+                .replace("ò", "o").replace("ó", "o").replace("ỏ", "o").replace("õ", "o").replace("ọ", "o")
+                .replace("ô", "o").replace("ồ", "o").replace("ố", "o").replace("ổ", "o").replace("ỗ", "o").replace("ộ", "o")
+                .replace("ơ", "o").replace("ờ", "o").replace("ớ", "o").replace("ở", "o").replace("ỡ", "o").replace("ợ", "o")
+                .replace("ù", "u").replace("ú", "u").replace("ủ", "u").replace("ũ", "u").replace("ụ", "u")
+                .replace("ư", "u").replace("ừ", "u").replace("ứ", "u").replace("ử", "u").replace("ữ", "u").replace("ự", "u")
+                .replace("ỳ", "y").replace("ý", "y").replace("ỷ", "y").replace("ỹ", "y").replace("ỵ", "y")
+                .replace("đ", "d");
+        return norm.replaceAll("[^a-z0-9]", "");
+    }
+
     public static String normalizeMapName(String s) {
         if (s == null) return "";
         return s.replace("ă", "a").replace("ầ", "a").replace("ấ", "a").replace("ả", "a").replace("ã", "a").replace("ạ", "a")
@@ -84,6 +104,7 @@ public class RobotMapManager {
             if (dirs != null) {
                 // 1. Try diacritic-insensitive and case-insensitive match
                 String normTarget = normalizeMapName(mapName);
+                String canonTarget = canonicalize(mapName);
                 for (File d : dirs) {
                     if (d.isDirectory()) {
                         if (normalizeMapName(d.getName()).equalsIgnoreCase(normTarget)) {
@@ -91,7 +112,15 @@ public class RobotMapManager {
                         }
                     }
                 }
-                // 2. Try suffix / numeric ID match (e.g. "1110154527" or "0721090621")
+                // 2. Canonical exact match
+                for (File d : dirs) {
+                    if (d.isDirectory()) {
+                        if (canonicalize(d.getName()).equals(canonTarget)) {
+                            return d;
+                        }
+                    }
+                }
+                // 3. Try suffix / numeric ID match (e.g. "1110154527" or "0721090621")
                 String[] parts = mapName.split("-");
                 if (parts.length > 1) {
                     String suffix = parts[parts.length - 1].trim();
@@ -103,10 +132,53 @@ public class RobotMapManager {
                         }
                     }
                 }
+                // 4. Prefix match (e.g. "t2" matches "t2-1118154828", "tg" matches "tg-...")
+                if (!TextUtils.isEmpty(canonTarget)) {
+                    for (File d : dirs) {
+                        if (d.isDirectory()) {
+                            String cDir = canonicalize(d.getName());
+                            if (cDir.startsWith(canonTarget) || canonTarget.startsWith(cDir)) {
+                                return d;
+                            }
+                        }
+                    }
+                }
             }
         } catch (Throwable ignored) {}
 
         return direct;
+    }
+
+    public static String getFloorLabelFromConfig(String mapName) {
+        if (TextUtils.isEmpty(mapName)) return "";
+        try {
+            File configFile = new File(MAP_BASE_PATH, "floors_config.json");
+            if (!configFile.exists()) {
+                configFile = new File(Environment.getExternalStorageDirectory(), "robot/floors_config.json");
+            }
+            if (configFile.exists()) {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                reader.close();
+                JSONArray arr = new JSONArray(sb.toString());
+                String canon = canonicalize(mapName);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.getJSONObject(i);
+                    String m = obj.optString("mapName", "");
+                    if (m.equalsIgnoreCase(mapName) || canonicalize(m).equals(canon)) {
+                        String label = obj.optString("floorLabel", "");
+                        if (!TextUtils.isEmpty(label)) return label;
+                        String num = obj.optString("floorNumber", "");
+                        if (!TextUtils.isEmpty(num)) return num.toLowerCase().contains("tầng") ? num : ("Tầng " + num);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     public static List<String> getAvailableMapList() {
@@ -276,10 +348,15 @@ public class RobotMapManager {
             Log.e(TAG, "Failed to read place.json: " + t.getMessage());
         }
 
-        // Merge places from CoreService if actualMap is the robot's currently active map
+        // Merge places from CoreService ONLY if actualMap is truly the robot's currently active map in RAM
         String activeMap = getCurrentMapName();
-        boolean isActiveMap = !TextUtils.isEmpty(activeMap) &&
-                normalizeMapName(activeMap).equalsIgnoreCase(normalizeMapName(actualMap));
+        boolean isActiveMap = false;
+        if (!TextUtils.isEmpty(activeMap) && !TextUtils.isEmpty(actualMap)) {
+            String cActive = canonicalize(activeMap);
+            String cActual = canonicalize(actualMap);
+            isActiveMap = cActive.equals(cActual) ||
+                    normalizeMapName(activeMap).equalsIgnoreCase(normalizeMapName(actualMap));
+        }
         if (isActiveMap) {
             try {
                 if (RobotApi.getInstance().isApiConnectedService()) {
@@ -481,28 +558,173 @@ public class RobotMapManager {
         if (TextUtils.isEmpty(placeName)) return null;
         try {
             JsonObject mapData = buildMapDataJson(mapName);
-            if (mapData != null && mapData.has("places")) {
-                com.google.gson.JsonArray places = mapData.getAsJsonArray("places");
-                for (com.google.gson.JsonElement el : places) {
-                    JsonObject p = el.getAsJsonObject();
-                    if (p.has("name") && placeName.equalsIgnoreCase(p.get("name").getAsString())) {
+            com.google.gson.JsonArray places = (mapData != null && mapData.has("places"))
+                    ? mapData.getAsJsonArray("places")
+                    : new com.google.gson.JsonArray();
+
+            // Also merge live places directly from CoreService ONLY if mapName is active
+            String activeMap = getCurrentMapName();
+            boolean isActiveMap = !TextUtils.isEmpty(activeMap) && (
+                    canonicalize(activeMap).equals(canonicalize(mapName)) ||
+                    normalizeMapName(activeMap).equalsIgnoreCase(normalizeMapName(mapName))
+            );
+            if (isActiveMap && RobotApi.getInstance().isApiConnectedService()) {
+                try {
+                    List<com.ainirobot.coreservice.client.actionbean.Pose> liveList = RobotApi.getInstance().getPlaceList();
+                    if (liveList != null && !liveList.isEmpty()) {
+                        for (com.ainirobot.coreservice.client.actionbean.Pose lp : liveList) {
+                            if (lp == null || TextUtils.isEmpty(lp.getName())) continue;
+                            boolean exists = false;
+                            for (com.google.gson.JsonElement el : places) {
+                                if (lp.getName().equalsIgnoreCase(el.getAsJsonObject().get("name").getAsString())) {
+                                    exists = true;
+                                    break;
+                                }
+                            }
+                            if (!exists) {
+                                JsonObject obj = new JsonObject();
+                                obj.addProperty("name", lp.getName());
+                                obj.addProperty("x", Math.round(lp.getX() * 100.0) / 100.0);
+                                obj.addProperty("y", Math.round(lp.getY() * 100.0) / 100.0);
+                                obj.addProperty("theta", Math.round(lp.getTheta() * 100.0) / 100.0);
+                                places.add(obj);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            final String targetTrim = placeName.trim();
+            final String cTarget = canonicalize(targetTrim);
+
+            // Level 1: Exact case-insensitive match
+            for (com.google.gson.JsonElement el : places) {
+                JsonObject p = el.getAsJsonObject();
+                if (p.has("name") && targetTrim.equalsIgnoreCase(p.get("name").getAsString().trim())) {
+                    return p;
+                }
+            }
+
+            // Level 2: Canonical exact match (strips diacritics, spaces, underscores)
+            for (com.google.gson.JsonElement el : places) {
+                JsonObject p = el.getAsJsonObject();
+                if (p.has("name")) {
+                    String cName = canonicalize(p.get("name").getAsString());
+                    if (cTarget.equals(cName)) {
                         return p;
                     }
                 }
-                // Try fuzzy/case-insensitive contains match for charging/standby
+            }
+
+            // Level 3: Canonical substring match
+            for (com.google.gson.JsonElement el : places) {
+                JsonObject p = el.getAsJsonObject();
+                if (p.has("name")) {
+                    String cName = canonicalize(p.get("name").getAsString());
+                    if (!TextUtils.isEmpty(cTarget) && !TextUtils.isEmpty(cName) &&
+                            (cName.contains(cTarget) || cTarget.contains(cName))) {
+                        return p;
+                    }
+                }
+            }
+
+            // Level 4: Semantic elevator matching
+            boolean isElevatorSearch = cTarget.contains("thang") || cTarget.contains("cabin") || cTarget.contains("cho") || cTarget.contains("trong");
+            if (isElevatorSearch) {
+                boolean isCabin = cTarget.contains("trong") || cTarget.contains("cabin");
                 for (com.google.gson.JsonElement el : places) {
                     JsonObject p = el.getAsJsonObject();
                     if (p.has("name")) {
-                        String name = p.get("name").getAsString().toLowerCase();
-                        String target = placeName.toLowerCase();
-                        if (name.contains(target) || target.contains(name)) {
-                            return p;
+                        String cName = canonicalize(p.get("name").getAsString());
+                        if (isCabin) {
+                            if (cName.contains("trongthang") || cName.contains("cabin") || cName.contains("buongthang")
+                                    || (cName.contains("trong") && cName.contains("thang")) || cName.contains("trongtm")
+                                    || cName.contains("diemtrong")) {
+                                return p;
+                            }
+                        } else {
+                            if (cName.contains("chothang") || cName.contains("sanhthang")
+                                    || (cName.contains("cho") && cName.contains("thang")) || cName.contains("chotm")
+                                    || cName.contains("sanhcho") || cName.contains("diemcho")) {
+                                return p;
+                            }
                         }
+                    }
+                }
+                // Universal cabin point fallback if not found on this map
+                if (isCabin) {
+                    JsonObject universalCabin = getUniversalCabinPoint();
+                    if (universalCabin != null) {
+                        Log.i(TAG, "getPlaceByName: Using universal cabin point for map '" + mapName + "': " + universalCabin);
+                        return universalCabin;
                     }
                 }
             }
         } catch (Throwable t) {
             Log.e(TAG, "getPlaceByName error: " + t.getMessage());
+        }
+        return null;
+    }
+
+    public static JsonObject getUniversalCabinPoint() {
+        try {
+            // 1. Check floors_config.json
+            File configFile = new File(MAP_BASE_PATH, "floors_config.json");
+            if (configFile.exists()) {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+                reader.close();
+
+                JSONArray arr = new JSONArray(sb.toString());
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject fc = arr.getJSONObject(i);
+                    if (fc.has("elevatorX") && !fc.isNull("elevatorX") &&
+                        fc.has("elevatorY") && !fc.isNull("elevatorY")) {
+                        JsonObject obj = new JsonObject();
+                        String pName = fc.optString("insideCabinPoint", "TrongThangMay");
+                        if (TextUtils.isEmpty(pName)) pName = "TrongThangMay";
+                        obj.addProperty("name", pName);
+                        obj.addProperty("x", Math.round(fc.getDouble("elevatorX") * 100.0) / 100.0);
+                        obj.addProperty("y", Math.round(fc.getDouble("elevatorY") * 100.0) / 100.0);
+                        obj.addProperty("theta", Math.round(fc.optDouble("elevatorTheta", 0.0) * 100.0) / 100.0);
+                        Log.i(TAG, "getUniversalCabinPoint loaded from floors_config.json: " + obj);
+                        return obj;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "getUniversalCabinPoint error: " + t.getMessage());
+        }
+
+        // 2. Fallback: inspect any map directory's place.json for an inside cabin point
+        try {
+            File baseDir = new File(MAP_BASE_PATH);
+            File[] dirs = baseDir.listFiles();
+            if (dirs != null) {
+                for (File dir : dirs) {
+                    if (!dir.isDirectory()) continue;
+                    File pf = new File(dir, "place.json");
+                    if (!pf.exists()) continue;
+                    JsonObject md = buildMapDataJson(dir.getName());
+                    if (md != null && md.has("places")) {
+                        for (com.google.gson.JsonElement el : md.getAsJsonArray("places")) {
+                            JsonObject p = el.getAsJsonObject();
+                            if (p.has("name")) {
+                                String cName = canonicalize(p.get("name").getAsString());
+                                if (cName.contains("trongthang") || cName.contains("cabin") || cName.contains("buongthang")
+                                        || (cName.contains("trong") && cName.contains("thang"))) {
+                                    Log.i(TAG, "getUniversalCabinPoint fallback from map '" + dir.getName() + "': " + p);
+                                    return p;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "getUniversalCabinPoint fallback error: " + t.getMessage());
         }
         return null;
     }

@@ -602,6 +602,8 @@ namespace LeHoangControlCenter.ViewModels
                 try
                 {
                     await _robotService.ConnectAsync(RobotIp, RobotPort);
+                    await Task.Delay(800);
+                    await SyncAllSavedStationsToRobotAsync();
                 }
                 catch (Exception ex)
                 {
@@ -949,11 +951,10 @@ namespace LeHoangControlCenter.ViewModels
                             OnPropertyChanged(nameof(RobotDifferentMapBannerVisibility));
                             OnPropertyChanged(nameof(RobotLocationNotice));
 
-                            // Khi phát hiện robot đổi bản đồ, nếu chưa có tiến trình định vị đang chạy, tự động kích hoạt
-                            if (!string.IsNullOrEmpty(oldMap) && oldMap != "--" && !IsAutoRelocalizing)
+                            // Khi phát hiện robot đổi bản đồ, nếu là bản đồ hợp lệ thì cập nhật hiển thị
+                            if (!string.IsNullOrEmpty(oldMap) && oldMap != "--")
                             {
-                                AddLog($"🏢 [PHÁT HIỆN ĐỔI MAP TỪ ROBOT] Robot vừa chuyển sang bản đồ '{incomingMap}'. Đang tự động định vị lại...");
-                                _ = TriggerAutoRelocalizePipelineAsync(incomingMap);
+                                AddLog($"🏢 [PHÁT HIỆN ĐỔI MAP TỪ ROBOT] Robot vừa chuyển sang bản đồ '{incomingMap}'.");
                             }
                         }
 
@@ -1342,6 +1343,8 @@ namespace LeHoangControlCenter.ViewModels
                 try
                 {
                     await _robotService.ConnectAsync(RobotIp, RobotPort);
+                    await Task.Delay(800);
+                    await SyncAllSavedStationsToRobotAsync();
                 }
                 catch (Exception ex)
                 {
@@ -1397,38 +1400,9 @@ namespace LeHoangControlCenter.ViewModels
             if (string.IsNullOrEmpty(SelectedMap)) return;
             AddLog($"[CHUYỂN BẢN ĐỒ] Đang đổi sang bản đồ: {SelectedMap}...");
 
-            // Look up best anchor/relocalization station on the target map
-            var allSaved = LoadAllSavedStations();
-            var targetStations = FindStationsForMap(allSaved, SelectedMap);
-
-            var anchorStation = targetStations?.FirstOrDefault(s => s.Name.Equals("TrongThangMay", StringComparison.OrdinalIgnoreCase))
-                             ?? targetStations?.FirstOrDefault(s => s.Name.Contains("TrongThangMay", StringComparison.OrdinalIgnoreCase) || (s.Name.Contains("Trong", StringComparison.OrdinalIgnoreCase) && s.Name.Contains("Thang", StringComparison.OrdinalIgnoreCase)))
-                             ?? targetStations?.FirstOrDefault(s => s.Name.Contains("Charging", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Sạc", StringComparison.OrdinalIgnoreCase))
-                             ?? targetStations?.FirstOrDefault(s => s.Name.Contains("Stand-by", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Chờ", StringComparison.OrdinalIgnoreCase))
-                             ?? targetStations?.FirstOrDefault();
-
-            if (anchorStation != null)
-            {
-                AddLog($"🏢 [CHUYỂN MAP & ĐỊNH VỊ] Đang chuyển sang '{SelectedMap}' và tự động neo vị trí tại '{anchorStation.Name}' (X={anchorStation.X:F2}m, Y={anchorStation.Y:F2}m)...");
-                await _robotService.SendCommandAsync(new SwitchMapAndRelocalizeCommand
-                {
-                    MapName = SelectedMap,
-                    PlaceName = anchorStation.Name,
-                    X = anchorStation.X,
-                    Y = anchorStation.Y,
-                    Theta = anchorStation.Theta
-                });
-            }
-            else
-            {
-                await _robotService.SendCommandAsync(new SwitchMapCommand { MapName = SelectedMap });
-            }
-
+            await _robotService.SendCommandAsync(new SwitchMapCommand { MapName = SelectedMap });
             await _robotService.SendCommandAsync(new GetMapDataCommand { MapName = SelectedMap });
             SwitchToMapLocal(SelectedMap);
-
-            // Kích hoạt chu trình tự động định vị 2 giai đoạn đảm bảo 100%
-            _ = TriggerAutoRelocalizePipelineAsync(SelectedMap, anchorStation?.Name);
         }
 
         private CancellationTokenSource? _autoRelocalizeCts;
@@ -1446,31 +1420,38 @@ namespace LeHoangControlCenter.ViewModels
             try
             {
                 IsAutoRelocalizing = true;
-                AutoRelocalizeNotice = $"Đang định vị tức thì trên '{targetMap}'...";
-                AddLog($"🔄 [ĐỊNH VỊ TỨC THÌ] Khởi động định vị nhanh (không xoay 360°) cho bản đồ '{targetMap}'...");
 
                 // 1. Chờ 1.2 giây để SLAM robot nạp bản đồ xong
                 await Task.Delay(1200, ct);
                 if (ct.IsCancellationRequested) return;
 
-                // 2. Tìm trạm tham chiếu đã lưu (Anchor Station) trên bản đồ đích
-                var allSaved = LoadAllSavedStations();
-                var targetStations = FindStationsForMap(allSaved, targetMap);
-
+                // 2. Nếu có chỉ định điểm neo cụ thể (ví dụ: TrongThangMay khi đi thang máy)
                 SavedStationRecord? anchor = null;
                 if (!string.IsNullOrEmpty(preferredStation))
                 {
+                    var allSaved = LoadAllSavedStations();
+                    var targetStations = FindStationsForMap(allSaved, targetMap);
                     anchor = targetStations?.FirstOrDefault(s => string.Equals(s.Name, preferredStation, StringComparison.OrdinalIgnoreCase))
                           ?? targetStations?.FirstOrDefault(s => s.Name.Contains(preferredStation, StringComparison.OrdinalIgnoreCase));
                 }
 
                 if (anchor == null)
                 {
-                    // Ưu tiên: TrongThangMay -> Charging Point -> Stand-by Point -> trạm đầu tiên
-                    anchor = targetStations?.FirstOrDefault(s => s.Name.Equals("TrongThangMay", StringComparison.OrdinalIgnoreCase))
-                          ?? targetStations?.FirstOrDefault(s => s.Name.Contains("Charging", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Sạc", StringComparison.OrdinalIgnoreCase))
-                          ?? targetStations?.FirstOrDefault(s => s.Name.Contains("Stand-by", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Chờ", StringComparison.OrdinalIgnoreCase))
-                          ?? targetStations?.FirstOrDefault();
+                    // Fallback to universal elevator cabin coordinates from FloorConfigs
+                    var cabinCfg = FloorConfigs.FirstOrDefault(f => f.ElevatorX.HasValue && f.ElevatorY.HasValue);
+                    if (cabinCfg != null && cabinCfg.ElevatorX is double ex && cabinCfg.ElevatorY is double ey &&
+                        (string.IsNullOrEmpty(preferredStation) || 
+                        preferredStation.IndexOf("thang", StringComparison.OrdinalIgnoreCase) >= 0 || 
+                        preferredStation.IndexOf("cabin", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        anchor = new SavedStationRecord
+                        {
+                            Name = cabinCfg.InsideCabinPoint ?? "TrongThangMay",
+                            X = ex,
+                            Y = ey,
+                            Theta = cabinCfg.ElevatorTheta ?? 0.0
+                        };
+                    }
                 }
 
                 if (anchor != null)
@@ -1504,16 +1485,19 @@ namespace LeHoangControlCenter.ViewModels
                 }
                 else
                 {
-                    AddLog($"ℹ️ [LƯU Ý] Bản đồ '{targetMap}' chưa có trạm neo. Nếu cần dò toàn bản đồ, bấm '🔄 Quét Laser 360°'.");
+                    // Khi không có trạm neo chỉ định trước: Gửi lệnh xoay 360° quét Laser đối chiếu bản đồ tìm lại vị trí thực tế!
+                    AutoRelocalizeNotice = "Robot đang tự động xoay quét Laser 360° tìm vị trí...";
+                    AddLog("🔄 [TỰ ĐỘNG ĐỊNH VỊ] Gửi lệnh xoay quét Laser 360° để robot đối chiếu bản đồ tìm lại vị trí thực tế...");
+                    await _robotService.SendCommandAsync(new ResetEstimateCommand());
                 }
             }
             catch (OperationCanceledException)
             {
-                AddLog("[ĐỊNH VỊ TỨC THÌ] Đã hủy tiến trình cũ để thực hiện yêu cầu mới.");
+                AddLog("[ĐỊNH VỊ] Đã hủy tiến trình cũ để thực hiện yêu cầu mới.");
             }
             catch (Exception ex)
             {
-                AddLog($"[ĐỊNH VỊ TỨC THÌ] Lỗi: {ex.Message}");
+                AddLog($"[ĐỊNH VỊ] Lỗi: {ex.Message}");
             }
             finally
             {
@@ -1894,6 +1878,64 @@ namespace LeHoangControlCenter.ViewModels
             }
         }
 
+        [RelayCommand]
+        public async Task SyncAllSavedStationsToRobotAsync()
+        {
+            if (!_robotService.IsConnected)
+            {
+                AddLog("⚠️ [ĐỒNG BỘ TRẠM] Chưa kết nối với Robot, vui lòng kết nối trước.");
+                return;
+            }
+
+            try
+            {
+                var allSaved = LoadAllSavedStations();
+                if (allSaved == null || allSaved.Count == 0) return;
+
+                int count = 0;
+                foreach (var kvp in allSaved)
+                {
+                    string map = kvp.Key;
+                    if (string.IsNullOrWhiteSpace(map)) continue;
+
+                    foreach (var st in kvp.Value)
+                    {
+                        if (st == null || string.IsNullOrWhiteSpace(st.Name)) continue;
+                        await _robotService.SendCommandAsync(new AddPlaceCommand
+                        {
+                            MapName = map,
+                            Name = st.Name,
+                            X = st.X,
+                            Y = st.Y,
+                            Theta = st.Theta
+                        });
+                        count++;
+                        await Task.Delay(25);
+                    }
+                }
+
+                // Also sync floors_config.json
+                try
+                {
+                    if (FloorConfigs != null && FloorConfigs.Count > 0)
+                    {
+                        string fJson = System.Text.Json.JsonSerializer.Serialize(FloorConfigs);
+                        await _robotService.SendCommandAsync(new SaveFloorsConfigCommand
+                        {
+                            FloorsJson = fJson
+                        });
+                    }
+                }
+                catch { }
+
+                AddLog($"🤖 [ĐỒNG BỘ TRẠM] Đã đồng bộ thành công {count} trạm trên tất cả các tầng sang Robot.");
+            }
+            catch (Exception ex)
+            {
+                AddLog($"⚠️ [ĐỒNG BỘ TRẠM] Lỗi: {ex.Message}");
+            }
+        }
+
         private void AddOrUpdateMapStation(string name, double x, double y, string? customIcon = null)
         {
             _deletedStationTombstones.Remove(name);
@@ -1937,8 +1979,33 @@ namespace LeHoangControlCenter.ViewModels
             double y = NewPlaceY;
             double theta = PoseTheta * Math.PI / 180.0;
 
+            // Kiểm tra nếu là điểm trong buồng thang máy -> tự động kích hoạt logic 1 điểm áp dụng cho tất cả các map liên kết
+            bool isCabin = (name.IndexOf("Trong", StringComparison.OrdinalIgnoreCase) >= 0 && name.IndexOf("Thang", StringComparison.OrdinalIgnoreCase) >= 0)
+                || name.IndexOf("TrongThangMay", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("Cabin", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("BuongThang", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (isCabin)
+            {
+                await SaveAndApplyElevatorPointAsync(name, x, y, isInside: true);
+                NewPlaceName = "";
+                return;
+            }
+
+            bool isWaiting = (name.IndexOf("Cho", StringComparison.OrdinalIgnoreCase) >= 0 && name.IndexOf("Thang", StringComparison.OrdinalIgnoreCase) >= 0)
+                || name.IndexOf("ChoThangMay", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("SanhThang", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            if (isWaiting)
+            {
+                await SaveAndApplyElevatorPointAsync(name, x, y, isInside: false);
+                NewPlaceName = "";
+                return;
+            }
+
             // 1. Instantly update MapStations locally
             AddOrUpdateMapStation(name, x, y);
+            SaveCurrentMapStationsToDisk();
             AddLog($"➕ [TẠO ĐIỂM] Đã thêm điểm '{name}' ({x:F2}m, {y:F2}m) vào danh sách.");
 
             // 2. Send to robot
@@ -2015,29 +2082,139 @@ namespace LeHoangControlCenter.ViewModels
 
         public async Task SaveAndApplyElevatorPointAsync(string pointName, double x, double y, bool isInside)
         {
-            string floorNum = DetectFloorNumberForMap(CurrentMap);
             double theta = PoseTheta * Math.PI / 180.0;
 
-            // 1. Instantly update MapStations with appropriate icon
-            string icon = isInside ? "🛗" : "🚪";
-            AddOrUpdateMapStation(pointName, x, y, icon);
+            if (isInside)
+            {
+                // Quy ước 1 điểm duy nhất trong buồng thang máy áp dụng cho TẤT CẢ các map
+                string cabinName = !string.IsNullOrWhiteSpace(pointName) ? pointName.Trim() : "TrongThangMay";
 
-            // 2. Update FloorConfigs: bind OutsideWaitingPoint or InsideCabinPoint AND MapName
+                // 1. Cập nhật trạm trên giao diện map hiện tại
+                // Xóa các biến thể điểm thang cũ trên map hiện tại để chỉ giữ 1 điểm duy nhất
+                var oldVariants = MapStations.Where(s => 
+                    s.Name.IndexOf("TrongThang", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    s.Name.IndexOf("TrongTM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    s.Name.IndexOf("Cabin", StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                foreach (var old in oldVariants)
+                {
+                    MapStations.Remove(old);
+                }
+                AddOrUpdateMapStation(cabinName, x, y, "🛗");
+
+                // 2. Cập nhật tất cả các tầng trong FloorConfigs
+                foreach (var fc in FloorConfigs)
+                {
+                    fc.InsideCabinPoint = cabinName;
+                    fc.ElevatorPoint = cabinName;
+                    fc.ElevatorX = Math.Round(x, 2);
+                    fc.ElevatorY = Math.Round(y, 2);
+                    fc.ElevatorTheta = Math.Round(theta, 2);
+                }
+
+                // 3. Cập nhật saved_stations.json cho TẤT CẢ các map được liên kết trong cấu hình thang máy
+                try
+                {
+                    var allSaved = LoadAllSavedStations();
+
+                    var targetMaps = FloorConfigs.Select(f => f.MapName).Where(m => !string.IsNullOrWhiteSpace(m)).Distinct().ToList();
+                    if (!string.IsNullOrWhiteSpace(CurrentMap) && !targetMaps.Contains(CurrentMap))
+                    {
+                        targetMaps.Add(CurrentMap);
+                    }
+
+                    foreach (var targetMap in targetMaps)
+                    {
+                        string normTarget = NormalizeMapKey(targetMap);
+                        var mapKey = allSaved.Keys.FirstOrDefault(k => NormalizeMapKey(k) == normTarget) ?? targetMap;
+                        if (!allSaved.ContainsKey(mapKey))
+                        {
+                            allSaved[mapKey] = new List<SavedStationRecord>();
+                        }
+                        var stationList = allSaved[mapKey];
+
+                        // Dọn dẹp các biến thể cũ trong thang máy để chỉ giữ 1 điểm duy nhất
+                        stationList.RemoveAll(s =>
+                            s.Name.Equals(cabinName, StringComparison.OrdinalIgnoreCase) ||
+                            s.Name.IndexOf("TrongThang", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            s.Name.IndexOf("TrongTM", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            s.Name.IndexOf("Cabin", StringComparison.OrdinalIgnoreCase) >= 0);
+
+                        stationList.Add(new SavedStationRecord
+                        {
+                            Name = cabinName,
+                            X = Math.Round(x, 2),
+                            Y = Math.Round(y, 2),
+                            Theta = Math.Round(theta, 2)
+                        });
+                    }
+
+                    var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                    string jsonStations = System.Text.Json.JsonSerializer.Serialize(allSaved, options);
+                    System.IO.File.WriteAllText(_stationsConfigFile, jsonStations);
+
+                    string projectPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "saved_stations.json");
+                    if (System.IO.Directory.Exists(System.IO.Path.GetDirectoryName(projectPath)))
+                    {
+                        try { System.IO.File.WriteAllText(projectPath, jsonStations); } catch { }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("Save cabin point to saved_stations error: " + ex.Message);
+                }
+
+                // 4. Lưu floors_config.json và đồng bộ sang robot
+                SaveFloorConfigs();
+                SaveCurrentMapStationsToDisk();
+                UpdateAvailableStationNames();
+
+                // 5. Đồng bộ điểm trong thang máy sang Robot cho TẤT CẢ các map liên kết
+                if (_robotService.IsConnected)
+                {
+                    var targetMaps = FloorConfigs.Select(f => f.MapName).Where(m => !string.IsNullOrWhiteSpace(m)).Distinct().ToList();
+                    if (!string.IsNullOrWhiteSpace(CurrentMap) && !targetMaps.Contains(CurrentMap))
+                    {
+                        targetMaps.Add(CurrentMap);
+                    }
+
+                    foreach (var targetMap in targetMaps)
+                    {
+                        await _robotService.SendCommandAsync(new AddPlaceCommand
+                        {
+                            MapName = targetMap,
+                            Name = cabinName,
+                            X = x,
+                            Y = y,
+                            Theta = theta
+                        });
+                        await Task.Delay(50);
+                    }
+                    AddLog($"🛗 [ĐỒNG BỘ BUỒNG THANG] Đã áp dụng 1 điểm duy nhất '{cabinName}' (X={x:F2}m, Y={y:F2}m) cho TẤT CẢ các map ({string.Join(", ", targetMaps)}) và đồng bộ sang Robot!");
+                }
+                else
+                {
+                    AddLog($"🛗 [ĐỒNG BỘ BUỒNG THANG] Đã lưu 1 điểm duy nhất '{cabinName}' (X={x:F2}m, Y={y:F2}m) cho tất cả các tầng liên kết. Khi kết nối Robot sẽ tự động đồng bộ.");
+                }
+
+                NewPlaceName = "";
+                NewPlaceX = 0;
+                NewPlaceY = 0;
+                return;
+            }
+
+            // isInside == false: Điểm chờ ngoài sảnh thang máy (riêng biệt cho từng tầng)
+            string floorNum = DetectFloorNumberForMap(CurrentMap);
+            string hallName = !string.IsNullOrWhiteSpace(pointName) ? pointName.Trim() : "ChoThangMay";
+
+            AddOrUpdateMapStation(hallName, x, y, "🚪");
+
             var floorCfg = FloorConfigs.FirstOrDefault(f => f.FloorNumber == floorNum)
                         ?? FloorConfigs.FirstOrDefault(f => string.Equals(f.MapName, CurrentMap, StringComparison.OrdinalIgnoreCase));
             if (floorCfg != null)
             {
-                if (isInside)
-                {
-                    floorCfg.InsideCabinPoint = pointName;
-                    AddLog($"⚙️ [CẤU HÌNH THANG MÁY] Đã gán '{pointName}' vào ô 'Điểm trong cabin' của {floorCfg.FloorLabel}.");
-                }
-                else
-                {
-                    floorCfg.OutsideWaitingPoint = pointName;
-                    AddLog($"⚙️ [CẤU HÌNH THANG MÁY] Đã gán '{pointName}' vào ô 'Điểm chờ ngoài sảnh' của {floorCfg.FloorLabel}.");
-                }
+                floorCfg.OutsideWaitingPoint = hallName;
                 if (string.IsNullOrEmpty(floorCfg.MapName)) floorCfg.MapName = CurrentMap;
+                AddLog($"🚪 [CẤU HÌNH THANG MÁY] Đã gán '{hallName}' vào ô 'Điểm chờ ngoài sảnh' của {floorCfg.FloorLabel}.");
                 SaveFloorConfigs();
             }
             else
@@ -2047,33 +2224,34 @@ namespace LeHoangControlCenter.ViewModels
                     FloorNumber = floorNum,
                     FloorLabel = $"Tầng {floorNum}",
                     MapName = CurrentMap,
-                    OutsideWaitingPoint = isInside ? $"ChoThangMay_T{floorNum}" : pointName,
-                    InsideCabinPoint = isInside ? pointName : $"TrongThangMay_T{floorNum}"
+                    OutsideWaitingPoint = hallName,
+                    InsideCabinPoint = FloorConfigs.FirstOrDefault()?.InsideCabinPoint ?? "TrongThangMay",
+                    ElevatorX = FloorConfigs.FirstOrDefault()?.ElevatorX,
+                    ElevatorY = FloorConfigs.FirstOrDefault()?.ElevatorY,
+                    ElevatorTheta = FloorConfigs.FirstOrDefault()?.ElevatorTheta
                 };
                 FloorConfigs.Add(newCfg);
                 SaveFloorConfigs();
-                AddLog($"⚙️ [CẤU HÌNH THANG MÁY] Đã tạo cấu hình Tầng {floorNum} (Bản đồ: '{CurrentMap}') và gán '{pointName}'.");
+                AddLog($"⚙️ [CẤU HÌNH THANG MÁY] Đã tạo cấu hình Tầng {floorNum} (Bản đồ: '{CurrentMap}') và gán sảnh chờ '{hallName}'.");
             }
 
             SaveCurrentMapStationsToDisk();
-
-            string typeStr = isInside ? "Trong thang máy" : "Chờ thang máy";
-            AddLog($"{(isInside ? "🛗" : "🚪")} [THANG MÁY TỪ XA] Đã lưu điểm {typeStr} '{pointName}' tại ({x:F2}m, {y:F2}m) trên bản đồ '{CurrentMap}'.");
 
             if (_robotService.IsConnected)
             {
                 await _robotService.SendCommandAsync(new AddPlaceCommand
                 {
                     MapName = CurrentMap,
-                    Name = pointName,
+                    Name = hallName,
                     X = x,
                     Y = y,
                     Theta = theta
                 });
+                AddLog($"🚪 [ĐỒNG BỘ SẢNH CHỜ] Đã lưu điểm chờ '{hallName}' tại ({x:F2}m, {y:F2}m) trên bản đồ '{CurrentMap}' và đồng bộ sang Robot.");
             }
             else
             {
-                AddLog("ℹ️ [LƯU Ý] Chưa kết nối tới Robot. Điểm đã lưu cục bộ trên giao diện và sẵn sàng hoạt động.");
+                AddLog($"🚪 [SẢNH CHỜ] Đã lưu điểm '{hallName}' tại ({x:F2}m, {y:F2}m) cục bộ cho bản đồ '{CurrentMap}'.");
             }
 
             NewPlaceName = "";
@@ -2087,18 +2265,6 @@ namespace LeHoangControlCenter.ViewModels
             string floorNum = DetectFloorNumberForMap(CurrentMap);
             string defaultName = !string.IsNullOrWhiteSpace(NewPlaceName) ? NewPlaceName.Trim() : "ChoThangMay";
 
-            if (NewPlaceX != 0.0 || NewPlaceY != 0.0)
-            {
-                string? pointName = CyberInputDialog.Show(
-                    "🚪 TẠO ĐIỂM CHỜ THANG MÁY (TỪ XA)",
-                    $"Đã chọn tọa độ trên bản đồ: ({NewPlaceX:F2}m, {NewPlaceY:F2}m)\nXác nhận hoặc sửa tên điểm chờ thang máy cho bản đồ '{CurrentMap}' (Tầng {floorNum}):",
-                    defaultName);
-
-                if (string.IsNullOrWhiteSpace(pointName)) return;
-                await SaveAndApplyElevatorPointAsync(pointName, NewPlaceX, NewPlaceY, isInside: false);
-                return;
-            }
-
             // Interactive Remote Picking dialog:
             var result = CyberElevatorSourceDialog.Show(
                 "🚪 THIẾT LẬP ĐIỂM CHỜ THANG MÁY (TỪ XA)",
@@ -2111,6 +2277,8 @@ namespace LeHoangControlCenter.ViewModels
 
             if (result.Choice == ElevatorSourceChoice.ClickOnMap)
             {
+                NewPlaceX = 0;
+                NewPlaceY = 0;
                 _pendingElevatorMode = PendingElevatorMode.WaitingPoint;
                 NewPlaceName = result.PointName;
                 IsAddPointMode = true;
@@ -2129,18 +2297,6 @@ namespace LeHoangControlCenter.ViewModels
             string floorNum = DetectFloorNumberForMap(CurrentMap);
             string defaultName = !string.IsNullOrWhiteSpace(NewPlaceName) ? NewPlaceName.Trim() : "TrongThangMay";
 
-            if (NewPlaceX != 0.0 || NewPlaceY != 0.0)
-            {
-                string? pointName = CyberInputDialog.Show(
-                    "🛗 TẠO ĐIỂM TRONG THANG MÁY (TỪ XA)",
-                    $"Đã chọn tọa độ trên bản đồ: ({NewPlaceX:F2}m, {NewPlaceY:F2}m)\nXác nhận hoặc sửa tên điểm buồng cabin thang máy cho bản đồ '{CurrentMap}' (Tầng {floorNum}):",
-                    defaultName);
-
-                if (string.IsNullOrWhiteSpace(pointName)) return;
-                await SaveAndApplyElevatorPointAsync(pointName, NewPlaceX, NewPlaceY, isInside: true);
-                return;
-            }
-
             // Interactive Remote Picking dialog:
             var result = CyberElevatorSourceDialog.Show(
                 "🛗 THIẾT LẬP ĐIỂM TRONG THANG MÁY (TỪ XA)",
@@ -2153,6 +2309,8 @@ namespace LeHoangControlCenter.ViewModels
 
             if (result.Choice == ElevatorSourceChoice.ClickOnMap)
             {
+                NewPlaceX = 0;
+                NewPlaceY = 0;
                 _pendingElevatorMode = PendingElevatorMode.InsidePoint;
                 NewPlaceName = result.PointName;
                 IsAddPointMode = true;
@@ -2272,16 +2430,13 @@ namespace LeHoangControlCenter.ViewModels
         public async Task DeletePlaceAsync(object? param)
         {
             string placeName = "";
-            MapPlaceItem? toRemove = null;
             if (param is MapPlaceItem place)
             {
                 placeName = place.Name;
-                toRemove = place;
             }
             else if (param is string s)
             {
                 placeName = s;
-                toRemove = MapStations.FirstOrDefault(p => p.Name.Equals(s, StringComparison.OrdinalIgnoreCase));
             }
 
             if (string.IsNullOrEmpty(placeName)) return;
@@ -2292,32 +2447,108 @@ namespace LeHoangControlCenter.ViewModels
                                          MessageBoxImage.Question);
             if (result != MessageBoxResult.Yes) return;
 
-            _deletedStationTombstones.Add(placeName);
+            // Collect all names to delete (including elevator aliases like TrongThangMay vs TrongThangMay_T2)
+            var namesToDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { placeName };
 
-            // 1. Immediately remove from local MapStations
-            if (toRemove != null)
+            bool isElevator = placeName.Contains("thang", StringComparison.OrdinalIgnoreCase) ||
+                              placeName.Contains("cabin", StringComparison.OrdinalIgnoreCase);
+
+            if (isElevator)
             {
-                MapStations.Remove(toRemove);
-            }
-            else
-            {
-                var match = MapStations.FirstOrDefault(p => p.Name.Equals(placeName, StringComparison.OrdinalIgnoreCase));
-                if (match != null) MapStations.Remove(match);
+                string baseName = placeName;
+                int underscoreIdx = placeName.LastIndexOf('_');
+                if (underscoreIdx > 0)
+                {
+                    baseName = placeName.Substring(0, underscoreIdx);
+                }
+
+                namesToDelete.Add(baseName);
+                namesToDelete.Add($"{baseName}_T1");
+                namesToDelete.Add($"{baseName}_T2");
+                namesToDelete.Add($"{baseName}_T3");
+                namesToDelete.Add($"{baseName}_TG");
+
+                // Also check MapStations for any other variant
+                foreach (var st in MapStations.ToList())
+                {
+                    if (st.Name.Equals(placeName, StringComparison.OrdinalIgnoreCase) ||
+                        st.Name.Equals(baseName, StringComparison.OrdinalIgnoreCase) ||
+                        st.Name.StartsWith(baseName + "_", StringComparison.OrdinalIgnoreCase))
+                    {
+                        namesToDelete.Add(st.Name);
+                    }
+                }
             }
 
-            SaveCurrentMapStationsToDisk();
+            foreach (var n in namesToDelete)
+            {
+                _deletedStationTombstones.Add(n);
+            }
+
+            // 1. Remove from local MapStations
+            var itemsToRemove = MapStations.Where(p => namesToDelete.Contains(p.Name)).ToList();
+            foreach (var item in itemsToRemove)
+            {
+                MapStations.Remove(item);
+            }
+
+            // 2. Remove from saved_stations.json for all matching map keys
+            try
+            {
+                var allSaved = LoadAllSavedStations();
+                string normCurrent = NormalizeMapKey(CurrentMap);
+                foreach (var kvp in allSaved)
+                {
+                    if (NormalizeMapKey(kvp.Key) == normCurrent)
+                    {
+                        kvp.Value.RemoveAll(s => namesToDelete.Contains(s.Name));
+                    }
+                }
+
+                var options = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                string json = System.Text.Json.JsonSerializer.Serialize(allSaved, options);
+                System.IO.File.WriteAllText(_stationsConfigFile, json);
+
+                string projectPath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "saved_stations.json");
+                if (System.IO.Directory.Exists(System.IO.Path.GetDirectoryName(projectPath)))
+                {
+                    try { System.IO.File.WriteAllText(projectPath, json); } catch { }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("DeletePlaceAsync saved_stations error: " + ex.Message);
+            }
+
+            // 3. Clear from FloorConfigs if matching
+            if (isElevator)
+            {
+                foreach (var fc in FloorConfigs)
+                {
+                    if (NormalizeMapKey(fc.MapName) == NormalizeMapKey(CurrentMap))
+                    {
+                        if (!string.IsNullOrEmpty(fc.InsideCabinPoint) && namesToDelete.Contains(fc.InsideCabinPoint)) fc.InsideCabinPoint = "";
+                        if (!string.IsNullOrEmpty(fc.OutsideWaitingPoint) && namesToDelete.Contains(fc.OutsideWaitingPoint)) fc.OutsideWaitingPoint = "";
+                        if (!string.IsNullOrEmpty(fc.ElevatorPoint) && namesToDelete.Contains(fc.ElevatorPoint)) fc.ElevatorPoint = "";
+                    }
+                }
+                SaveFloorConfigs();
+            }
+
             UpdateAvailableStationNames();
+            AddLog($"🗑️ [XÓA ĐIỂM] Đã xóa điểm '{placeName}'" + (namesToDelete.Count > 1 ? $" và các bí danh ({string.Join(", ", namesToDelete)})" : "") + " khỏi bản đồ.");
 
-            AddLog($"🗑️ [XÓA ĐIỂM] Đã xóa điểm '{placeName}' khỏi bản đồ.");
-
-            // 2. Send to robot
+            // 4. Send DeletePlaceCommand for all deleted variants to robot
             if (_robotService.IsConnected)
             {
-                await _robotService.SendCommandAsync(new DeletePlaceCommand
+                foreach (var n in namesToDelete)
                 {
-                    MapName = CurrentMap,
-                    Name = placeName
-                });
+                    await _robotService.SendCommandAsync(new DeletePlaceCommand
+                    {
+                        MapName = CurrentMap,
+                        Name = n
+                    });
+                }
             }
         }
 
@@ -2449,6 +2680,16 @@ namespace LeHoangControlCenter.ViewModels
 
                 string summary = string.Join(" | ", FloorConfigs.Select(f => $"{f.FloorLabel}: '{f.MapName}'"));
                 AddLog($"💾 [CÀI ĐẶT TẦNG] Đã lưu thành công: {summary}");
+
+                if (_robotService.IsConnected)
+                {
+                    _ = _robotService.SendCommandAsync(new SaveFloorsConfigCommand
+                    {
+                        FloorsJson = json
+                    });
+                    AddLog("🤖 [ĐỒNG BỘ CẤU HÌNH TẦNG] Đã gửi cấu hình tầng sang robot.");
+                }
+
                 UpdateAvailableStationNames();
             }
             catch (Exception ex)
@@ -2464,13 +2705,7 @@ namespace LeHoangControlCenter.ViewModels
             string insidePoint = target?.InsideCabinPoint ?? "";
             
             // Dynamic resolution: check current MapStations for any elevator cabin point
-            var station = (!string.IsNullOrEmpty(insidePoint) ? MapStations.FirstOrDefault(s => s.Name.Equals(insidePoint, StringComparison.OrdinalIgnoreCase)) : null)
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("TrongThangMay", StringComparison.OrdinalIgnoreCase))
-                       ?? MapStations.FirstOrDefault(s => s.Name.IndexOf("Trong", StringComparison.OrdinalIgnoreCase) >= 0 && 
-                                                         (s.Name.IndexOf("Thang", StringComparison.OrdinalIgnoreCase) >= 0 || s.Name.IndexOf("TM", StringComparison.OrdinalIgnoreCase) >= 0 || s.Name.IndexOf("Cabin", StringComparison.OrdinalIgnoreCase) >= 0))
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("TrongThangMay_T1", StringComparison.OrdinalIgnoreCase))
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("TrongThangMay_T2", StringComparison.OrdinalIgnoreCase));
-
+            var station = FindStationFuzzy(MapStations, insidePoint, isCabin: true, isHall: false);
             if (station != null)
             {
                 insidePoint = station.Name;
@@ -2480,12 +2715,18 @@ namespace LeHoangControlCenter.ViewModels
                 insidePoint = "TrongThangMay";
             }
 
-            AddLog($"🛗 [VÀO THANG MÁY] Robot đang di chuyển vào trong buồng thang máy: '{insidePoint}'" + (station != null ? $" (X={station.X:F2}m, Y={station.Y:F2}m)" : "") + "...");
+            double? posX = station?.X ?? target?.ElevatorX;
+            double? posY = station?.Y ?? target?.ElevatorY;
+            double? posTheta = station?.Theta ?? target?.ElevatorTheta ?? 0.0;
+
+            AddLog($"🛗 [VÀO THANG MÁY] Robot đang di chuyển vào trong buồng thang máy: '{insidePoint}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
             await _robotService.SendCommandAsync(new NavigateCommand
             {
                 Destination = insidePoint,
-                X = station?.X,
-                Y = station?.Y,
+                MapName = CurrentMap,
+                X = posX,
+                Y = posY,
+                Theta = posTheta,
                 MaxDistance = 0.25,
                 TimeoutSeconds = 45
             });
@@ -2498,13 +2739,7 @@ namespace LeHoangControlCenter.ViewModels
             string exitPoint = target?.OutsideWaitingPoint ?? "";
             
             // Dynamic resolution: check current MapStations for waiting / hall point
-            var station = (!string.IsNullOrEmpty(exitPoint) ? MapStations.FirstOrDefault(s => s.Name.Equals(exitPoint, StringComparison.OrdinalIgnoreCase)) : null)
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("ChoThangMay", StringComparison.OrdinalIgnoreCase))
-                       ?? MapStations.FirstOrDefault(s => s.Name.IndexOf("Cho", StringComparison.OrdinalIgnoreCase) >= 0 && 
-                                                         (s.Name.IndexOf("Thang", StringComparison.OrdinalIgnoreCase) >= 0 || s.Name.IndexOf("TM", StringComparison.OrdinalIgnoreCase) >= 0))
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("ChoThangMay_T1", StringComparison.OrdinalIgnoreCase))
-                       ?? MapStations.FirstOrDefault(s => s.Name.Equals("ChoThangMay_T2", StringComparison.OrdinalIgnoreCase));
-
+            var station = FindStationFuzzy(MapStations, exitPoint, isCabin: false, isHall: true);
             if (station != null)
             {
                 exitPoint = station.Name;
@@ -2514,12 +2749,18 @@ namespace LeHoangControlCenter.ViewModels
                 exitPoint = "ChoThangMay";
             }
 
-            AddLog($"🚪 [THOÁT THANG MÁY] Robot đang lăn bánh ra điểm chờ ngoài sảnh: '{exitPoint}'" + (station != null ? $" (X={station.X:F2}m, Y={station.Y:F2}m)" : "") + "...");
+            double? posX = station?.X;
+            double? posY = station?.Y;
+            double? posTheta = station?.Theta ?? 0.0;
+
+            AddLog($"🚪 [THOÁT THANG MÁY] Robot đang lăn bánh ra điểm chờ ngoài sảnh: '{exitPoint}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
             await _robotService.SendCommandAsync(new NavigateCommand
             {
                 Destination = exitPoint,
-                X = station?.X,
-                Y = station?.Y,
+                MapName = CurrentMap,
+                X = posX,
+                Y = posY,
+                Theta = posTheta,
                 MaxDistance = 0.35,
                 TimeoutSeconds = 45
             });
@@ -2668,6 +2909,94 @@ namespace LeHoangControlCenter.ViewModels
             await LaunchMultiFloorMissionAsync(sourceFloor, setupResult.TargetFloor, setupResult.TargetStationName);
         }
 
+        private static string CanonicalizeStationName(string? s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string norm = s.ToLower()
+                .Replace("à", "a").Replace("á", "a").Replace("ả", "a").Replace("ã", "a").Replace("ạ", "a")
+                .Replace("â", "a").Replace("ầ", "a").Replace("ấ", "a").Replace("ẩ", "a").Replace("ẫ", "a").Replace("ậ", "a")
+                .Replace("ă", "a").Replace("ằ", "a").Replace("ắ", "a").Replace("ẳ", "a").Replace("ẵ", "a").Replace("ặ", "a")
+                .Replace("è", "e").Replace("é", "e").Replace("ẻ", "e").Replace("ẽ", "e").Replace("ẹ", "e")
+                .Replace("ê", "e").Replace("ề", "e").Replace("ế", "e").Replace("ể", "e").Replace("ễ", "e").Replace("ệ", "e")
+                .Replace("ì", "i").Replace("í", "i").Replace("ỉ", "i").Replace("ĩ", "i").Replace("ị", "i")
+                .Replace("ò", "o").Replace("ó", "o").Replace("ỏ", "o").Replace("õ", "o").Replace("ọ", "o")
+                .Replace("ô", "o").Replace("ồ", "o").Replace("ố", "o").Replace("ổ", "o").Replace("ỗ", "o").Replace("ộ", "o")
+                .Replace("ơ", "o").Replace("ờ", "o").Replace("ớ", "o").Replace("ở", "o").Replace("ỡ", "o").Replace("ợ", "o")
+                .Replace("ù", "u").Replace("ú", "u").Replace("ủ", "u").Replace("ũ", "u").Replace("ụ", "u")
+                .Replace("ư", "u").Replace("ừ", "u").Replace("ứ", "u").Replace("ử", "u").Replace("ữ", "u").Replace("ự", "u")
+                .Replace("ỳ", "y").Replace("ý", "y").Replace("ỷ", "y").Replace("ỹ", "y").Replace("ỵ", "y")
+                .Replace("đ", "d");
+            return System.Text.RegularExpressions.Regex.Replace(norm, @"[^a-z0-9]", "");
+        }
+
+        public record StationCandidate(string Name, double X, double Y, double Theta);
+
+        private StationCandidate? FindStationFuzzy(IEnumerable<MapPlaceItem>? stations, string targetName, bool isCabin, bool isHall)
+        {
+            if (stations == null) return null;
+            return FindStationFuzzyInternal(stations.Select(s => new StationCandidate(s.Name, s.X, s.Y, s.Theta)), targetName, isCabin, isHall);
+        }
+
+        private StationCandidate? FindStationFuzzy(IEnumerable<SavedStationRecord>? stations, string targetName, bool isCabin, bool isHall)
+        {
+            if (stations == null) return null;
+            return FindStationFuzzyInternal(stations.Select(s => new StationCandidate(s.Name, s.X, s.Y, s.Theta)), targetName, isCabin, isHall);
+        }
+
+        private StationCandidate? FindStationFuzzyInternal(IEnumerable<StationCandidate> stations, string targetName, bool isCabin, bool isHall)
+        {
+            var list = stations.ToList();
+            if (list.Count == 0) return null;
+
+            // 1. Exact match
+            if (!string.IsNullOrEmpty(targetName))
+            {
+                var exact = list.FirstOrDefault(s => s.Name.Equals(targetName, StringComparison.OrdinalIgnoreCase));
+                if (exact != null) return exact;
+            }
+
+            // 2. Canonical exact match
+            string cTarget = CanonicalizeStationName(targetName);
+            if (!string.IsNullOrEmpty(cTarget))
+            {
+                var cMatch = list.FirstOrDefault(s => CanonicalizeStationName(s.Name).Equals(cTarget));
+                if (cMatch != null) return cMatch;
+            }
+
+            // 3. Elevator semantic match
+            if (isCabin)
+            {
+                var cabin = list.FirstOrDefault(s => {
+                    string c = CanonicalizeStationName(s.Name);
+                    return c.Contains("trongthang") || c.Contains("cabin") || c.Contains("buongthang") 
+                        || (c.Contains("trong") && c.Contains("thang")) || c.Contains("trongtm") || c.Contains("diemtrong");
+                });
+                if (cabin != null) return cabin;
+            }
+
+            if (isHall)
+            {
+                var hall = list.FirstOrDefault(s => {
+                    string c = CanonicalizeStationName(s.Name);
+                    return c.Contains("chothang") || c.Contains("sanhthang") 
+                        || (c.Contains("cho") && c.Contains("thang")) || c.Contains("chotm") || c.Contains("sanhcho") || c.Contains("diemcho");
+                });
+                if (hall != null) return hall;
+            }
+
+            // 4. Substring match
+            if (!string.IsNullOrEmpty(cTarget))
+            {
+                var sub = list.FirstOrDefault(s => {
+                    string c = CanonicalizeStationName(s.Name);
+                    return c.Contains(cTarget) || cTarget.Contains(c);
+                });
+                if (sub != null) return sub;
+            }
+
+            return null;
+        }
+
         public async Task LaunchMultiFloorMissionAsync(FloorMapConfig sourceFloor, FloorMapConfig targetFloor, string targetStation)
         {
             MissionSourceFloor = sourceFloor;
@@ -2678,20 +3007,28 @@ namespace LeHoangControlCenter.ViewModels
                 ? sourceFloor.OutsideWaitingPoint 
                 : (MapStations.Any(s => s.Name.Equals("ChoThangMay", StringComparison.OrdinalIgnoreCase)) ? "ChoThangMay" : $"ChoThangMay_T{sourceFloor.FloorNumber}");
 
+            var st = FindStationFuzzy(MapStations, hallPoint, isCabin: false, isHall: true);
+            string actualHall = st?.Name ?? hallPoint;
+            double? posX = st?.X;
+            double? posY = st?.Y;
+            double? posTheta = st?.Theta ?? 0.0;
+
             MissionState = MultiFloorMissionState.Step1_GoingToCurrentHall;
             MissionProgressPercent = 15;
-            MissionCurrentStepText = $"[Bước 1/5]: Đang di chuyển đến điểm chờ sảnh: '{hallPoint}'...";
+            MissionCurrentStepText = $"[Bước 1/5]: Đang di chuyển đến điểm chờ sảnh: '{actualHall}'...";
             MissionNextActionText = "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN";
 
             AddLog($"🚀 [KỊCH BẢN ĐA TẦNG] BẮT ĐẦU! Lộ trình: {sourceFloor.FloorLabel} ➔ {targetFloor.FloorLabel} (Bàn '{targetStation}').");
-            AddLog($"📍 [BƯỚC 1/5] Robot đang di chuyển đến sảnh chờ: '{hallPoint}'...");
+            AddLog($"📍 [BƯỚC 1/5] Robot đang di chuyển đến sảnh chờ: '{actualHall}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
             _ = SpeakAsync("Robot bắt đầu nhiệm vụ giao hàng đa tầng. Đang di chuyển đến sảnh thang máy.");
 
-            var st = MapStations.FirstOrDefault(s => s.Name.Equals(hallPoint, StringComparison.OrdinalIgnoreCase));
             await _robotService.SendCommandAsync(new NavigateCommand
             {
-                X = st?.X,
-                Y = st?.Y,
+                Destination = actualHall,
+                MapName = CurrentMap,
+                X = posX,
+                Y = posY,
+                Theta = posTheta,
                 MaxDistance = 0.35,
                 TimeoutSeconds = 60
             });
@@ -2707,19 +3044,27 @@ namespace LeHoangControlCenter.ViewModels
                     ? MissionSourceFloor.InsideCabinPoint 
                     : (MapStations.Any(s => s.Name.Equals("TrongThangMay", StringComparison.OrdinalIgnoreCase)) ? "TrongThangMay" : $"TrongThangMay_T{MissionSourceFloor?.FloorNumber ?? DetectFloorNumberForMap(CurrentMap)}");
 
+                var st = FindStationFuzzy(MapStations, cabinPoint, isCabin: true, isHall: false);
+                string actualCabin = st?.Name ?? cabinPoint;
+                double? posX = st?.X ?? MissionSourceFloor?.ElevatorX ?? FloorConfigs.FirstOrDefault(f => f.ElevatorX.HasValue)?.ElevatorX;
+                double? posY = st?.Y ?? MissionSourceFloor?.ElevatorY ?? FloorConfigs.FirstOrDefault(f => f.ElevatorY.HasValue)?.ElevatorY;
+                double? posTheta = st?.Theta ?? MissionSourceFloor?.ElevatorTheta ?? FloorConfigs.FirstOrDefault(f => f.ElevatorTheta.HasValue)?.ElevatorTheta ?? 0.0;
+
                 MissionState = MultiFloorMissionState.Step2_EnteringCabin;
                 MissionProgressPercent = 35;
-                MissionCurrentStepText = $"[Bước 2/5]: Robot đang đi vào buồng thang máy: '{cabinPoint}'...";
+                MissionCurrentStepText = $"[Bước 2/5]: Robot đang đi vào buồng thang máy: '{actualCabin}'...";
                 MissionNextActionText = $"🏢 THANG ĐÃ ĐẾN {MissionTargetFloor?.FloorLabel ?? "TẦNG ĐÍCH"} ➔ ĐỔI MAP & ĐỊNH VỊ";
 
-                AddLog($"🛗 [KỊCH BẢN ĐA TẦNG - BƯỚC 2/5] Cửa thang máy đã mở. Robot đang tiến vào trong cabin '{cabinPoint}'...");
+                AddLog($"🛗 [KỊCH BẢN ĐA TẦNG - BƯỚC 2/5] Cửa thang máy đã mở. Robot đang tiến vào trong cabin '{actualCabin}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
                 _ = SpeakAsync("Cửa thang máy đã mở. Robot đang tiến vào trong buồng thang máy.");
 
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(cabinPoint, StringComparison.OrdinalIgnoreCase));
                 await _robotService.SendCommandAsync(new NavigateCommand
                 {
-                    Destination = cabinPoint,
-                    X = st?.X,
+                    Destination = actualCabin,
+                    MapName = CurrentMap,
+                    X = posX,
+                    Y = posY,
+                    Theta = posTheta,
                     MaxDistance = 0.25,
                     TimeoutSeconds = 45
                 });
@@ -2734,25 +3079,24 @@ namespace LeHoangControlCenter.ViewModels
 
                 var allSaved = LoadAllSavedStations();
                 var matchedStations = FindStationsForMap(allSaved, targetMap);
-                var cabinStation = matchedStations?.FirstOrDefault(s => s.Name.Equals(targetCabinPoint, StringComparison.OrdinalIgnoreCase))
-                                ?? matchedStations?.FirstOrDefault(s => s.Name.Equals("TrongThangMay", StringComparison.OrdinalIgnoreCase))
-                                ?? matchedStations?.FirstOrDefault(s => s.Name.Contains("TrongThangMay", StringComparison.OrdinalIgnoreCase) || (s.Name.Contains("Trong", StringComparison.OrdinalIgnoreCase) && s.Name.Contains("Thang", StringComparison.OrdinalIgnoreCase)));
+                var cabinStation = FindStationFuzzy(matchedStations, targetCabinPoint, isCabin: true, isHall: false);
 
-                double? posX = cabinStation?.X ?? MissionTargetFloor?.ElevatorX;
-                double? posY = cabinStation?.Y ?? MissionTargetFloor?.ElevatorY;
-                double? posTheta = cabinStation?.Theta ?? MissionTargetFloor?.ElevatorTheta;
+                double? posX = cabinStation?.X ?? MissionTargetFloor?.ElevatorX ?? FloorConfigs.FirstOrDefault(f => f.ElevatorX.HasValue)?.ElevatorX;
+                double? posY = cabinStation?.Y ?? MissionTargetFloor?.ElevatorY ?? FloorConfigs.FirstOrDefault(f => f.ElevatorY.HasValue)?.ElevatorY;
+                double? posTheta = cabinStation?.Theta ?? MissionTargetFloor?.ElevatorTheta ?? FloorConfigs.FirstOrDefault(f => f.ElevatorTheta.HasValue)?.ElevatorTheta ?? 0.0;
+                string finalTargetCabin = cabinStation?.Name ?? targetCabinPoint;
 
                 MissionState = MultiFloorMissionState.Step3_SwitchingMapAndRelocalizing;
                 MissionProgressPercent = 55;
                 MissionNextActionText = "🚪 CỬA TẦNG ĐÍCH ĐÃ MỞ ➔ BƯỚC RA SẢNH";
 
-                AddLog($"🏢 [KỊCH BẢN ĐA TẦNG - BƯỚC 3/5] Thang máy đã đến {MissionTargetFloor?.FloorLabel}. Đang chuyển map sang '{targetMap}' và định vị tại '{targetCabinPoint}'" + (posX != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
+                AddLog($"🏢 [KỊCH BẢN ĐA TẦNG - BƯỚC 3/5] Thang máy đã đến {MissionTargetFloor?.FloorLabel}. Đang chuyển map sang '{targetMap}' và định vị tại '{finalTargetCabin}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
                 _ = SpeakAsync($"Thang máy đã đến {MissionTargetFloor?.FloorLabel}. Robot đang chuyển bản đồ và định vị lại.");
 
                 await _robotService.SendCommandAsync(new SwitchMapAndRelocalizeCommand
                 {
                     MapName = targetMap,
-                    PlaceName = !string.IsNullOrEmpty(targetCabinPoint) ? targetCabinPoint : null,
+                    PlaceName = !string.IsNullOrEmpty(finalTargetCabin) ? finalTargetCabin : null,
                     X = posX,
                     Y = posY,
                     Theta = posTheta
@@ -2770,41 +3114,60 @@ namespace LeHoangControlCenter.ViewModels
                     ? MissionTargetFloor.OutsideWaitingPoint
                     : "ChoThangMay";
 
+                var allSaved = LoadAllSavedStations();
+                var matchedStations = FindStationsForMap(allSaved, CurrentMap);
+                var st = FindStationFuzzy(MapStations, targetHallPoint, isCabin: false, isHall: true)
+                      ?? FindStationFuzzy(matchedStations, targetHallPoint, isCabin: false, isHall: true);
+
+                string actualTargetHall = st?.Name ?? targetHallPoint;
+                double? posX = st?.X;
+                double? posY = st?.Y;
+                double? posTheta = st?.Theta ?? 0.0;
+
                 MissionState = MultiFloorMissionState.Step4_ExitingCabinToHall;
                 MissionProgressPercent = 75;
-                MissionCurrentStepText = $"[Bước 4/5]: Cửa mở, robot đang lăn bánh ra ngoài sảnh: '{targetHallPoint}'...";
+                MissionCurrentStepText = $"[Bước 4/5]: Cửa mở, robot đang lăn bánh ra ngoài sảnh: '{actualTargetHall}'...";
                 MissionNextActionText = $"🍽️ BẮT ĐẦU GIAO MÓN TỚI BÀN: '{MissionTargetStation}'";
 
-                AddLog($"🚪 [KỊCH BẢN ĐA TẦNG - BƯỚC 4/5] Cửa thang tầng đích đã mở. Robot đang lăn bánh ra điểm chờ ngoài sảnh '{targetHallPoint}'...");
+                AddLog($"🚪 [KỊCH BẢN ĐA TẦNG - BƯỚC 4/5] Cửa thang tầng đích đã mở. Robot đang lăn bánh ra điểm chờ ngoài sảnh '{actualTargetHall}'" + (posX != null && posY != null ? $" (X={posX:F2}m, Y={posY:F2}m)" : "") + "...");
                 _ = SpeakAsync("Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh.");
 
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(targetHallPoint, StringComparison.OrdinalIgnoreCase));
                 await _robotService.SendCommandAsync(new NavigateCommand
                 {
-                    Destination = targetHallPoint,
-                    X = st?.X,
-                    Y = st?.Y,
+                    Destination = actualTargetHall,
+                    MapName = CurrentMap,
+                    X = posX,
+                    Y = posY,
+                    Theta = posTheta,
                     MaxDistance = 0.35,
+                    TimeoutSeconds = 45
                 });
             }
             else if (MissionState == MultiFloorMissionState.Step4_ExitingCabinToHall || MissionState == MultiFloorMissionState.Step4_ArrivedAtTargetHall)
             {
                 // Advance to Step 5: Navigate to Table
                 string table = MissionTargetStation;
+                var st = FindStationFuzzy(MapStations, table, isCabin: false, isHall: false);
+                string actualTable = st?.Name ?? table;
+                double? posX = st?.X;
+                double? posY = st?.Y;
+                double? posTheta = st?.Theta ?? 0.0;
+
                 MissionState = MultiFloorMissionState.Step5_GoingToDestinationTable;
                 MissionProgressPercent = 90;
-                MissionCurrentStepText = $"[Bước 5/5]: Robot đang di chuyển đến bàn phục vụ: '{table}'...";
+                MissionCurrentStepText = $"[Bước 5/5]: Robot đang di chuyển đến bàn phục vụ: '{actualTable}'...";
                 MissionNextActionText = "✅ XÁC NHẬN HOÀN THÀNH NHIỆM VỤ";
 
-                AddLog($"🍱 [KỊCH BẢN ĐA TẦNG - BƯỚC 5/5] Robot đang di chuyển tới bàn ăn '{table}' trên {MissionTargetFloor?.FloorLabel} để phục vụ khách...");
-                _ = SpeakAsync($"Robot đang di chuyển đến bàn {table} để giao món.");
+                AddLog($"🍱 [KỊCH BẢN ĐA TẦNG - BƯỚC 5/5] Robot đang di chuyển tới bàn ăn '{actualTable}' trên {MissionTargetFloor?.FloorLabel} để phục vụ khách...");
+                _ = SpeakAsync($"Robot đang di chuyển đến bàn {actualTable} để giao món.");
 
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(table, StringComparison.OrdinalIgnoreCase));
                 await _robotService.SendCommandAsync(new NavigateCommand
                 {
-                    Destination = table,
-                    X = st?.X,
-                    Y = st?.Y,
+                    Destination = actualTable,
+                    MapName = CurrentMap,
+                    X = posX,
+                    Y = posY,
+                    Theta = posTheta,
                     MaxDistance = 0.5,
                     TimeoutSeconds = 90
                 });
@@ -2845,19 +3208,21 @@ namespace LeHoangControlCenter.ViewModels
             if (MissionState == MultiFloorMissionState.Step1_GoingToCurrentHall)
             {
                 string hall = MissionSourceFloor?.OutsideWaitingPoint ?? "";
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(hall, StringComparison.OrdinalIgnoreCase));
+                var st = FindStationFuzzy(MapStations, hall, isCabin: false, isHall: true);
                 if (st != null && Math.Sqrt(Math.Pow(curX - st.X, 2) + Math.Pow(curY - st.Y, 2)) < 0.45)
                 {
                     MissionState = MultiFloorMissionState.Step1_ArrivedAtCurrentHall;
                     MissionProgressPercent = 25;
-                    MissionCurrentStepText = $"[Bước 1/5]: Đã tới sảnh chờ '{hall}'! Hãy mở cửa thang máy và bấm [CHO VÀO CABIN]";
+                    MissionCurrentStepText = $"[Bước 1/5]: Đã tới sảnh chờ '{st.Name}'! Hãy mở cửa thang máy và bấm [CHO VÀO CABIN]";
                 }
             }
             else if (MissionState == MultiFloorMissionState.Step2_EnteringCabin)
             {
                 string cabin = MissionSourceFloor?.InsideCabinPoint ?? "";
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(cabin, StringComparison.OrdinalIgnoreCase));
-                if (st != null && Math.Sqrt(Math.Pow(curX - st.X, 2) + Math.Pow(curY - st.Y, 2)) < 0.35)
+                var st = FindStationFuzzy(MapStations, cabin, isCabin: true, isHall: false);
+                double? posX = st?.X ?? MissionSourceFloor?.ElevatorX ?? FloorConfigs.FirstOrDefault(f => f.ElevatorX.HasValue)?.ElevatorX;
+                double? posY = st?.Y ?? MissionSourceFloor?.ElevatorY ?? FloorConfigs.FirstOrDefault(f => f.ElevatorY.HasValue)?.ElevatorY;
+                if (posX.HasValue && posY.HasValue && Math.Sqrt(Math.Pow(curX - posX.Value, 2) + Math.Pow(curY - posY.Value, 2)) < 0.35)
                 {
                     MissionState = MultiFloorMissionState.Step2_InCabinWaitingElevator;
                     MissionProgressPercent = 45;
@@ -2867,7 +3232,7 @@ namespace LeHoangControlCenter.ViewModels
             else if (MissionState == MultiFloorMissionState.Step4_ExitingCabinToHall)
             {
                 string targetHall = MissionTargetFloor?.OutsideWaitingPoint ?? "";
-                var st = MapStations.FirstOrDefault(s => s.Name.Equals(targetHall, StringComparison.OrdinalIgnoreCase));
+                var st = FindStationFuzzy(MapStations, targetHall, isCabin: false, isHall: true);
                 if (st != null && Math.Sqrt(Math.Pow(curX - st.X, 2) + Math.Pow(curY - st.Y, 2)) < 0.45)
                 {
                     MissionState = MultiFloorMissionState.Step4_ArrivedAtTargetHall;
@@ -4045,14 +4410,13 @@ namespace LeHoangControlCenter.ViewModels
         {
             string normKey = NormalizeMapKey(mapName ?? "");
 
-            if (res.HasValue && res.Value > 0.001 && originX.HasValue && originY.HasValue && imgW.HasValue && imgH.HasValue && imgW.Value > 0 && imgH.Value > 0)
+            if (res is double resolution && resolution > 0.001 
+                && originX is double ox && originY is double oy 
+                && imgW is int w && w > 0 && imgH is int h && h > 0)
             {
-                double resolution = res.Value;
-                int w = imgW.Value;
-                int h = imgH.Value;
-                MapMinX = originX.Value;
+                MapMinX = ox;
                 MapMaxX = MapMinX + (w * resolution);
-                MapMinY = originY.Value;
+                MapMinY = oy;
                 MapMaxY = MapMinY + (h * resolution);
 
                 if (!string.IsNullOrEmpty(normKey))
@@ -4075,27 +4439,25 @@ namespace LeHoangControlCenter.ViewModels
             }
             else
             {
-                // Standard calibrated bounds for OrionStar building floor (260x380, res=0.05, origin=(-5.0, -6.0)):
-                // X range: [-5.0, +8.0] (span = 13.0m)
-                // Y range: [-6.0, +13.0] (span = 19.0m)
+                // Standard calibrated bounds when no real map is loaded
                 MapMinX = -5.0;
                 MapMaxX = 8.0;
                 MapMinY = -6.0;
                 MapMaxY = 13.0;
-            }
 
-            // Safety check: if any places are outside current bounds, extend bounds smoothly
-            if (places != null && places.Count > 0)
-            {
-                double pMinX = places.Min(p => p.X);
-                double pMaxX = places.Max(p => p.X);
-                double pMinY = places.Min(p => p.Y);
-                double pMaxY = places.Max(p => p.Y);
+                // Only extend bounds for mock blueprint maps
+                if (places != null && places.Count > 0)
+                {
+                    double pMinX = places.Min(p => p.X);
+                    double pMaxX = places.Max(p => p.X);
+                    double pMinY = places.Min(p => p.Y);
+                    double pMaxY = places.Max(p => p.Y);
 
-                if (pMinX < MapMinX) MapMinX = Math.Floor(pMinX - 0.5);
-                if (pMaxX > MapMaxX) MapMaxX = Math.Ceiling(pMaxX + 0.5);
-                if (pMinY < MapMinY) MapMinY = Math.Floor(pMinY - 0.5);
-                if (pMaxY > MapMaxY) MapMaxY = Math.Ceiling(pMaxY + 0.5);
+                    if (pMinX < MapMinX) MapMinX = Math.Floor(pMinX - 0.5);
+                    if (pMaxX > MapMaxX) MapMaxX = Math.Ceiling(pMaxX + 0.5);
+                    if (pMinY < MapMinY) MapMinY = Math.Floor(pMinY - 0.5);
+                    if (pMaxY > MapMaxY) MapMaxY = Math.Ceiling(pMaxY + 0.5);
+                }
             }
 
             foreach (var p in places ?? Enumerable.Empty<MapPlaceItem>())

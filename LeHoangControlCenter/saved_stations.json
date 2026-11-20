@@ -361,21 +361,15 @@
       "Theta": 0
     },
     {
-      "Name": "ChoThangMay_T2",
-      "X": -0.9,
-      "Y": -2.93,
+      "Name": "TrongThangMay",
+      "X": -3.46,
+      "Y": -2.23,
       "Theta": 0
     },
     {
       "Name": "Positioning Point",
       "X": -1.08,
       "Y": -2.86,
-      "Theta": 0
-    },
-    {
-      "Name": "TrongThangMay",
-      "X": -3.44,
-      "Y": -2.1,
       "Theta": 0
     },
     {
@@ -420,6 +414,94 @@
       "Name": "TrongThangMay",
       "X": -1.73,
       "Y": -3.18,
+      "Theta": 0
+    },
+    {
+      "Name": "Charging Pole",
+      "X": -1.1,
+      "Y": 0.39,
+      "Theta": 0
+    },
+    {
+      "Name": "Charging Point",
+      "X": -0.54,
+      "Y": 0.21,
+      "Theta": 0
+    }
+  ],
+  "Tang2-1120083402": [
+    {
+      "Name": "Charging Point",
+      "X": 0.23,
+      "Y": 0.01,
+      "Theta": 0
+    },
+    {
+      "Name": "Charging Pole",
+      "X": -0.36,
+      "Y": -0.06,
+      "Theta": 0
+    },
+    {
+      "Name": "Stand-by Point",
+      "X": 1.12,
+      "Y": -0.54,
+      "Theta": 0
+    },
+    {
+      "Name": "ChoThangMay",
+      "X": 1,
+      "Y": -3.09,
+      "Theta": 0
+    },
+    {
+      "Name": "TrongThangMay",
+      "X": -1.56,
+      "Y": -3.35,
+      "Theta": 0
+    },
+    {
+      "Name": "Positioning Point",
+      "X": -1.49,
+      "Y": -3.3,
+      "Theta": 0
+    }
+  ],
+  "TangG-1120083858": [
+    {
+      "Name": "Stand-by Point",
+      "X": 0.98,
+      "Y": -0.92,
+      "Theta": 0
+    },
+    {
+      "Name": "Ban1G",
+      "X": -0.04,
+      "Y": -1.35,
+      "Theta": 0
+    },
+    {
+      "Name": "Charging Point",
+      "X": 2.3,
+      "Y": -3.23,
+      "Theta": 0
+    },
+    {
+      "Name": "Charging Pole",
+      "X": 2.89,
+      "Y": -3.18,
+      "Theta": 0
+    },
+    {
+      "Name": "TrongThangMay",
+      "X": -1.39,
+      "Y": -3.33,
+      "Theta": 0
+    },
+    {
+      "Name": "ChoThangMay",
+      "X": 0.96,
+      "Y": -3,
       "Theta": 0
     }
   ]
