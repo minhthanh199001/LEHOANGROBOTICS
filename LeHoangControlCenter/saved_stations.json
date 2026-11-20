@@ -494,14 +494,20 @@
     },
     {
       "Name": "TrongThangMay",
-      "X": -1.39,
-      "Y": -3.33,
+      "X": -1.56,
+      "Y": -3.31,
       "Theta": 0
     },
     {
       "Name": "ChoThangMay",
-      "X": 0.96,
-      "Y": -3,
+      "X": 0.75,
+      "Y": -3.13,
+      "Theta": 0
+    },
+    {
+      "Name": "Positioning Point",
+      "X": -1.55,
+      "Y": -3.31,
       "Theta": 0
     }
   ]
