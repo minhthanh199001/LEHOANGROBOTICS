@@ -1378,7 +1378,7 @@ public class DeliveryFragment extends Fragment {
                     btn.setTypeface(null, Typeface.BOLD);
                 } else {
                     btn.setBackgroundResource(R.drawable.bg_floor_tab_inactive);
-                    btn.setTextColor(0xFF94A3B8);
+                    btn.setTextColor(0xFFBAE6FD);
                     btn.setTypeface(null, Typeface.NORMAL);
                 }
 

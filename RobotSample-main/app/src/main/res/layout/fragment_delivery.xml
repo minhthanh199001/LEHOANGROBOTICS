@@ -70,141 +70,116 @@
             </LinearLayout>
         </RelativeLayout>
 
-        <!-- ROW 2: MENU DOTS (•••) ON LEFT -->
-        <RelativeLayout
-            android:layout_width="match_parent"
-            android:layout_height="32dp"
-            android:layout_marginBottom="10dp">
+        <!-- Hidden compatibility tags to prevent any null reference -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:visibility="gone">
 
-            <!-- Left: Circular Menu dots (•••) -->
-            <TextView
-                android:id="@+id/btn_menu_dots"
-                android:layout_width="30dp"
-                android:layout_height="30dp"
-                android:layout_alignParentStart="true"
-                android:layout_centerVertical="true"
-                android:background="@drawable/bg_circle_icon"
-                android:gravity="center"
-                android:text="•••"
-                android:textColor="#FFFFFF"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:clickable="true"
-                android:focusable="true" />
-
-            <!-- Hidden compatibility tags to prevent any null reference -->
             <TextView
                 android:id="@+id/btn_location_floor"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/tv_localization_status"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/btn_mode_tray"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/tv_badge_tray_1"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/tv_badge_tray_2"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
+                android:layout_height="wrap_content" />
 
             <TextView
                 android:id="@+id/tv_badge_tray_3"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
-        </RelativeLayout>
+                android:layout_height="wrap_content" />
+        </LinearLayout>
 
-        <!-- UPPER SECTION: LEFT 3 ACTION BUTTONS + 3 TRAY SHELVES + RIGHT T-SHIRT BUTTON -->
+        <!-- UPPER SECTION: LEFT 4 ACTION ICONS + 3 TRAY SHELVES + RIGHT T-SHIRT BUTTON -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:gravity="center_vertical"
+            android:layout_marginTop="4dp"
             android:layout_marginBottom="12dp">
 
-            <!-- LEFT VERTICAL STRIP OF 3 ACTION ICONS (Nhỏ gọn, căn đều theo từng tầng mâm) -->
+            <!-- LEFT VERTICAL STRIP OF 4 ACTION ICONS (Khoảng cách gần nhau gọn gàng) -->
             <LinearLayout
-                android:layout_width="30dp"
+                android:layout_width="32dp"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:gravity="center_horizontal"
                 android:layout_marginEnd="12dp">
 
-                <!-- 1. Về Trạm sạc (Pin icon 📍) - Cân giữa Tầng 1 -->
-                <FrameLayout
-                    android:layout_width="30dp"
-                    android:layout_height="50dp"
-                    android:layout_marginBottom="8dp">
+                <!-- 1. Menu Cài đặt / Ngăn kéo (•••) -->
+                <TextView
+                    android:id="@+id/btn_menu_dots"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_circle_icon"
+                    android:gravity="center"
+                    android:text="•••"
+                    android:textColor="#FFFFFF"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:clickable="true"
+                    android:focusable="true" />
 
-                    <TextView
-                        android:id="@+id/btn_charge_dock"
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/bg_circle_icon"
-                        android:gravity="center"
-                        android:text="📍"
-                        android:textColor="#BAE6FD"
-                        android:textSize="12sp"
-                        android:clickable="true"
-                        android:focusable="true" />
-                </FrameLayout>
+                <!-- 2. Về Trạm sạc / Định vị (Pin icon 📍) -->
+                <TextView
+                    android:id="@+id/btn_charge_dock"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_circle_icon"
+                    android:gravity="center"
+                    android:text="📍"
+                    android:textColor="#BAE6FD"
+                    android:textSize="12sp"
+                    android:clickable="true"
+                    android:focusable="true" />
 
-                <!-- 2. Chuyển ngôn ngữ (Chữ VI không cờ) - Cân giữa Tầng 2 -->
-                <FrameLayout
-                    android:layout_width="30dp"
-                    android:layout_height="50dp"
-                    android:layout_marginBottom="8dp">
+                <!-- 3. Chuyển ngôn ngữ (Chữ VI không cờ) -->
+                <TextView
+                    android:id="@+id/btn_language"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:layout_marginBottom="6dp"
+                    android:background="@drawable/bg_circle_icon"
+                    android:gravity="center"
+                    android:text="VI"
+                    android:textColor="#BAE6FD"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:clickable="true"
+                    android:focusable="true" />
 
-                    <TextView
-                        android:id="@+id/btn_language"
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/bg_circle_icon"
-                        android:gravity="center"
-                        android:text="VI"
-                        android:textColor="#BAE6FD"
-                        android:textSize="10sp"
-                        android:textStyle="bold"
-                        android:clickable="true"
-                        android:focusable="true" />
-                </FrameLayout>
-
-                <!-- 3. Chuyển vào chế độ dọn bàn (Dish/Bowl icon 🥣) - Cân giữa Tầng 3 -->
-                <FrameLayout
-                    android:layout_width="30dp"
-                    android:layout_height="50dp">
-
-                    <TextView
-                        android:id="@+id/btn_dish_collection"
-                        android:layout_width="30dp"
-                        android:layout_height="30dp"
-                        android:layout_gravity="center"
-                        android:background="@drawable/bg_circle_icon"
-                        android:gravity="center"
-                        android:text="🥣"
-                        android:textColor="#BAE6FD"
-                        android:textSize="12sp"
-                        android:clickable="true"
-                        android:focusable="true" />
-                </FrameLayout>
+                <!-- 4. Chuyển vào chế độ dọn bàn (Dish/Bowl icon 🥣) -->
+                <TextView
+                    android:id="@+id/btn_dish_collection"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="@drawable/bg_circle_icon"
+                    android:gravity="center"
+                    android:text="🥣"
+                    android:textColor="#BAE6FD"
+                    android:textSize="12sp"
+                    android:clickable="true"
+                    android:focusable="true" />
             </LinearLayout>
 
             <!-- 3 STACKED TRAY SHELVES WITH RIGHT FLOATING T-SHIRT BUTTON -->
@@ -372,48 +347,29 @@
             android:padding="14dp"
             android:layout_marginBottom="14dp">
 
-            <!-- Section Header with Glowing Dot -->
-            <LinearLayout
+            <!-- Hidden compatibility tags to avoid null reference -->
+            <TextView
+                android:id="@+id/tv_header_destinations"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:visibility="gone" />
+
+            <!-- Floor Selector Tabs (Toàn chiều rộng, không chữ thừa, cực kỳ tinh gọn) -->
+            <HorizontalScrollView
+                android:id="@+id/scroll_floor_tabs"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:layout_marginBottom="10dp">
+                android:layout_marginBottom="10dp"
+                android:scrollbars="none"
+                android:overScrollMode="never">
 
-                <TextView
+                <LinearLayout
+                    android:id="@+id/container_floor_tabs"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="● "
-                    android:textColor="#38BDF8"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/tv_header_destinations"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Vui lòng chọn:"
-                    android:textColor="#E0F2FE"
-                    android:textSize="13sp"
-                    android:textStyle="bold"
-                    android:layout_marginEnd="8dp" />
-
-                <!-- Floor Selector Tabs -->
-                <HorizontalScrollView
-                    android:id="@+id/scroll_floor_tabs"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:scrollbars="none"
-                    android:overScrollMode="never">
-
-                    <LinearLayout
-                        android:id="@+id/container_floor_tabs"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal" />
-                </HorizontalScrollView>
-            </LinearLayout>
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
 
             <!-- Stations Scrollable Grid -->
             <ScrollView
