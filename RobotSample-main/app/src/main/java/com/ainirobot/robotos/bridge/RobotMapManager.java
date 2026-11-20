@@ -181,6 +181,62 @@ public class RobotMapManager {
         return "";
     }
 
+    public static class FloorItem {
+        public String floorNumber;
+        public String floorLabel;
+        public String mapName;
+        public String insideCabinPoint;
+        public String outsideWaitingPoint;
+
+        public FloorItem(String floorNumber, String floorLabel, String mapName, String insideCabinPoint, String outsideWaitingPoint) {
+            this.floorNumber = floorNumber;
+            this.floorLabel = floorLabel;
+            this.mapName = mapName;
+            this.insideCabinPoint = insideCabinPoint;
+            this.outsideWaitingPoint = outsideWaitingPoint;
+        }
+    }
+
+    public static List<FloorItem> getFloorConfigs() {
+        List<FloorItem> list = new ArrayList<>();
+        try {
+            File configFile = new File(MAP_BASE_PATH, "floors_config.json");
+            if (!configFile.exists()) {
+                configFile = new File(Environment.getExternalStorageDirectory(), "robot/floors_config.json");
+            }
+            if (configFile.exists()) {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(new FileInputStream(configFile), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) sb.append(line);
+                reader.close();
+
+                JSONArray arr = new JSONArray(sb.toString());
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject obj = arr.getJSONObject(i);
+                    String num = obj.optString("floorNumber", "");
+                    String label = obj.optString("floorLabel", "");
+                    String map = obj.optString("mapName", "");
+                    String inside = obj.optString("insideCabinPoint", "TrongThangMay");
+                    String outside = obj.optString("outsideWaitingPoint", "ChoThangMay");
+                    if (TextUtils.isEmpty(label)) {
+                        label = !TextUtils.isEmpty(num) ? (num.toLowerCase().contains("tầng") ? num : ("Tầng " + num)) : ("Tầng " + (i + 1));
+                    }
+                    list.add(new FloorItem(num, label, map, inside, outside));
+                }
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "getFloorConfigs error: " + t.getMessage());
+        }
+        if (list.isEmpty()) {
+            List<String> maps = getAvailableMapList();
+            for (String m : maps) {
+                list.add(new FloorItem("", m, m, "TrongThangMay", "ChoThangMay"));
+            }
+        }
+        return list;
+    }
+
     public static List<String> getAvailableMapList() {
         List<String> list = new ArrayList<>();
         try {

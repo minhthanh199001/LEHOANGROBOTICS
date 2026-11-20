@@ -374,7 +374,7 @@
 
             <!-- Section Header with Glowing Dot -->
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
@@ -389,43 +389,30 @@
 
                 <TextView
                     android:id="@+id/tv_header_destinations"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Vui lòng chọn:"
+                    android:textColor="#E0F2FE"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:layout_marginEnd="8dp" />
+
+                <!-- Floor Selector Tabs -->
+                <HorizontalScrollView
+                    android:id="@+id/scroll_floor_tabs"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:text="Vui lòng chọn: điểm đến"
-                    android:textColor="#E0F2FE"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    android:scrollbars="none"
+                    android:overScrollMode="never">
 
-                <TextView
-                    android:id="@+id/btn_refresh_stations"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🔄 Tải lại điểm"
-                    android:textColor="#38BDF8"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="4dp"
-                    android:background="@drawable/bg_tray_badge"
-                    android:clickable="true"
-                    android:focusable="true" />
-
-                <!-- Quick Elevator Mission Button -->
-                <TextView
-                    android:id="@+id/btn_quick_elevator_mission"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🚀 Đi Thang Máy"
-                    android:textColor="#FDE047"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="4dp"
-                    android:layout_marginStart="8dp"
-                    android:background="@drawable/bg_tray_badge"
-                    android:clickable="true"
-                    android:focusable="true" />
+                    <LinearLayout
+                        android:id="@+id/container_floor_tabs"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
             </LinearLayout>
 
             <!-- Stations Scrollable Grid -->

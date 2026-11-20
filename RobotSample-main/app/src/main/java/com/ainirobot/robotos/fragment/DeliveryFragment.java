@@ -22,6 +22,7 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.Window;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
@@ -69,6 +70,8 @@ public class DeliveryFragment extends Fragment {
     public static class TraySlot {
         public int number;
         public String destination = "";
+        public String targetMap = "";
+        public String targetFloorLabel = "";
 
         public TraySlot(int number) {
             this.number = number;
@@ -104,6 +107,7 @@ public class DeliveryFragment extends Fragment {
                                 GlobalData.getInstance().setCurrentMapName(mapName);
                             }
                         }
+                        refreshFloorTabsUi();
                         loadStationsFromMap();
                     }
                 });
@@ -158,7 +162,10 @@ public class DeliveryFragment extends Fragment {
     private TextView mBtnModeTray;
     private TextView mTvClockTime;
     private TextView mTvBatteryPill;
-    private TextView mBtnRefreshStations;
+    private LinearLayout mContainerFloorTabs;
+    private HorizontalScrollView mScrollFloorTabs;
+    private String mSelectedFloorMap = "";
+    private String mSelectedFloorLabel = "";
 
     private RelativeLayout mShelfTray1;
     private TextView mTvTray1Status;
@@ -298,7 +305,6 @@ public class DeliveryFragment extends Fragment {
     private Runnable mLocalizationCheckerRunnable;
 
     // Multi-Floor Elevator Mission Runner (Nhiệm vụ Thang Máy Liên Tầng)
-    private TextView mBtnQuickElevatorMission;
     private RelativeLayout mBtnMenuElevatorTest;
 
     private enum ElevatorMissionStep {
@@ -349,6 +355,7 @@ public class DeliveryFragment extends Fragment {
         bindViews(root);
         updateClock();
         updateBatteryStatus();
+        refreshFloorTabsUi();
         loadStationsFromMap();
         refreshTrayShelvesUi();
 
@@ -446,35 +453,8 @@ public class DeliveryFragment extends Fragment {
         }
         mTvClockTime = root.findViewById(R.id.tv_clock_time);
         mTvBatteryPill = root.findViewById(R.id.tv_battery_pill);
-        mBtnRefreshStations = root.findViewById(R.id.btn_refresh_stations);
-        mBtnQuickElevatorMission = root.findViewById(R.id.btn_quick_elevator_mission);
-
-        if (mBtnQuickElevatorMission != null) {
-            mBtnQuickElevatorMission.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    showMultiFloorMissionSetupDialog();
-                }
-            });
-        }
-
-        if (mBtnRefreshStations != null) {
-            mBtnRefreshStations.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Toast.makeText(getContext(), mIsEnglish ? "Syncing map & places..." : "Đang đồng bộ bản đồ & điểm trạm...", Toast.LENGTH_SHORT).show();
-                    checkAndSyncCurrentMap(true);
-                    updateBatteryStatus();
-                }
-            });
-            mBtnRefreshStations.setOnLongClickListener(new View.OnLongClickListener() {
-                @Override
-                public boolean onLongClick(View v) {
-                    showMapSelectionDialog();
-                    return true;
-                }
-            });
-        }
+        mContainerFloorTabs = root.findViewById(R.id.container_floor_tabs);
+        mScrollFloorTabs = root.findViewById(R.id.scroll_floor_tabs);
 
         mShelfTray1 = root.findViewById(R.id.shelf_tray_1);
         mTvTray1Status = root.findViewById(R.id.tv_tray_1_status);
@@ -612,6 +592,8 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onClick(View v) {
                 mTraySlots[0].destination = "";
+                mTraySlots[0].targetMap = "";
+                mTraySlots[0].targetFloorLabel = "";
                 mActiveTray = 1;
                 refreshTrayShelvesUi();
             }
@@ -621,6 +603,8 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onClick(View v) {
                 mTraySlots[1].destination = "";
+                mTraySlots[1].targetMap = "";
+                mTraySlots[1].targetFloorLabel = "";
                 mActiveTray = 2;
                 refreshTrayShelvesUi();
             }
@@ -630,6 +614,8 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onClick(View v) {
                 mTraySlots[2].destination = "";
+                mTraySlots[2].targetMap = "";
+                mTraySlots[2].targetFloorLabel = "";
                 mActiveTray = 3;
                 refreshTrayShelvesUi();
             }
@@ -983,6 +969,7 @@ public class DeliveryFragment extends Fragment {
         updateClock();
         updateBatteryStatus();
         checkAndSyncCurrentMap();
+        refreshFloorTabsUi();
         loadStationsFromMap();
     }
 
@@ -1008,6 +995,7 @@ public class DeliveryFragment extends Fragment {
                                     getActivity().runOnUiThread(new Runnable() {
                                         @Override
                                         public void run() {
+                                            refreshFloorTabsUi();
                                             loadStationsFromMap();
                                             if (getContext() != null && forceReload) {
                                                 Toast.makeText(getContext(), (mIsEnglish ? "Active map: " : "Bản đồ hiện tại: ") + mCurrentMap, Toast.LENGTH_SHORT).show();
@@ -1020,10 +1008,14 @@ public class DeliveryFragment extends Fragment {
                     }
                 });
             } else if (forceReload) {
+                refreshFloorTabsUi();
                 loadStationsFromMap();
             }
         } catch (Throwable ignored) {
-            if (forceReload) loadStationsFromMap();
+            if (forceReload) {
+                refreshFloorTabsUi();
+                loadStationsFromMap();
+            }
         }
     }
 
@@ -1171,12 +1163,23 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
+    private boolean isSameMap(String map1, String map2) {
+        if (TextUtils.isEmpty(map1) || TextUtils.isEmpty(map2)) return true;
+        if (map1.equalsIgnoreCase(map2)) return true;
+        return RobotMapManager.canonicalize(map1).equals(RobotMapManager.canonicalize(map2)) ||
+                RobotMapManager.normalizeMapName(map1).equalsIgnoreCase(RobotMapManager.normalizeMapName(map2));
+    }
+
     private void refreshTrayShelvesUi() {
         // TẦNG 1
         boolean a1 = (mActiveTray == 1);
         if (mTraySlots[0].hasDestination()) {
             mShelfTray1.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
-            mTvTray1Status.setText(mTraySlots[0].destination);
+            String label1 = mTraySlots[0].destination;
+            if (!TextUtils.isEmpty(mTraySlots[0].targetFloorLabel) && !isSameMap(mTraySlots[0].targetMap, mCurrentMap)) {
+                label1 = "[" + mTraySlots[0].targetFloorLabel + "] " + label1;
+            }
+            mTvTray1Status.setText(label1);
             mTvTray1Status.setTextColor(0xFFFFFFFF);
             mBtnClearTray1.setVisibility(View.VISIBLE);
         } else {
@@ -1191,7 +1194,11 @@ public class DeliveryFragment extends Fragment {
         boolean a2 = (mActiveTray == 2);
         if (mTraySlots[1].hasDestination()) {
             mShelfTray2.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
-            mTvTray2Status.setText(mTraySlots[1].destination);
+            String label2 = mTraySlots[1].destination;
+            if (!TextUtils.isEmpty(mTraySlots[1].targetFloorLabel) && !isSameMap(mTraySlots[1].targetMap, mCurrentMap)) {
+                label2 = "[" + mTraySlots[1].targetFloorLabel + "] " + label2;
+            }
+            mTvTray2Status.setText(label2);
             mTvTray2Status.setTextColor(0xFFFFFFFF);
             mBtnClearTray2.setVisibility(View.VISIBLE);
         } else {
@@ -1206,7 +1213,11 @@ public class DeliveryFragment extends Fragment {
         boolean a3 = (mActiveTray == 3);
         if (mTraySlots[2].hasDestination()) {
             mShelfTray3.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
-            mTvTray3Status.setText(mTraySlots[2].destination);
+            String label3 = mTraySlots[2].destination;
+            if (!TextUtils.isEmpty(mTraySlots[2].targetFloorLabel) && !isSameMap(mTraySlots[2].targetMap, mCurrentMap)) {
+                label3 = "[" + mTraySlots[2].targetFloorLabel + "] " + label3;
+            }
+            mTvTray3Status.setText(label3);
             mTvTray3Status.setTextColor(0xFFFFFFFF);
             mBtnClearTray3.setVisibility(View.VISIBLE);
         } else {
@@ -1255,6 +1266,139 @@ public class DeliveryFragment extends Fragment {
         return true;
     }
 
+    private static class FloorTabItem {
+        String label;
+        String mapName;
+        boolean isCurrent;
+
+        FloorTabItem(String label, String mapName, boolean isCurrent) {
+            this.label = label;
+            this.mapName = mapName;
+            this.isCurrent = isCurrent;
+        }
+    }
+
+    private void refreshFloorTabsUi() {
+        if (mContainerFloorTabs == null || getContext() == null) return;
+        mContainerFloorTabs.removeAllViews();
+
+        try {
+            String active = RobotMapManager.getCurrentMapName();
+            if (!TextUtils.isEmpty(active)) {
+                mCurrentMap = active;
+            }
+
+            List<RobotMapManager.FloorItem> configuredFloors = RobotMapManager.getFloorConfigs();
+            List<FloorTabItem> tabList = new ArrayList<>();
+
+            // 1. Tìm thông tin tầng của bản đồ đang hoạt động (mCurrentMap)
+            RobotMapManager.FloorItem currentFloorCfg = null;
+            if (configuredFloors != null && !configuredFloors.isEmpty()) {
+                for (RobotMapManager.FloorItem fi : configuredFloors) {
+                    if (!TextUtils.isEmpty(fi.mapName) && !TextUtils.isEmpty(mCurrentMap) && (
+                            RobotMapManager.canonicalize(fi.mapName).equals(RobotMapManager.canonicalize(mCurrentMap)) ||
+                            RobotMapManager.normalizeMapName(fi.mapName).equalsIgnoreCase(RobotMapManager.normalizeMapName(mCurrentMap)) ||
+                            fi.mapName.equalsIgnoreCase(mCurrentMap))) {
+                        currentFloorCfg = fi;
+                        break;
+                    }
+                }
+            }
+
+            // 2. LUÔN HIỂN THỊ TẦNG HIỆN TẠI TRƯỚC TIÊN (INDEX 0)
+            String currentFloorTitle;
+            if (currentFloorCfg != null && !TextUtils.isEmpty(currentFloorCfg.floorLabel)) {
+                currentFloorTitle = currentFloorCfg.floorLabel + " (Hiện tại)";
+            } else {
+                currentFloorTitle = getFriendlyFloorLabel(mCurrentMap) + " (Hiện tại)";
+            }
+            tabList.add(new FloorTabItem(currentFloorTitle, mCurrentMap, true));
+
+            // 3. Thêm các tầng còn lại theo cấu hình thang máy
+            if (configuredFloors != null) {
+                for (RobotMapManager.FloorItem fi : configuredFloors) {
+                    if (currentFloorCfg != null && fi == currentFloorCfg) {
+                        continue;
+                    }
+                    if (!TextUtils.isEmpty(fi.mapName) && !TextUtils.isEmpty(mCurrentMap) &&
+                            RobotMapManager.canonicalize(fi.mapName).equals(RobotMapManager.canonicalize(mCurrentMap))) {
+                        continue;
+                    }
+                    tabList.add(new FloorTabItem(fi.floorLabel, fi.mapName, false));
+                }
+            }
+
+            // 4. Dự phòng nếu chưa có cấu hình: hiển thị các map có trên máy
+            if (configuredFloors == null || configuredFloors.isEmpty()) {
+                List<String> allMaps = RobotMapManager.getAvailableMapList();
+                for (String m : allMaps) {
+                    if (!TextUtils.isEmpty(mCurrentMap) &&
+                            RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(mCurrentMap))) {
+                        continue;
+                    }
+                    tabList.add(new FloorTabItem(getFriendlyFloorLabel(m), m, false));
+                }
+            }
+
+            // 5. Mặc định chọn tầng hiện tại nếu chưa chọn
+            if (TextUtils.isEmpty(mSelectedFloorMap)) {
+                mSelectedFloorMap = mCurrentMap;
+                mSelectedFloorLabel = (currentFloorCfg != null) ? currentFloorCfg.floorLabel : getFriendlyFloorLabel(mCurrentMap);
+            }
+
+            // 6. Tạo các nút bấm tab trên giao diện
+            for (final FloorTabItem tab : tabList) {
+                final boolean isSelected;
+                if (!TextUtils.isEmpty(mSelectedFloorMap)) {
+                    isSelected = RobotMapManager.canonicalize(tab.mapName).equals(RobotMapManager.canonicalize(mSelectedFloorMap)) ||
+                            RobotMapManager.normalizeMapName(tab.mapName).equalsIgnoreCase(RobotMapManager.normalizeMapName(mSelectedFloorMap)) ||
+                            tab.mapName.equalsIgnoreCase(mSelectedFloorMap);
+                } else {
+                    isSelected = tab.isCurrent;
+                }
+
+                TextView btn = new TextView(getContext());
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dpToPx(34)
+                );
+                lp.setMargins(0, 0, dpToPx(8), 0);
+                btn.setLayoutParams(lp);
+                btn.setPadding(dpToPx(14), 0, dpToPx(14), 0);
+                btn.setGravity(Gravity.CENTER);
+                btn.setText(tab.label);
+                btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                btn.setSingleLine(true);
+                btn.setClickable(true);
+                btn.setFocusable(true);
+
+                if (isSelected) {
+                    btn.setBackgroundResource(R.drawable.bg_floor_tab_active);
+                    btn.setTextColor(0xFFFFFFFF);
+                    btn.setTypeface(null, Typeface.BOLD);
+                } else {
+                    btn.setBackgroundResource(R.drawable.bg_floor_tab_inactive);
+                    btn.setTextColor(0xFF94A3B8);
+                    btn.setTypeface(null, Typeface.NORMAL);
+                }
+
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        mSelectedFloorMap = tab.mapName;
+                        mSelectedFloorLabel = tab.label.replace(" (Hiện tại)", "").trim();
+                        refreshFloorTabsUi();
+                        loadStationsFromMap();
+                    }
+                });
+
+                mContainerFloorTabs.addView(btn);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "refreshFloorTabsUi error: " + t.getMessage(), t);
+        }
+    }
+
     private void loadStationsFromMap() {
         mStationsList.clear();
         try {
@@ -1263,11 +1407,9 @@ public class DeliveryFragment extends Fragment {
             if (!TextUtils.isEmpty(activeMap)) {
                 mCurrentMap = activeMap;
             }
-            Log.i(TAG, "Loading stations for current map: " + mCurrentMap);
-            JsonObject mapData = RobotMapManager.buildMapDataJson(mCurrentMap);
-            if (mapData != null && mapData.has("currentMap")) {
-                mCurrentMap = mapData.get("currentMap").getAsString();
-            }
+            String displayMap = !TextUtils.isEmpty(mSelectedFloorMap) ? mSelectedFloorMap : mCurrentMap;
+            Log.i(TAG, "Loading stations for display map: " + displayMap + " (robot active: " + mCurrentMap + ")");
+            JsonObject mapData = RobotMapManager.buildMapDataJson(displayMap);
             if (mapData != null && mapData.has("places")) {
                 JsonArray places = mapData.getAsJsonArray("places");
                 for (JsonElement el : places) {
@@ -1280,6 +1422,27 @@ public class DeliveryFragment extends Fragment {
                         }
                     }
                 }
+            }
+
+            // Nếu displayMap đang là bản đồ SLAM đang chạy trên robot, gộp thêm các điểm live từ RobotApi
+            boolean isActiveSlam = !TextUtils.isEmpty(mCurrentMap) && !TextUtils.isEmpty(displayMap) && (
+                    RobotMapManager.canonicalize(mCurrentMap).equals(RobotMapManager.canonicalize(displayMap)) ||
+                    RobotMapManager.normalizeMapName(mCurrentMap).equalsIgnoreCase(RobotMapManager.normalizeMapName(displayMap))
+            );
+            if (isActiveSlam && RobotApi.getInstance().isApiConnectedService()) {
+                try {
+                    List<Pose> livePlaces = RobotApi.getInstance().getPlaceList();
+                    if (livePlaces != null) {
+                        for (Pose lp : livePlaces) {
+                            if (lp != null && !TextUtils.isEmpty(lp.getName())) {
+                                String n = lp.getName();
+                                if (isDeliveryDestination(n) && !mStationsList.contains(n)) {
+                                    mStationsList.add(n);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable t) {
             Log.e(TAG, "Error loading places: " + t.getMessage());
@@ -1397,6 +1560,8 @@ public class DeliveryFragment extends Fragment {
     private void assignStationToActiveTray(String stationName) {
         int idx = mActiveTray - 1;
         mTraySlots[idx].destination = stationName;
+        mTraySlots[idx].targetMap = !TextUtils.isEmpty(mSelectedFloorMap) ? mSelectedFloorMap : mCurrentMap;
+        mTraySlots[idx].targetFloorLabel = !TextUtils.isEmpty(mSelectedFloorLabel) ? mSelectedFloorLabel : getFriendlyFloorLabel(mTraySlots[idx].targetMap);
 
         // Voice pronunciation feedback
         TTSPlayer.playVietnameseText(stationName, null);
@@ -2012,6 +2177,21 @@ public class DeliveryFragment extends Fragment {
             } else {
                 TTSPlayer.playVietnameseText("Vui lòng chọn điểm đến cần giao món.", null);
             }
+            return;
+        }
+
+        // Kiểm tra xem có khay nào cần giao liên tầng (khác bản đồ hiện tại) không
+        TraySlot crossFloorSlot = null;
+        for (TraySlot slot : mActiveDeliveryQueue) {
+            if (!TextUtils.isEmpty(slot.targetMap) && !isSameMap(slot.targetMap, mCurrentMap)) {
+                crossFloorSlot = slot;
+                break;
+            }
+        }
+
+        if (crossFloorSlot != null) {
+            Log.i(TAG, "Cross-floor destination detected: " + crossFloorSlot.destination + " on " + crossFloorSlot.targetMap);
+            confirmAndLaunchMultiFloorMission(mCurrentMap, crossFloorSlot.targetMap, crossFloorSlot.destination);
             return;
         }
 
@@ -3265,13 +3445,11 @@ public class DeliveryFragment extends Fragment {
         if (mTvBadgeTray3 != null)
             mTvBadgeTray3.setText(isEnglish ? "TRAY 3" : "TẦNG 3");
 
-        // 3. Station Section Header
+        // 3. Station Section Header & Floor Tabs
         if (mTvHeaderDestinations != null) {
-            mTvHeaderDestinations.setText(isEnglish ? "Please select destination" : "Vui lòng chọn: điểm đến");
+            mTvHeaderDestinations.setText(isEnglish ? "Please select:" : "Vui lòng chọn:");
         }
-        if (mBtnRefreshStations != null) {
-            mBtnRefreshStations.setText(isEnglish ? "🔄 Refresh points" : "🔄 Tải lại điểm");
-        }
+        refreshFloorTabsUi();
 
         // 4. Delivery Action Buttons
         if (mBtnSlowDelivery != null) {
