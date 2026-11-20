@@ -234,6 +234,7 @@ public class DeliveryFragment extends Fragment {
     private TextView mTagUsingCruise;
     private LinearLayout mPanelCruiseConfig;
     private TextView mBtnCruiseBack;
+    private TextView mTvCruiseHeaderTitle;
     private TextView mTvCruiseModeBadge;
     private TextView mBtnCruiseSelectAll;
     private TextView mBtnCruiseClearAll;
@@ -543,6 +544,7 @@ public class DeliveryFragment extends Fragment {
         mTagUsingCruise = root.findViewById(R.id.tag_using_cruise);
         mPanelCruiseConfig = root.findViewById(R.id.panel_cruise_config);
         mBtnCruiseBack = root.findViewById(R.id.btn_cruise_back);
+        mTvCruiseHeaderTitle = root.findViewById(R.id.tv_cruise_header_title);
         mTvCruiseModeBadge = root.findViewById(R.id.tv_cruise_mode_badge);
         mBtnCruiseSelectAll = root.findViewById(R.id.btn_cruise_select_all);
         mBtnCruiseClearAll = root.findViewById(R.id.btn_cruise_clear_all);
@@ -3105,20 +3107,32 @@ public class DeliveryFragment extends Fragment {
             }
         }
 
+        if (placedCount == 0) {
+            TextView emptyTv = new TextView(getContext());
+            emptyTv.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dpToPx(60)));
+            emptyTv.setGravity(Gravity.CENTER);
+            emptyTv.setText(mIsEnglish ? "No patrol tables found on current map" : "Chưa có điểm bàn nào trên bản đồ");
+            emptyTv.setTextColor(Color.parseColor("#94A3B8"));
+            emptyTv.setTextSize(13);
+            mContainerCruiseStations.addView(emptyTv);
+        }
+
         // Update Route Summary Text
         if (mTvCruiseRouteSummary != null) {
             if (mCruiseSelectedStations.isEmpty()) {
-                mTvCruiseRouteSummary.setText("Chưa chọn điểm dừng");
+                mTvCruiseRouteSummary.setText(mIsEnglish ? "No patrol tables selected" : "Chưa chọn điểm tuần tra");
                 mTvCruiseRouteSummary.setTextColor(Color.parseColor("#FCA5A5"));
             } else {
                 StringBuilder sb = new StringBuilder();
+                sb.append(mIsEnglish ? "Route: " : "Lộ trình: ");
                 for (int i = 0; i < mCruiseSelectedStations.size(); i++) {
                     sb.append(mCruiseSelectedStations.get(i));
                     if (i < mCruiseSelectedStations.size() - 1) {
                         sb.append(" ➔ ");
                     }
                 }
-                sb.append(" (" + mCruiseSelectedStations.size() + " bàn)");
+                sb.append(" (" + mCruiseSelectedStations.size() + (mIsEnglish ? " tables)" : " bàn)"));
                 mTvCruiseRouteSummary.setText(sb.toString());
                 mTvCruiseRouteSummary.setTextColor(Color.parseColor("#38BDF8"));
             }
@@ -3511,16 +3525,31 @@ public class DeliveryFragment extends Fragment {
 
         // 6. Cruise Mode Badge & Labels
         if (mTvCruiseModeBadge != null) {
-            mTvCruiseModeBadge.setText(isEnglish ? "CRUISE PATROL MODE" : "CHẾ ĐỘ DU THUYỀN (CRUISE MODE)");
+            mTvCruiseModeBadge.setText(isEnglish ? "Switch Mode" : "Đổi chế độ");
+        }
+        if (mTvCruiseHeaderTitle != null) {
+            mTvCruiseHeaderTitle.setText(isEnglish ? "CRUISE PATROL" : "CHẾ ĐỘ DU THUYỀN");
         }
         if (mBtnCruiseSelectAll != null) {
-            mBtnCruiseSelectAll.setText(isEnglish ? "✔ Select All" : "✔ Chọn tất cả");
+            mBtnCruiseSelectAll.setText(isEnglish ? "Select All" : "Chọn tất cả");
         }
         if (mBtnCruiseClearAll != null) {
-            mBtnCruiseClearAll.setText(isEnglish ? "✕ Clear" : "✕ Bỏ chọn");
+            mBtnCruiseClearAll.setText(isEnglish ? "Clear" : "Bỏ chọn");
         }
         if (mBtnStartCruise != null) {
-            mBtnStartCruise.setText(isEnglish ? "🚀 START CRUISE PATROL" : "🚀 BẮT ĐẦU DU THUYỀN TUẦN TRA");
+            mBtnStartCruise.setText(isEnglish ? "START CRUISE PATROL" : "BẮT ĐẦU DU THUYỀN TUẦN TRA");
+        }
+        if (mTvCruiseActiveTitle != null) {
+            mTvCruiseActiveTitle.setText(isEnglish ? "CRUISING PATROL ACTIVE" : "ĐANG DU THUYỀN TUẦN TRA");
+        }
+        if (mBtnCruiseNext != null) {
+            mBtnCruiseNext.setText(isEnglish ? "Next" : "Đi tiếp");
+        }
+        if (mBtnCruisePauseResume != null) {
+            mBtnCruisePauseResume.setText(isEnglish ? "Pause" : "Tạm dừng");
+        }
+        if (mBtnCruiseFinish != null) {
+            mBtnCruiseFinish.setText(isEnglish ? "Return Dock" : "Về trạm");
         }
 
         // Refresh Tray shelves status

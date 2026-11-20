@@ -16,7 +16,7 @@
             android:id="@+id/tv_config_dialog_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="🏢 CÀI ĐẶT THANG MÁY"
+            android:text="CÀI ĐẶT THANG MÁY"
             android:textColor="#38BDF8"
             android:textSize="15sp"
             android:textStyle="bold" />

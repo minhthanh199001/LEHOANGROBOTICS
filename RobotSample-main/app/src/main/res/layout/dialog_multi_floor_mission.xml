@@ -16,7 +16,7 @@
             android:id="@+id/tv_mission_dialog_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="🚀 NHIỆM VỤ ĐI THANG MÁY LIÊN TẦNG"
+            android:text="NHIỆM VỤ ĐI THANG MÁY LIÊN TẦNG"
             android:textColor="#38BDF8"
             android:textSize="17sp"
             android:textStyle="bold" />
