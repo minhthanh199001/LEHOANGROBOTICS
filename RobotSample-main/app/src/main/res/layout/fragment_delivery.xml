@@ -721,7 +721,7 @@
                         android:layout_height="wrap_content"
                         android:layout_centerVertical="true"
                         android:layout_marginEnd="8dp"
-                        android:text="🛗"
+                        android:text="🏢"
                         android:textSize="18sp" />
 
                     <TextView
@@ -2279,7 +2279,7 @@
                     android:layout_width="28dp"
                     android:layout_height="wrap_content"
                     android:layout_centerVertical="true"
-                    android:text="🛗"
+                    android:text="🏢"
                     android:textColor="#38BDF8"
                     android:textSize="18sp" />
 

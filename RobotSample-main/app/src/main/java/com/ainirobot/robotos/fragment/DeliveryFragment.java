@@ -3712,8 +3712,8 @@ public class DeliveryFragment extends Fragment {
 
                     TextView tvLabel = row.findViewById(R.id.tv_floor_label);
                     TextView tvMap = row.findViewById(R.id.tv_floor_map);
-                    Button btnChangeMap = row.findViewById(R.id.btn_change_map);
-                    Button btnDelete = row.findViewById(R.id.btn_delete_floor);
+                    View btnChangeMap = row.findViewById(R.id.btn_change_map);
+                    View btnDelete = row.findViewById(R.id.btn_delete_floor);
 
                     String labelText = !TextUtils.isEmpty(item.floorLabel) ? item.floorLabel : ("Tầng " + item.floorNumber);
                     tvLabel.setText("🏢 " + labelText);
@@ -3860,34 +3860,38 @@ public class DeliveryFragment extends Fragment {
         if (TextUtils.isEmpty(current)) {
             current = RobotMapManager.getCurrentMapName();
         }
-        final List<String> availableMaps = RobotMapManager.getAvailableMapList();
 
-        if (availableMaps.isEmpty()) {
-            Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ!", Toast.LENGTH_SHORT).show();
-            return;
-        }
-
-        // Determine default source map
-        String defaultSource = current;
-        if (TextUtils.isEmpty(defaultSource) || !availableMaps.contains(defaultSource)) {
-            for (String m : availableMaps) {
-                if (RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current)) ||
-                        RobotMapManager.canonicalize(m).contains(RobotMapManager.canonicalize(current))) {
-                    defaultSource = m;
-                    break;
-                }
-            }
-        }
-        if (TextUtils.isEmpty(defaultSource)) {
-            defaultSource = availableMaps.get(0);
-        }
-
+        // ƯU TIÊN: Lấy đúng danh sách tầng đã cấu hình trong Thang máy (floors_config.json)
+        // để robot chỉ hiển thị các tầng và map thực tế đang sử dụng (vd: Tầng G, Tầng 2)
+        List<RobotMapManager.FloorItem> configuredFloors = RobotMapManager.getFloorConfigs();
         final List<String> sourceOptions = new ArrayList<>();
         final List<String> sourceMapKeys = new ArrayList<>();
-        for (String m : availableMaps) {
-            boolean isCur = m.equalsIgnoreCase(defaultSource) || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(defaultSource));
-            sourceOptions.add((isCur ? "📍 [HIỆN TẠI] " : "🏢 ") + getFriendlyFloorLabel(m) + " (" + m + ")");
-            sourceMapKeys.add(m);
+
+        if (configuredFloors != null && !configuredFloors.isEmpty()) {
+            for (RobotMapManager.FloorItem fi : configuredFloors) {
+                String m = fi.mapName;
+                if (TextUtils.isEmpty(m) || m.toLowerCase().contains("timeout")) continue;
+                String label = !TextUtils.isEmpty(fi.floorLabel) ? fi.floorLabel : ("Tầng " + fi.floorNumber);
+                boolean isCur = m.equalsIgnoreCase(current) || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
+                sourceOptions.add((isCur ? "📍 [HIỆN TẠI] " : "🏢 ") + label + " (" + m + ")");
+                sourceMapKeys.add(m);
+            }
+        }
+
+        // Dự phòng nếu chưa có cấu hình tầng nào: lấy các map hợp lệ từ RobotMapManager
+        if (sourceMapKeys.isEmpty()) {
+            final List<String> availableMaps = RobotMapManager.getAvailableMapList();
+            for (String m : availableMaps) {
+                if (m.toLowerCase().contains("timeout")) continue;
+                boolean isCur = m.equalsIgnoreCase(current) || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
+                sourceOptions.add((isCur ? "📍 [HIỆN TẠI] " : "🏢 ") + getFriendlyFloorLabel(m) + " (" + m + ")");
+                sourceMapKeys.add(m);
+            }
+        }
+
+        if (sourceMapKeys.isEmpty()) {
+            Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ hợp lệ!", Toast.LENGTH_SHORT).show();
+            return;
         }
 
         final CharSequence[] sourceItems = sourceOptions.toArray(new CharSequence[0]);
@@ -3897,7 +3901,7 @@ public class DeliveryFragment extends Fragment {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         final String selectedSourceMap = sourceMapKeys.get(which);
-                        onSourceFloorSelectedForMission(selectedSourceMap, availableMaps);
+                        onSourceFloorSelectedForMission(selectedSourceMap, sourceMapKeys);
                     }
                 })
                 .setNegativeButton("Hủy", null)
@@ -3910,7 +3914,7 @@ public class DeliveryFragment extends Fragment {
         final List<String> targetFloorOptions = new ArrayList<>();
         final List<String> targetMapKeys = new ArrayList<>();
         for (String m : availableMaps) {
-            if (!m.equalsIgnoreCase(sourceMap)) {
+            if (!m.equalsIgnoreCase(sourceMap) && !m.toLowerCase().contains("timeout")) {
                 targetFloorOptions.add("🏢 " + getFriendlyFloorLabel(m) + " (" + m + ")");
                 targetMapKeys.add(m);
             }
@@ -3918,8 +3922,10 @@ public class DeliveryFragment extends Fragment {
 
         if (targetMapKeys.isEmpty()) {
             for (String m : availableMaps) {
-                targetFloorOptions.add("🏢 " + getFriendlyFloorLabel(m) + " (" + m + ")");
-                targetMapKeys.add(m);
+                if (!m.toLowerCase().contains("timeout")) {
+                    targetFloorOptions.add("🏢 " + getFriendlyFloorLabel(m) + " (" + m + ")");
+                    targetMapKeys.add(m);
+                }
             }
         }
 

@@ -321,8 +321,25 @@ public class RobotMapManager {
                 if (files != null) {
                     for (File f : files) {
                         if (f.isDirectory() && !f.getName().startsWith(".")) {
-                            if (!list.contains(f.getName())) {
-                                list.add(f.getName());
+                            String name = f.getName().trim();
+                            String lower = name.toLowerCase();
+                            // Loại bỏ hoàn toàn các thư mục rác / tạm thời / timeout
+                            if (lower.contains("timeout") || lower.equals("temp") || lower.equals("tmp")
+                                    || lower.equals("null") || lower.contains("cache") || lower.contains("log")
+                                    || lower.contains("lost+found")) {
+                                continue;
+                            }
+                            // Thư mục map hợp lệ phải chứa ít nhất 1 file dữ liệu map thực tế
+                            boolean hasMapData = new File(f, "place.json").exists()
+                                    || new File(f, "map.pgm").exists()
+                                    || new File(f, "pgm.zip").exists()
+                                    || new File(f, "map.jpeg").exists()
+                                    || new File(MAP_BASE_PATH, name + ".jpeg").exists()
+                                    || new File(f, "navi_data").exists();
+                            if (hasMapData) {
+                                if (!list.contains(name)) {
+                                    list.add(name);
+                                }
                             }
                         }
                     }
@@ -330,7 +347,7 @@ public class RobotMapManager {
             }
             if (GlobalData.getInstance() != null) {
                 String cur = GlobalData.getInstance().getCurrentMapName();
-                if (!TextUtils.isEmpty(cur) && !list.contains(cur)) {
+                if (!TextUtils.isEmpty(cur) && !cur.toLowerCase().contains("timeout") && !list.contains(cur)) {
                     list.add(cur);
                 }
             }

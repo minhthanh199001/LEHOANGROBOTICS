@@ -4,21 +4,21 @@
     android:layout_height="wrap_content"
     android:background="@drawable/bg_card_cyber"
     android:orientation="vertical"
-    android:padding="20dp">
+    android:padding="16dp">
 
     <!-- Header Title -->
     <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="12dp">
+        android:layout_marginBottom="10dp">
 
         <TextView
             android:id="@+id/tv_config_dialog_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="🛗 CÀI ĐẶT THANG MÁY (CẤU HÌNH TẦNG)"
+            android:text="🏢 CÀI ĐẶT THANG MÁY (CẤU HÌNH TẦNG)"
             android:textColor="#38BDF8"
-            android:textSize="17sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
@@ -26,10 +26,10 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_below="@id/tv_config_dialog_title"
-            android:layout_marginTop="3dp"
+            android:layout_marginTop="2dp"
             android:text="Quản lý danh sách tầng và liên kết bản đồ (Map) tương ứng"
             android:textColor="#94A3B8"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
     </RelativeLayout>
 
     <!-- Scrollable container for floor rows -->
@@ -39,7 +39,7 @@
         android:layout_weight="1"
         android:scrollbars="vertical"
         android:fadeScrollbars="false"
-        android:layout_marginBottom="12dp">
+        android:layout_marginBottom="10dp">
 
         <LinearLayout
             android:id="@+id/container_elevator_floors"
@@ -52,12 +52,14 @@
     <Button
         android:id="@+id/btn_add_new_floor"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
+        android:layout_height="36dp"
         android:layout_marginBottom="10dp"
         android:background="@drawable/bg_station_glass_button"
         android:text="➕ THÊM TẦNG MỚI"
         android:textColor="#38BDF8"
-        android:textSize="13sp"
+        android:textSize="11sp"
+        android:textAllCaps="false"
+        android:minHeight="0dp"
         android:textStyle="bold" />
 
     <!-- Action Buttons (Save & Close) -->
@@ -70,25 +72,29 @@
         <Button
             android:id="@+id/btn_cancel_elevator_config"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:layout_marginEnd="6dp"
             android:background="@drawable/bg_btn_secondary"
-            android:text="ĐÓNG"
+            android:text="Đóng"
             android:textColor="#94A3B8"
-            android:textSize="13sp"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:minHeight="0dp"
             android:textStyle="bold" />
 
         <Button
             android:id="@+id/btn_save_elevator_config"
             android:layout_width="0dp"
-            android:layout_height="46dp"
+            android:layout_height="38dp"
             android:layout_weight="1.6"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_btn_delivery_fast"
-            android:text="💾 LƯU CẤU HÌNH"
+            android:text="💾 Lưu cấu hình"
             android:textColor="#FFFFFF"
-            android:textSize="13sp"
+            android:textSize="11sp"
+            android:textAllCaps="false"
+            android:minHeight="0dp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
