@@ -972,6 +972,12 @@ public class DeliveryFragment extends Fragment {
     @Override
     public void onResume() {
         super.onResume();
+        // Đảm bảo radar LiDAR luôn ở trạng thái mở và sẵn sàng hoạt động
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().updateRadarStatus(0, true, null);
+            }
+        } catch (Throwable ignored) {}
         updateClock();
         updateBatteryStatus();
         checkAndSyncCurrentMap();
@@ -2439,61 +2445,17 @@ public class DeliveryFragment extends Fragment {
         refreshTrayShelvesUi();
     }
 
-    private boolean isCurrentlyCharging() {
-        boolean isCharging = false;
-        try {
-            if (RobotApi.getInstance().isApiConnectedService()) {
-                isCharging = RobotApi.getInstance().getChargeStatus();
-            }
-        } catch (Throwable ignored) {}
-        if (!isCharging && getContext() != null) {
-            try {
-                IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
-                Intent bStatus = getContext().registerReceiver(null, ifilter);
-                if (bStatus != null) {
-                    int status = bStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
-                    isCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
-                }
-            } catch (Throwable ignored) {}
-        }
-        return isCharging;
-    }
-
     private void navigateRobotTo(final String dest) {
         if (TextUtils.isEmpty(dest))
             return;
         Log.i(TAG, "Navigating to: " + dest + ", speed: " + mCurrentSpeed + ", returningHome=" + mIsReturningHome);
 
-        // If robot is currently in charging pile and target is not charge dock, auto-leave pile first
-        boolean isCharging = isCurrentlyCharging();
-
-        String lower = dest.toLowerCase();
-        boolean isChargeDockTarget = lower.contains("charge") || lower.contains("sạc");
-
-        if (isCharging && !isChargeDockTarget) {
-            Log.i(TAG, "Robot is docked at charging pile. Leaving pile before navigating to: " + dest);
-            try {
-                RobotApi.getInstance().stopAutoChargeAction(0, true);
-            } catch (Throwable ignored) {}
-
-            try {
-                RobotApi.getInstance().leaveChargingPile(0, 0.6f, 0.5f, new CommandListener() {
-                    @Override
-                    public void onResult(int result, String message) {
-                        Log.i(TAG, "leaveChargingPile onResult: " + result + ", msg=" + message);
-                        mHandler.postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                navigateRobotToInternal(dest);
-                            }
-                        }, 500);
-                    }
-                });
-                return;
-            } catch (Throwable t) {
-                Log.w(TAG, "leaveChargingPile failed: " + t.getMessage());
+        // Kích hoạt đảm bảo radar LiDAR đang hoạt động trước khi điều hướng
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().updateRadarStatus(0, true, null);
             }
-        }
+        } catch (Throwable ignored) {}
 
         navigateRobotToInternal(dest);
     }
@@ -2501,6 +2463,11 @@ public class DeliveryFragment extends Fragment {
     private void navigateRobotToInternal(final String dest) {
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
+                // Đảm bảo radar LiDAR mở
+                try {
+                    RobotApi.getInstance().updateRadarStatus(0, true, null);
+                } catch (Throwable ignored) {}
+
                 // Apply speed to RobotApi
                 try {
                     RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", mCurrentSpeed), null);
@@ -4506,7 +4473,8 @@ public class DeliveryFragment extends Fragment {
 
             final String activeMap = !TextUtils.isEmpty(mapName) ? mapName : mCurrentMap;
             final boolean isCabin = destName.toLowerCase().contains("trong") || destName.toLowerCase().contains("cabin");
-            final boolean isElevatorTarget = destName.toLowerCase().contains("thang") || destName.toLowerCase().contains("cabin") || destName.toLowerCase().contains("cho");
+            final boolean isHall = !isCabin && (destName.toLowerCase().contains("cho") || destName.toLowerCase().contains("sanh") || destName.toLowerCase().contains("thang"));
+            final boolean isElevatorTarget = isCabin || isHall;
 
             // 1. Direct name lookup first (ensures exact ChoThangMay or TrongThangMay coordinates are used)
             JsonObject p = RobotMapManager.getPlaceByName(activeMap, destName);
@@ -4580,7 +4548,7 @@ public class DeliveryFragment extends Fragment {
             final Float posY = p.has("y") ? p.get("y").getAsFloat() : null;
             final Float posTheta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
 
-            Log.i(TAG, "navigateToElevatorPoint: Navigating to '" + actualDest + "' on map '" + activeMap + "' -> coords=(" + posX + ", " + posY + "), isElevatorTarget=" + isElevatorTarget);
+            Log.i(TAG, "navigateToElevatorPoint: Navigating to '" + actualDest + "' on map '" + activeMap + "' -> coords=(" + posX + ", " + posY + "), isCabin=" + isCabin + ", isHall=" + isHall);
 
             // 1. Proximity check bằng tọa độ SLAM thực tế thời gian thực (chỉ hợp lệ khi robot ĐANG ĐƯỢC ĐỊNH VỊ)
             try {
@@ -4590,8 +4558,9 @@ public class DeliveryFragment extends Fragment {
                         boolean isNonZero = Math.abs(livePose.getX()) > 0.05 || Math.abs(livePose.getY()) > 0.05;
                         if (isNonZero) {
                             double dist = Math.hypot(livePose.getX() - posX, livePose.getY() - posY);
-                            if (dist < 0.35) {
-                                Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest + " (dist=" + dist + "m < 0.35m). Hoàn tất bước!");
+                            double arrivalDist = isCabin ? 0.35 : 0.70;
+                            if (dist < arrivalDist) {
+                                Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest + " (dist=" + dist + "m < " + arrivalDist + "m). Hoàn tất bước!");
                                 mHandler.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -4606,14 +4575,18 @@ public class DeliveryFragment extends Fragment {
                 }
             } catch (Throwable ignored) {}
 
-            // 2. Clear drive locks before issuing new navigation command
+            // 2. Dừng điều hướng cũ và BẢO ĐẢM RADAR LIDAR ĐANG HOẠT ĐỘNG (TUYỆT ĐỐI KHÔNG TẮT RADAR)
             try {
                 RobotApi.getInstance().stopNavigation(0);
-                RobotApi.getInstance().stopAutoChargeAction(0, true);
+            } catch (Throwable ignored) {}
+            try {
+                RobotApi.getInstance().updateRadarStatus(0, true, null);
             } catch (Throwable ignored) {}
 
-            // 3. For elevator points (ChoThangMay OR TrongThangMay): Always navigate via POSE coordinates with narrow clearance!
-            if (isElevatorTarget && posX != null && posY != null) {
+            final float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
+
+            // 3. ĐỐI VỚI TRONG BUỒNG THANG (isCabin = true): Dùng Pose Navigation với khe hẹp (obsDist=0.25m, safeDistance=1) để vào lọt cửa thang!
+            if (isCabin && posX != null && posY != null) {
                 mHandler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
@@ -4623,10 +4596,9 @@ public class DeliveryFragment extends Fragment {
                 return;
             }
 
-            // 4. For dining tables (Step 5): use standard station navigation first
-            final float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
-            Log.i(TAG, "navigateToElevatorPoint: Using standard station navigation to table '" + actualDest + "' (speed=" + spd + ")...");
-            int ret = RobotApi.getInstance().startNavigation(0, actualDest, 1.2, (double) spd, 90 * 1000, new ActionListener() {
+            // 4. ĐỐI VỚI ĐIỂM CHỜ SẢNH (ChoThangMay) VÀ BÀN GIAO MÓN: Ưu tiên điều hướng tên điểm chuẩn RobotOS (tránh bẫy khe hẹp)
+            Log.i(TAG, "navigateToElevatorPoint: Using standard station navigation to '" + actualDest + "' (speed=" + spd + ")...");
+            int ret = RobotApi.getInstance().startNavigation(0, actualDest, 1.0, (double) spd, 90 * 1000, new ActionListener() {
                 @Override
                 public void onResult(int status, String responseString) throws RemoteException {
                     Log.i(TAG, "startNavigation (" + actualDest + ") onResult: " + status + ", " + responseString);
@@ -4639,7 +4611,7 @@ public class DeliveryFragment extends Fragment {
                             }
                         });
                     } else {
-                        Log.w(TAG, "startNavigation by name to " + actualDest + " failed: status=" + status + ", resp=" + responseString);
+                        Log.w(TAG, "startNavigation by name to " + actualDest + " failed: status=" + status + ", resp=" + responseString + ". Trying pose fallback...");
                         if (posX != null && posY != null) {
                             startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
                         } else {
@@ -4650,7 +4622,7 @@ public class DeliveryFragment extends Fragment {
 
                 @Override
                 public void onError(int errorCode, String errorString) throws RemoteException {
-                    Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString);
+                    Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString + ". Trying pose fallback...");
                     if (posX != null && posY != null) {
                         startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
                     } else {
@@ -4671,14 +4643,16 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
-    private void startPoseNavigation(final String destName, float posX, float posY, Float posTheta, boolean isElevatorTarget, final Runnable onArrival) {
-        double maxDist = isElevatorTarget ? 0.35 : 1.0;
-        double obsDist = 0.25; // 25cm door clearance
+    private void startPoseNavigation(final String destName, float posX, float posY, Float posTheta, boolean isCabinTarget, final Runnable onArrival) {
+        double maxDist = isCabinTarget ? 0.35 : 0.80;
+        double obsDist = isCabinTarget ? 0.25 : 0.35; // 25cm door clearance for cabin
         float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
         Pose navPose = new Pose(posX, posY, posTheta != null ? posTheta : 0f, destName);
         navPose.setNoDirectionalParking(true);
         navPose.setIgnoreDistance(true);
-        navPose.setSafeDistance(1); // 1 = narrow passage mode
+        if (isCabinTarget) {
+            navPose.setSafeDistance(1); // 1 = narrow passage mode only for cabin
+        }
 
         Log.i(TAG, "startPoseNavigation: " + navPose + ", maxDist=" + maxDist + ", obsDist=" + obsDist);
         try {
@@ -4695,14 +4669,15 @@ public class DeliveryFragment extends Fragment {
                             }
                         });
                     } else {
-                        handleNavFailed(destName, responseString);
+                        Log.w(TAG, "startPoseNavigation onResult failed: " + responseString + ", fallback to named navigation...");
+                        fallbackNamedNavigation(destName, onArrival);
                     }
                 }
 
                 @Override
                 public void onError(int errorCode, String errorString) throws RemoteException {
-                    Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", " + errorString);
-                    handleNavFailed(destName, errorString);
+                    Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", " + errorString + ", fallback to named navigation...");
+                    fallbackNamedNavigation(destName, onArrival);
                 }
 
                 @Override
@@ -4723,13 +4698,13 @@ public class DeliveryFragment extends Fragment {
                                 }
                             });
                         } else {
-                            handleNavFailed(destName, responseString);
+                            fallbackNamedNavigation(destName, onArrival);
                         }
                     }
 
                     @Override
                     public void onError(int errorCode, String errorString) throws RemoteException {
-                        handleNavFailed(destName, errorString);
+                        fallbackNamedNavigation(destName, errorString != null ? onArrival : null);
                     }
 
                     @Override
@@ -4738,7 +4713,7 @@ public class DeliveryFragment extends Fragment {
             }
         } catch (Throwable t) {
             Log.e(TAG, "startPoseNavigation exception: " + t.getMessage(), t);
-            handleNavFailed(destName, t.getMessage());
+            fallbackNamedNavigation(destName, onArrival);
         }
     }
 
