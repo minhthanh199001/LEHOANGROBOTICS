@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:baselineAligned="false"
+    android:background="@drawable/bg_settings_row"
+    android:padding="10dp"
+    android:layout_marginBottom="8dp">
+
+    <!-- Floor Info (Number / Label & Map) -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/tv_floor_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="🏢 Tầng 1"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tv_floor_map"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:text="🗺️ Map: MT1map-0721090621"
+            android:textColor="#38BDF8"
+            android:textSize="12sp"
+            android:singleLine="true"
+            android:ellipsize="middle" />
+    </LinearLayout>
+
+    <!-- Change Map Button -->
+    <Button
+        android:id="@+id/btn_change_map"
+        android:layout_width="wrap_content"
+        android:layout_height="36dp"
+        android:background="@drawable/bg_station_glass_button"
+        android:text="🗺️ Đổi Map"
+        android:textColor="#BAE6FD"
+        android:textSize="11sp"
+        android:paddingHorizontal="10dp"
+        android:layout_marginStart="6dp" />
+
+    <!-- Delete Floor Button -->
+    <Button
+        android:id="@+id/btn_delete_floor"
+        android:layout_width="38dp"
+        android:layout_height="36dp"
+        android:background="@drawable/bg_btn_secondary"
+        android:text="🗑️"
+        android:textColor="#EF4444"
+        android:textSize="12sp"
+        android:layout_marginStart="6dp" />
+</LinearLayout>

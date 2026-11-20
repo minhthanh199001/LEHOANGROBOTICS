@@ -187,13 +187,24 @@ public class RobotMapManager {
         public String mapName;
         public String insideCabinPoint;
         public String outsideWaitingPoint;
+        public Double elevatorX;
+        public Double elevatorY;
+        public Double elevatorTheta;
 
         public FloorItem(String floorNumber, String floorLabel, String mapName, String insideCabinPoint, String outsideWaitingPoint) {
+            this(floorNumber, floorLabel, mapName, insideCabinPoint, outsideWaitingPoint, null, null, null);
+        }
+
+        public FloorItem(String floorNumber, String floorLabel, String mapName, String insideCabinPoint, String outsideWaitingPoint,
+                         Double elevatorX, Double elevatorY, Double elevatorTheta) {
             this.floorNumber = floorNumber;
             this.floorLabel = floorLabel;
             this.mapName = mapName;
             this.insideCabinPoint = insideCabinPoint;
             this.outsideWaitingPoint = outsideWaitingPoint;
+            this.elevatorX = elevatorX;
+            this.elevatorY = elevatorY;
+            this.elevatorTheta = elevatorTheta;
         }
     }
 
@@ -219,10 +230,13 @@ public class RobotMapManager {
                     String map = obj.optString("mapName", "");
                     String inside = obj.optString("insideCabinPoint", "TrongThangMay");
                     String outside = obj.optString("outsideWaitingPoint", "ChoThangMay");
+                    Double ex = (obj.has("elevatorX") && !obj.isNull("elevatorX")) ? obj.getDouble("elevatorX") : null;
+                    Double ey = (obj.has("elevatorY") && !obj.isNull("elevatorY")) ? obj.getDouble("elevatorY") : null;
+                    Double eth = (obj.has("elevatorTheta") && !obj.isNull("elevatorTheta")) ? obj.getDouble("elevatorTheta") : null;
                     if (TextUtils.isEmpty(label)) {
                         label = !TextUtils.isEmpty(num) ? (num.toLowerCase().contains("tầng") ? num : ("Tầng " + num)) : ("Tầng " + (i + 1));
                     }
-                    list.add(new FloorItem(num, label, map, inside, outside));
+                    list.add(new FloorItem(num, label, map, inside, outside, ex, ey, eth));
                 }
             }
         } catch (Throwable t) {
@@ -237,6 +251,67 @@ public class RobotMapManager {
         return list;
     }
 
+    public static boolean saveFloorConfigs(List<FloorItem> list) {
+        if (list == null) return false;
+        try {
+            // Tìm điểm cabin dùng chung (Universal Cabin Point) nếu bất kỳ tầng nào đã có tọa độ
+            Double sharedX = null, sharedY = null, sharedTheta = null;
+            for (FloorItem item : list) {
+                if (item.elevatorX != null && item.elevatorY != null) {
+                    sharedX = item.elevatorX;
+                    sharedY = item.elevatorY;
+                    sharedTheta = item.elevatorTheta;
+                    break;
+                }
+            }
+
+            JSONArray arr = new JSONArray();
+            for (FloorItem item : list) {
+                JSONObject obj = new JSONObject();
+                obj.put("floorNumber", !TextUtils.isEmpty(item.floorNumber) ? item.floorNumber : item.floorLabel);
+                obj.put("floorLabel", !TextUtils.isEmpty(item.floorLabel) ? item.floorLabel : item.floorNumber);
+                obj.put("mapName", item.mapName);
+                obj.put("insideCabinPoint", !TextUtils.isEmpty(item.insideCabinPoint) ? item.insideCabinPoint : "TrongThangMay");
+                obj.put("outsideWaitingPoint", !TextUtils.isEmpty(item.outsideWaitingPoint) ? item.outsideWaitingPoint : "ChoThangMay");
+                obj.put("elevatorPoint", !TextUtils.isEmpty(item.insideCabinPoint) ? item.insideCabinPoint : "TrongThangMay");
+                if (item.elevatorX != null && item.elevatorY != null) {
+                    obj.put("elevatorX", item.elevatorX);
+                    obj.put("elevatorY", item.elevatorY);
+                    obj.put("elevatorTheta", item.elevatorTheta != null ? item.elevatorTheta : 0.0);
+                } else if (sharedX != null && sharedY != null) {
+                    // Áp dụng tọa độ cabin chung cho tất cả các tầng đã cấu hình
+                    obj.put("elevatorX", sharedX);
+                    obj.put("elevatorY", sharedY);
+                    obj.put("elevatorTheta", sharedTheta != null ? sharedTheta : 0.0);
+                } else {
+                    obj.put("elevatorX", JSONObject.NULL);
+                    obj.put("elevatorY", JSONObject.NULL);
+                    obj.put("elevatorTheta", JSONObject.NULL);
+                }
+                arr.put(obj);
+            }
+            String json = arr.toString(2);
+
+            File f1 = new File(MAP_BASE_PATH, "floors_config.json");
+            if (f1.getParentFile() != null && !f1.getParentFile().exists()) f1.getParentFile().mkdirs();
+            FileOutputStream fos1 = new FileOutputStream(f1);
+            fos1.write(json.getBytes(StandardCharsets.UTF_8));
+            fos1.close();
+
+            File f2 = new File(Environment.getExternalStorageDirectory(), "robot/floors_config.json");
+            if (f2.getParentFile() != null && !f2.getParentFile().exists()) f2.getParentFile().mkdirs();
+            FileOutputStream fos2 = new FileOutputStream(f2);
+            fos2.write(json.getBytes(StandardCharsets.UTF_8));
+            fos2.close();
+
+            Log.i(TAG, "saveFloorConfigs: Saved " + list.size() + " floors successfully!");
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "saveFloorConfigs error: " + t.getMessage(), t);
+            return false;
+        }
+    }
+
     public static List<String> getAvailableMapList() {
         List<String> list = new ArrayList<>();
         try {
@@ -246,9 +321,17 @@ public class RobotMapManager {
                 if (files != null) {
                     for (File f : files) {
                         if (f.isDirectory() && !f.getName().startsWith(".")) {
-                            list.add(f.getName());
+                            if (!list.contains(f.getName())) {
+                                list.add(f.getName());
+                            }
                         }
                     }
+                }
+            }
+            if (GlobalData.getInstance() != null) {
+                String cur = GlobalData.getInstance().getCurrentMapName();
+                if (!TextUtils.isEmpty(cur) && !list.contains(cur)) {
+                    list.add(cur);
                 }
             }
         } catch (Throwable t) {

@@ -190,6 +190,7 @@ public class DeliveryFragment extends Fragment {
     private TextView mBtnDrawerPower;
     private TextView mBtnDrawerClose;
     private RelativeLayout mBtnMenuReturnHome;
+    private RelativeLayout mBtnMenuElevatorConfig;
     private RelativeLayout mBtnMenuRelocalize;
     private RelativeLayout mBtnMenuSwitchMode;
     private RelativeLayout mBtnMenuSettings;
@@ -210,6 +211,8 @@ public class DeliveryFragment extends Fragment {
     // 4. Settings Screen Views
     private LinearLayout mPanelSettings;
     private TextView mBtnSettingsBack;
+    private RelativeLayout mRowElevatorConfig;
+    private TextView mTvValElevatorConfig;
     private RelativeLayout mRowSpeedFast;
     private TextView mTvValSpeedFast;
     private RelativeLayout mRowSpeedWater;
@@ -362,6 +365,7 @@ public class DeliveryFragment extends Fragment {
         updateClock();
         updateBatteryStatus();
         refreshFloorTabsUi();
+        updateElevatorConfigStatusUi();
         loadStationsFromMap();
         refreshTrayShelvesUi();
 
@@ -486,6 +490,7 @@ public class DeliveryFragment extends Fragment {
         mBtnDrawerClose = root.findViewById(R.id.btn_drawer_close);
         mBtnMenuReturnHome = root.findViewById(R.id.btn_menu_return_home);
         mBtnMenuElevatorTest = root.findViewById(R.id.btn_menu_elevator_test);
+        mBtnMenuElevatorConfig = root.findViewById(R.id.btn_menu_elevator_config);
         mBtnMenuRelocalize = root.findViewById(R.id.btn_menu_relocalize);
         mBtnMenuSwitchMode = root.findViewById(R.id.btn_menu_switch_mode);
         mBtnMenuSettings = root.findViewById(R.id.btn_menu_settings);
@@ -505,6 +510,8 @@ public class DeliveryFragment extends Fragment {
         // Settings
         mPanelSettings = root.findViewById(R.id.panel_settings);
         mBtnSettingsBack = root.findViewById(R.id.btn_settings_back);
+        mRowElevatorConfig = root.findViewById(R.id.row_elevator_config);
+        mTvValElevatorConfig = root.findViewById(R.id.tv_val_elevator_config);
         mRowSpeedFast = root.findViewById(R.id.row_speed_fast);
         mTvValSpeedFast = root.findViewById(R.id.tv_val_speed_fast);
         mRowSpeedWater = root.findViewById(R.id.row_speed_water);
@@ -799,6 +806,16 @@ public class DeliveryFragment extends Fragment {
             });
         }
 
+        if (mBtnMenuElevatorConfig != null) {
+            mBtnMenuElevatorConfig.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    closeLeftDrawer();
+                    showElevatorConfigDialog();
+                }
+            });
+        }
+
         if (mBtnMenuRelocalize != null) {
             mBtnMenuRelocalize.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -896,6 +913,15 @@ public class DeliveryFragment extends Fragment {
                 restoreCurrentActiveModePanel();
             }
         });
+
+        if (mRowElevatorConfig != null) {
+            mRowElevatorConfig.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showElevatorConfigDialog();
+                }
+            });
+        }
 
         mRowSpeedFast.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1504,6 +1530,8 @@ public class DeliveryFragment extends Fragment {
             if (i % cols == 0) {
                 row = new LinearLayout(getContext());
                 row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setBaselineAligned(false);
+                row.setGravity(Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 rowLp.bottomMargin = dpToPx(8);
@@ -1514,6 +1542,7 @@ public class DeliveryFragment extends Fragment {
             TextView btn = new TextView(getContext());
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpToPx(50), 1.0f);
             lp.setMargins(dpToPx(4), 0, dpToPx(4), 0);
+            lp.gravity = Gravity.CENTER_VERTICAL;
             btn.setLayoutParams(lp);
 
             btn.setBackgroundResource(R.drawable.bg_station_glass_button);
@@ -1562,6 +1591,7 @@ public class DeliveryFragment extends Fragment {
                 View placeholder = new View(getContext());
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dpToPx(50), 1.0f);
                 plp.setMargins(dpToPx(4), 0, dpToPx(4), 0);
+                plp.gravity = Gravity.CENTER_VERTICAL;
                 placeholder.setLayoutParams(plp);
                 placeholder.setVisibility(View.INVISIBLE);
                 row.addView(placeholder);
@@ -2971,6 +3001,8 @@ public class DeliveryFragment extends Fragment {
             if (placedCount % columns == 0) {
                 currentRow = new LinearLayout(getContext());
                 currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                currentRow.setBaselineAligned(false);
+                currentRow.setGravity(Gravity.CENTER_VERTICAL);
                 currentRow.setLayoutParams(new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2985,6 +3017,7 @@ public class DeliveryFragment extends Fragment {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, dpToPx(46), 1.0f);
             lp.setMargins(dpToPx(4), 0, dpToPx(4), 0);
+            lp.gravity = Gravity.CENTER_VERTICAL;
             chip.setLayoutParams(lp);
             chip.setGravity(Gravity.CENTER);
             chip.setTextSize(12);
@@ -3027,6 +3060,7 @@ public class DeliveryFragment extends Fragment {
                 View placeholder = new View(getContext());
                 LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, dpToPx(46), 1.0f);
                 plp.setMargins(dpToPx(4), 0, dpToPx(4), 0);
+                plp.gravity = Gravity.CENTER_VERTICAL;
                 placeholder.setLayoutParams(plp);
                 placeholder.setVisibility(View.INVISIBLE);
                 currentRow.addView(placeholder);
@@ -3624,6 +3658,195 @@ public class DeliveryFragment extends Fragment {
         JsonObject direct = RobotMapManager.getPlaceByName(mapName, "ChoThangMay");
         if (direct != null && direct.has("name")) return direct.get("name").getAsString();
         return "ChoThangMay";
+    }
+
+    private void updateElevatorConfigStatusUi() {
+        if (mTvValElevatorConfig != null) {
+            List<RobotMapManager.FloorItem> list = RobotMapManager.getFloorConfigs();
+            mTvValElevatorConfig.setText(list.size() + " tầng ›");
+        }
+    }
+
+    private void showElevatorConfigDialog() {
+        if (getContext() == null) return;
+
+        final List<RobotMapManager.FloorItem> currentFloors = new ArrayList<>(RobotMapManager.getFloorConfigs());
+        final List<String> availableMaps = RobotMapManager.getAvailableMapList();
+
+        final Dialog dialog = new Dialog(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(R.layout.dialog_elevator_config);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.90f);
+            dialog.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        final LinearLayout containerFloors = dialog.findViewById(R.id.container_elevator_floors);
+        final Button btnAddFloor = dialog.findViewById(R.id.btn_add_new_floor);
+        final Button btnCancel = dialog.findViewById(R.id.btn_cancel_elevator_config);
+        final Button btnSave = dialog.findViewById(R.id.btn_save_elevator_config);
+
+        final Runnable[] refreshRowsRef = new Runnable[1];
+        refreshRowsRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                containerFloors.removeAllViews();
+                LayoutInflater inflater = LayoutInflater.from(getContext());
+
+                if (currentFloors.isEmpty()) {
+                    TextView tvEmpty = new TextView(getContext());
+                    tvEmpty.setText("Chưa có tầng nào được cấu hình.\nBấm '+ THÊM TẦNG MỚI' bên dưới để thêm.");
+                    tvEmpty.setTextColor(0xFF94A3B8);
+                    tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tvEmpty.setGravity(Gravity.CENTER);
+                    tvEmpty.setPadding(0, dpToPx(20), 0, dpToPx(20));
+                    containerFloors.addView(tvEmpty);
+                    return;
+                }
+
+                for (int i = 0; i < currentFloors.size(); i++) {
+                    final int index = i;
+                    final RobotMapManager.FloorItem item = currentFloors.get(i);
+                    View row = inflater.inflate(R.layout.item_elevator_floor_row, containerFloors, false);
+
+                    TextView tvLabel = row.findViewById(R.id.tv_floor_label);
+                    TextView tvMap = row.findViewById(R.id.tv_floor_map);
+                    Button btnChangeMap = row.findViewById(R.id.btn_change_map);
+                    Button btnDelete = row.findViewById(R.id.btn_delete_floor);
+
+                    String labelText = !TextUtils.isEmpty(item.floorLabel) ? item.floorLabel : ("Tầng " + item.floorNumber);
+                    tvLabel.setText("🏢 " + labelText);
+                    tvMap.setText("🗺️ Map: " + (!TextUtils.isEmpty(item.mapName) ? item.mapName : "(Chưa gán map)"));
+
+                    btnChangeMap.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            if (availableMaps.isEmpty()) {
+                                Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ!", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            CharSequence[] mapChoices = availableMaps.toArray(new CharSequence[0]);
+                            new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                                    .setTitle("🗺️ CHỌN BẢN ĐỒ CHO " + item.floorLabel.toUpperCase())
+                                    .setItems(mapChoices, new DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(DialogInterface d, int which) {
+                                            item.mapName = availableMaps.get(which);
+                                            refreshRowsRef[0].run();
+                                        }
+                                    })
+                                    .setNegativeButton("Hủy", null)
+                                    .show();
+                        }
+                    });
+
+                    btnDelete.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                                    .setTitle("Xác nhận xóa tầng")
+                                    .setMessage("Bạn có chắc muốn xóa " + item.floorLabel + " khỏi cấu hình thang máy?")
+                                    .setPositiveButton("Xóa", new DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(DialogInterface d, int which) {
+                                            currentFloors.remove(index);
+                                            refreshRowsRef[0].run();
+                                        }
+                                    })
+                                    .setNegativeButton("Hủy", null)
+                                    .show();
+                        }
+                    });
+
+                    containerFloors.addView(row);
+                }
+            }
+        };
+
+        refreshRowsRef[0].run();
+
+        // Thêm tầng mới: danh sách preset phong phú
+        btnAddFloor.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final String[] floorPresets = new String[]{
+                        "Tầng G", "Tầng 1", "Tầng 2", "Tầng 3", "Tầng 4",
+                        "Tầng 5", "Tầng 6", "Tầng 7", "Tầng 8", "Tầng B1", "Tầng B2"
+                };
+
+                new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                        .setTitle("➕ CHỌN TẦNG CẦN THÊM")
+                        .setItems(floorPresets, new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                final String selectedFloorName = floorPresets[which];
+                                if (availableMaps.isEmpty()) {
+                                    RobotMapManager.FloorItem newItem = new RobotMapManager.FloorItem(
+                                            selectedFloorName.replaceAll("[^0-9]", ""),
+                                            selectedFloorName,
+                                            "",
+                                            "TrongThangMay",
+                                            "ChoThangMay"
+                                    );
+                                    currentFloors.add(newItem);
+                                    refreshRowsRef[0].run();
+                                    return;
+                                }
+
+                                CharSequence[] mapChoices = availableMaps.toArray(new CharSequence[0]);
+                                new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                                        .setTitle("🗺️ CHỌN BẢN ĐỒ GẮN CHO " + selectedFloorName.toUpperCase())
+                                        .setItems(mapChoices, new DialogInterface.OnClickListener() {
+                                            @Override
+                                            public void onClick(DialogInterface d2, int mapIdx) {
+                                                String chosenMap = availableMaps.get(mapIdx);
+                                                String numOnly = selectedFloorName.replaceAll("[^0-9]", "");
+                                                if (TextUtils.isEmpty(numOnly)) numOnly = selectedFloorName;
+                                                RobotMapManager.FloorItem newItem = new RobotMapManager.FloorItem(
+                                                        numOnly,
+                                                        selectedFloorName,
+                                                        chosenMap,
+                                                        "TrongThangMay",
+                                                        "ChoThangMay"
+                                                );
+                                                currentFloors.add(newItem);
+                                                refreshRowsRef[0].run();
+                                            }
+                                        })
+                                        .setNegativeButton("Hủy", null)
+                                        .show();
+                            }
+                        })
+                        .setNegativeButton("Hủy", null)
+                        .show();
+            }
+        });
+
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        btnSave.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean saved = RobotMapManager.saveFloorConfigs(currentFloors);
+                if (saved) {
+                    Toast.makeText(getContext(), "✅ Đã lưu cấu hình thang máy (" + currentFloors.size() + " tầng)!", Toast.LENGTH_LONG).show();
+                    refreshFloorTabsUi();
+                    loadStationsFromMap();
+                    updateElevatorConfigStatusUi();
+                    dialog.dismiss();
+                } else {
+                    Toast.makeText(getContext(), "❌ Lưu cấu hình thất bại, vui lòng thử lại!", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        dialog.show();
     }
 
     private void showMultiFloorMissionSetupDialog() {

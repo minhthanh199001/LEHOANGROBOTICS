@@ -704,6 +704,47 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
+                <!-- Row 0: Cài đặt thang máy & Liên tầng -->
+                <RelativeLayout
+                    android:id="@+id/row_elevator_config"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_settings_row"
+                    android:paddingHorizontal="14dp"
+                    android:clickable="true"
+                    android:focusable="true">
+
+                    <TextView
+                        android:id="@+id/ic_row_elevator"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_centerVertical="true"
+                        android:layout_marginEnd="8dp"
+                        android:text="🛗"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_toEndOf="@id/ic_row_elevator"
+                        android:layout_centerVertical="true"
+                        android:text="Cài đặt thang máy (Cấu hình tầng)"
+                        android:textColor="#38BDF8"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_val_elevator_config"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_alignParentEnd="true"
+                        android:layout_centerVertical="true"
+                        android:text="Chi tiết ›"
+                        android:textColor="#BAE6FD"
+                        android:textSize="14sp" />
+                </RelativeLayout>
+
                 <!-- Row 1: Tốc độ giao hàng nhanh -->
                 <RelativeLayout
                     android:id="@+id/row_speed_fast"
@@ -2207,6 +2248,47 @@
                     android:layout_toEndOf="@id/ic_settings"
                     android:layout_centerVertical="true"
                     android:text="Cài đặt"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentEnd="true"
+                    android:layout_centerVertical="true"
+                    android:text="›"
+                    android:textColor="#94A3B8"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+            </RelativeLayout>
+
+            <!-- Menu Item 4: Cài đặt thang máy -->
+            <RelativeLayout
+                android:id="@+id/btn_menu_elevator_config"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_drawer_item"
+                android:paddingHorizontal="12dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:id="@+id/ic_elevator_menu"
+                    android:layout_width="28dp"
+                    android:layout_height="wrap_content"
+                    android:layout_centerVertical="true"
+                    android:text="🛗"
+                    android:textColor="#38BDF8"
+                    android:textSize="18sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_toEndOf="@id/ic_elevator_menu"
+                    android:layout_centerVertical="true"
+                    android:text="Cài đặt thang máy"
                     android:textColor="#FFFFFF"
                     android:textSize="14sp"
                     android:textStyle="bold" />
