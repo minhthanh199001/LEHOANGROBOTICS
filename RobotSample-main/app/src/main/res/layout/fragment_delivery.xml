@@ -139,17 +139,16 @@
                     android:clickable="true"
                     android:focusable="true" />
 
-                <!-- 2. Về Trạm sạc / Định vị (Pin icon 📍) -->
-                <TextView
+                <!-- 2. Về Trạm sạc tự động -->
+                <ImageView
                     android:id="@+id/btn_charge_dock"
                     android:layout_width="32dp"
                     android:layout_height="32dp"
                     android:layout_marginBottom="6dp"
                     android:background="@drawable/bg_circle_icon"
-                    android:gravity="center"
-                    android:text="📍"
-                    android:textColor="#BAE6FD"
-                    android:textSize="12sp"
+                    android:src="@drawable/ic_charge_station"
+                    android:scaleType="fitCenter"
+                    android:padding="6dp"
                     android:clickable="true"
                     android:focusable="true" />
 

@@ -122,7 +122,7 @@ public class DeliveryFragment extends Fragment {
     private TextView mBtnMenuDots;
     private TextView mBtnLocationFloor;
     private TextView mTvLocalizationStatus;
-    private TextView mBtnChargeDock;
+    private View mBtnChargeDock;
     private TextView mBtnLanguage;
     private TextView mBtnDishCollection;
     private TextView mTvBadgeTray1;
@@ -2672,40 +2672,78 @@ public class DeliveryFragment extends Fragment {
     private void showAutoChargeDialog() {
         if (getContext() == null)
             return;
-        new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle(mIsEnglish ? "Auto Recharge Station" : "Về Trạm sạc tự động")
-                .setMessage(mIsEnglish ? "Send robot back to charging dock now?"
-                        : "Bạn có muốn gửi robot quay về trạm sạc tự động ngay bây giờ?")
-                .setPositiveButton(mIsEnglish ? "Recharge" : "Về trạm sạc", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        if (mIsEnglish) {
-                            TTSPlayer.playEnglishText("Robot navigating to auto charging station", null);
-                        } else {
-                            TTSPlayer.playVietnameseText("Robot đang quay về trạm sạc tự động", null);
-                        }
-                        Toast.makeText(getContext(),
-                                mIsEnglish ? "Navigating to Auto Charge Dock..." : "Đang về trạm sạc tự động...",
-                                Toast.LENGTH_SHORT).show();
-                        RobotApi.getInstance().startNaviToAutoChargeAction(0, 5 * Definition.MINUTE, new ActionListener() {
-                            @Override
-                            public void onResult(int status, String responseString) {
-                                Log.i(TAG, "startNaviToAutoChargeAction result: " + status + " " + responseString);
-                            }
 
-                            @Override
-                            public void onError(int errorCode, String errorString) {
-                                Log.e(TAG, "startNaviToAutoChargeAction error: " + errorCode + " " + errorString);
-                            }
+        final Dialog dialog = new Dialog(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(R.layout.dialog_auto_charge);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.88f);
+            dialog.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
 
-                            @Override
-                            public void onStatusUpdate(int status, String data) {
-                            }
-                        });
+        TextView tvTitle = dialog.findViewById(R.id.tv_charge_dialog_title);
+        TextView tvBattery = dialog.findViewById(R.id.tv_charge_battery_level);
+        TextView tvDesc = dialog.findViewById(R.id.tv_charge_dialog_desc);
+        Button btnCancel = dialog.findViewById(R.id.btn_cancel_charge);
+        Button btnConfirm = dialog.findViewById(R.id.btn_confirm_charge);
+
+        if (mIsEnglish) {
+            if (tvTitle != null) tvTitle.setText("AUTO CHARGING DOCK");
+            if (tvDesc != null) tvDesc.setText("Do you want to send the robot back to the charging dock now?");
+            if (btnCancel != null) btnCancel.setText("Cancel");
+            if (btnConfirm != null) btnConfirm.setText("⚡ Go to Dock");
+        }
+
+        if (tvBattery != null && mTvBatteryPill != null) {
+            String batText = mTvBatteryPill.getText().toString();
+            if (!TextUtils.isEmpty(batText)) {
+                tvBattery.setText(mIsEnglish ? ("Battery: " + batText) : ("Pin hiện tại: " + batText));
+            }
+        }
+
+        if (btnCancel != null) {
+            btnCancel.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dialog.dismiss();
+                }
+            });
+        }
+
+        if (btnConfirm != null) {
+            btnConfirm.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    dialog.dismiss();
+                    if (mIsEnglish) {
+                        TTSPlayer.playEnglishText("Robot navigating to auto charging station", null);
+                    } else {
+                        TTSPlayer.playVietnameseText("Robot đang quay về trạm sạc tự động", null);
                     }
-                })
-                .setNegativeButton(mIsEnglish ? "Cancel" : "Hủy", null)
-                .show();
+                    Toast.makeText(getContext(),
+                            mIsEnglish ? "Navigating to Auto Charge Dock..." : "Đang về trạm sạc tự động...",
+                            Toast.LENGTH_SHORT).show();
+                    RobotApi.getInstance().startNaviToAutoChargeAction(0, 5 * Definition.MINUTE, new ActionListener() {
+                        @Override
+                        public void onResult(int status, String responseString) {
+                            Log.i(TAG, "startNaviToAutoChargeAction result: " + status + " " + responseString);
+                        }
+
+                        @Override
+                        public void onError(int errorCode, String errorString) {
+                            Log.e(TAG, "startNaviToAutoChargeAction error: " + errorCode + " " + errorString);
+                        }
+
+                        @Override
+                        public void onStatusUpdate(int status, String data) {
+                        }
+                    });
+                }
+            });
+        }
+
+        dialog.show();
     }
 
     private void setupLanguageSelectionHandlers() {
