@@ -27,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import android.widget.EditText;
+import android.widget.ProgressBar;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.view.Gravity;
@@ -229,6 +230,15 @@ public class DeliveryFragment extends Fragment {
     private RelativeLayout mRowBroadcastInterval;
     private TextView mTvValBroadcastInterval;
     private Button mBtnOpenDevTools;
+
+    // 7. LeHoang Cloud Server Views & Status
+    private TextView mTvCloudConnectionBadge;
+    private TextView mTvCloudSiteInfo;
+    private TextView mTvCloudRobotId;
+    private TextView mTvCloudServerUrl;
+    private Button mBtnCloudPair;
+    private Button mBtnCloudUnpair;
+    private com.ainirobot.robotos.cloud.CloudRobotManager.CloudStatusListener mCloudStatusListener;
 
     // 6. Minimalist Cruise (Du thuyền) Mode Views & State
     private TextView mTagUsingTransport;
@@ -534,6 +544,14 @@ public class DeliveryFragment extends Fragment {
         mRowBroadcastInterval = root.findViewById(R.id.row_broadcast_interval);
         mTvValBroadcastInterval = root.findViewById(R.id.tv_val_broadcast_interval);
         mBtnOpenDevTools = root.findViewById(R.id.btn_open_dev_tools);
+
+        // Bind LeHoang Cloud Server Views
+        mTvCloudConnectionBadge = root.findViewById(R.id.tv_cloud_connection_badge);
+        mTvCloudSiteInfo = root.findViewById(R.id.tv_cloud_site_info);
+        mTvCloudRobotId = root.findViewById(R.id.tv_cloud_robot_id);
+        mTvCloudServerUrl = root.findViewById(R.id.tv_cloud_server_url);
+        mBtnCloudPair = root.findViewById(R.id.btn_cloud_pair);
+        mBtnCloudUnpair = root.findViewById(R.id.btn_cloud_unpair);
 
         // Delivering Overlay
         mOverlayDelivering = root.findViewById(R.id.overlay_delivering);
@@ -993,6 +1011,265 @@ public class DeliveryFragment extends Fragment {
                 switchFragment(MainFragment.newInstance());
             }
         });
+
+        setupCloudSettings();
+    }
+
+    private void setupCloudSettings() {
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        refreshCloudSettingsUI();
+
+        mCloudStatusListener = new com.ainirobot.robotos.cloud.CloudRobotManager.CloudStatusListener() {
+            @Override
+            public void onConnectionStateChanged(final boolean isConnected, final String message) {
+                if (getActivity() == null) return;
+                getActivity().runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        refreshCloudSettingsUI();
+                    }
+                });
+            }
+
+            @Override
+            public void onPairingResult(final boolean success, final String message) {
+                if (getActivity() == null) return;
+                getActivity().runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        refreshCloudSettingsUI();
+                        Toast.makeText(getContext(), message, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onCommandReceived(final String command, final String parameter) {
+                if (getActivity() == null) return;
+                getActivity().runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        handleCloudRemoteCommand(command, parameter);
+                    }
+                });
+            }
+        };
+
+        cloud.addListener(mCloudStatusListener);
+
+        if (mBtnCloudPair != null) {
+            mBtnCloudPair.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showCloudPairingDialog();
+                }
+            });
+        }
+
+        if (mBtnCloudUnpair != null) {
+            mBtnCloudUnpair.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    new android.app.AlertDialog.Builder(getContext(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                            .setTitle("Hủy ghép nối Cloud")
+                            .setMessage("Bạn có chắc chắn muốn hủy kết nối robot khỏi Cloud Server?")
+                            .setPositiveButton("HỦY KẾT NỐI", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int which) {
+                                    cloud.unpair();
+                                    refreshCloudSettingsUI();
+                                    Toast.makeText(getContext(), "Đã hủy ghép nối Cloud Server", Toast.LENGTH_SHORT).show();
+                                }
+                            })
+                            .setNegativeButton("ĐÓNG", null)
+                            .show();
+                }
+            });
+        }
+    }
+
+    private void refreshCloudSettingsUI() {
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        boolean isPaired = cloud.isPaired();
+        boolean isConnected = cloud.isConnected();
+
+        if (mTvCloudConnectionBadge != null) {
+            if (isConnected) {
+                mTvCloudConnectionBadge.setText("🟢 Đã kết nối Cloud");
+                mTvCloudConnectionBadge.setTextColor(Color.parseColor("#10B981"));
+            } else if (isPaired) {
+                mTvCloudConnectionBadge.setText("🟡 Đang kết nối lại...");
+                mTvCloudConnectionBadge.setTextColor(Color.parseColor("#FBBF24"));
+            } else {
+                mTvCloudConnectionBadge.setText("🔴 Chưa kết nối");
+                mTvCloudConnectionBadge.setTextColor(Color.parseColor("#F87171"));
+            }
+        }
+
+        if (mTvCloudSiteInfo != null) {
+            if (isPaired) {
+                mTvCloudSiteInfo.setText("🏢 Chi nhánh: " + cloud.getOrgName() + " • " + cloud.getSiteName());
+                mTvCloudSiteInfo.setTextColor(Color.parseColor("#38BDF8"));
+            } else {
+                mTvCloudSiteInfo.setText("🏢 Chi nhánh: Chưa ghép nối");
+                mTvCloudSiteInfo.setTextColor(Color.parseColor("#94A3B8"));
+            }
+        }
+
+        if (mTvCloudRobotId != null) {
+            mTvCloudRobotId.setText("🤖 Robot ID: " + cloud.getRobotId());
+        }
+
+        if (mTvCloudServerUrl != null) {
+            mTvCloudServerUrl.setText(cloud.getServerWsUrl());
+        }
+
+        if (mBtnCloudUnpair != null) {
+            mBtnCloudUnpair.setVisibility(isPaired ? View.VISIBLE : View.GONE);
+        }
+
+        if (mBtnCloudPair != null) {
+            mBtnCloudPair.setText(isPaired ? "🔄 Ghép nối lại (Mã mới)" : "🔗 Ghép nối Cloud từ xa");
+        }
+    }
+
+    private void showCloudPairingDialog() {
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        final Dialog dialog = new Dialog(getContext(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(R.layout.dialog_cloud_pairing);
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.90f);
+            dialog.getWindow().setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+
+        final EditText etUrl = dialog.findViewById(R.id.et_cloud_server_url);
+        final EditText etCode = dialog.findViewById(R.id.et_pairing_code);
+        final ProgressBar pbLoading = dialog.findViewById(R.id.pb_pairing_loading);
+        final TextView tvStatus = dialog.findViewById(R.id.tv_pairing_status);
+        final Button btnCancel = dialog.findViewById(R.id.btn_cancel_pairing);
+        final Button btnConfirm = dialog.findViewById(R.id.btn_confirm_pairing);
+
+        if (etUrl != null) {
+            etUrl.setText(cloud.getServerWsUrl());
+        }
+
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        btnConfirm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String url = etUrl != null ? etUrl.getText().toString().trim() : "";
+                String code = etCode != null ? etCode.getText().toString().trim() : "";
+
+                if (TextUtils.isEmpty(code)) {
+                    if (tvStatus != null) {
+                        tvStatus.setVisibility(View.VISIBLE);
+                        tvStatus.setText("Vui lòng nhập mã ghép nối 6 chữ số!");
+                        tvStatus.setTextColor(Color.parseColor("#F87171"));
+                    }
+                    return;
+                }
+
+                if (pbLoading != null) pbLoading.setVisibility(View.VISIBLE);
+                if (tvStatus != null) {
+                    tvStatus.setVisibility(View.VISIBLE);
+                    tvStatus.setText("Đang gửi yêu cầu ghép nối lên Cloud...");
+                    tvStatus.setTextColor(Color.parseColor("#38BDF8"));
+                }
+                btnConfirm.setEnabled(false);
+
+                cloud.pairWithCloud(url, code, new com.ainirobot.robotos.cloud.CloudRobotManager.PairingCallback() {
+                    @Override
+                    public void onResult(final boolean success, final String message) {
+                        if (getActivity() == null) return;
+                        getActivity().runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (pbLoading != null) pbLoading.setVisibility(View.GONE);
+                                btnConfirm.setEnabled(true);
+                                if (success) {
+                                    if (tvStatus != null) {
+                                        tvStatus.setText("Ghép nối thành công!");
+                                        tvStatus.setTextColor(Color.parseColor("#10B981"));
+                                    }
+                                    refreshCloudSettingsUI();
+                                    mHandler.postDelayed(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            try { dialog.dismiss(); } catch (Throwable ignored) {}
+                                        }
+                                    }, 1200);
+                                } else {
+                                    if (tvStatus != null) {
+                                        tvStatus.setText("Thất bại: " + message);
+                                        tvStatus.setTextColor(Color.parseColor("#F87171"));
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        dialog.show();
+    }
+
+    private void handleCloudRemoteCommand(String command, String parameter) {
+        if (TextUtils.isEmpty(command)) return;
+        Log.i(TAG, "Executing Cloud Remote Command: " + command + " param: " + parameter);
+        try {
+            switch (command.toUpperCase()) {
+                case "NAVIGATE":
+                    if (!TextUtils.isEmpty(parameter)) {
+                        Toast.makeText(getContext(), "Lệnh Cloud: Giao hàng tới " + parameter, Toast.LENGTH_SHORT).show();
+                        navigateRobotTo(parameter);
+                    }
+                    break;
+                case "RETURN_HOME":
+                case "CHARGE":
+                    Toast.makeText(getContext(), "Lệnh Cloud: Quay về trạm sạc", Toast.LENGTH_SHORT).show();
+                    stopCruiseAndReturnHome();
+                    break;
+                case "EMERGENCY_STOP":
+                    Toast.makeText(getContext(), "Lệnh Cloud: DỪNG KHẨN CẤP", Toast.LENGTH_LONG).show();
+                    try {
+                        RobotApi.getInstance().stopNavigation(0);
+                        RobotApi.getInstance().stopMove(0, null);
+                    } catch (Throwable ignored) {}
+                    break;
+                case "RESUME":
+                    Toast.makeText(getContext(), "Lệnh Cloud: TIẾP TỤC HÀNH TRÌNH", Toast.LENGTH_SHORT).show();
+                    if (mIsCruisePaused) {
+                        toggleCruisePauseResume();
+                    }
+                    break;
+                case "TTS":
+                case "SPEAK":
+                    if (!TextUtils.isEmpty(parameter)) {
+                        TTSPlayer.playVietnameseText(parameter, null);
+                    }
+                    break;
+                case "REBOOT_APP":
+                    try {
+                        Intent i = getContext().getPackageManager().getLaunchIntentForPackage(getContext().getPackageName());
+                        if (i != null) {
+                            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                            startActivity(i);
+                        }
+                    } catch (Throwable ignored) {}
+                    break;
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "Error executing cloud command: " + t.getMessage(), t);
+        }
     }
 
     private void updateClock() {
@@ -1018,6 +1295,7 @@ public class DeliveryFragment extends Fragment {
         checkAndSyncCurrentMap();
         refreshFloorTabsUi();
         loadStationsFromMap();
+        refreshCloudSettingsUI();
     }
 
     private void checkAndSyncCurrentMap() {
@@ -5397,6 +5675,10 @@ public class DeliveryFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        if (mCloudStatusListener != null) {
+            com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().removeListener(mCloudStatusListener);
+            mCloudStatusListener = null;
+        }
         if (mElevatorMissionDialog != null) {
             try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
             mElevatorMissionDialog = null;

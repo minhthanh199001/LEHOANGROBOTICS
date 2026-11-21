@@ -15,11 +15,13 @@ public class FleetApiController : ControllerBase
 {
     private readonly CloudDatabaseService _db;
     private readonly IHubContext<FleetHub> _hubContext;
+    private readonly RobotWebSocketService _wsService;
 
-    public FleetApiController(CloudDatabaseService db, IHubContext<FleetHub> hubContext)
+    public FleetApiController(CloudDatabaseService db, IHubContext<FleetHub> hubContext, RobotWebSocketService wsService)
     {
         _db = db;
         _hubContext = hubContext;
+        _wsService = wsService;
     }
 
     [HttpGet("summary")]
@@ -112,15 +114,36 @@ public class FleetApiController : ControllerBase
     [HttpPost("command")]
     public async Task<IActionResult> SendCommand([FromBody] CloudCommandPacket command)
     {
+        // 1. Send via direct Robot WebSocket if connected
+        bool deliveredViaWs = await _wsService.SendCommandToRobotAsync(command.TargetRobotId, command);
+
+        // 2. Also broadcast to SignalR EdgeNodes
         await _hubContext.Clients.Group("EdgeNodes").SendAsync("OnCloudCommandReceived", command);
+        
         _db.AddAlert(new FleetAlertItem
         {
             RobotId = command.TargetRobotId,
             AlertType = "WARNING",
-            Message = $"Lệnh từ REST API [{command.CommandType}] đã gửi tới robot {command.TargetRobotId}",
+            Message = $"Lệnh [{command.CommandType}] đã gửi tới robot {command.TargetRobotId}" + (deliveredViaWs ? " (qua Cloud WebSocket)" : ""),
             Timestamp = DateTime.UtcNow
         });
-        return Ok(new { success = true, message = $"Command {command.CommandType} queued for {command.TargetRobotId}" });
+        return Ok(new { success = true, deliveredViaWs, message = $"Command {command.CommandType} queued for {command.TargetRobotId}" });
+    }
+
+    [HttpPost("pairing/generate")]
+    public ActionResult<GeneratePairingResponse> GeneratePairingTicket([FromBody] GeneratePairingRequest request)
+    {
+        string host = Request.Host.Value;
+        string scheme = Request.Scheme;
+        string fullHost = $"{scheme}://{host}";
+        var response = _wsService.GeneratePairingTicket(request, fullHost);
+        return Ok(response);
+    }
+
+    [HttpGet("pairing/tickets")]
+    public ActionResult<List<PairingTicket>> GetPairingTickets()
+    {
+        return Ok(_wsService.GetActiveTickets());
     }
 
     [HttpGet("users")]

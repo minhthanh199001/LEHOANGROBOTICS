@@ -9,7 +9,7 @@
   <script src="js/signalr.min.js"></script>
   <style>
     :root {
-      --bg-dark: #070b14;
+      --bg-dark: #19191a;
       --bg-card: rgba(15, 23, 42, 0.75);
       --bg-card-hover: rgba(30, 41, 59, 0.85);
       --border-color: rgba(56, 189, 248, 0.2);
@@ -1627,6 +1627,16 @@
 
           <!-- TAB 1: FLEET LIST -->
           <div id="tabRobots" class="tab-content active">
+            <!-- Pairing & Fleet Toolbar -->
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px;">
+              <button class="btn-primary" style="flex: 1; padding: 10px 14px; font-size: 0.82rem; background: linear-gradient(135deg, #059669 0%, #10b981 100%); box-shadow: 0 4px 15px rgba(16, 185, 129, 0.3);" onclick="openPairingModal()">
+                <span>➕</span> Ghép Nối Robot Mới (Mã 6 Số / QR)
+              </button>
+              <button class="btn-tool" style="padding: 10px 12px;" onclick="fetchMetadata()" title="Tải lại danh sách">
+                🔄
+              </button>
+            </div>
+
             <!-- Robot cards dynamically injected -->
             <div id="robotCardsList" style="display:flex; flex-direction:column; gap:12px;"></div>
           </div>
@@ -1911,6 +1921,102 @@
         <button class="btn-primary" onclick="submitAddSite()" style="width: 100%; margin-top: 6px;">
           💾 LƯU CHI NHÁNH
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL GHÉP NỐI ROBOT TỪ XA VÀO CLOUD (REMOTE ONBOARDING) -->
+  <div id="modalPairingRobot" class="modal-overlay" style="display: none;">
+    <div class="modal-card" style="max-width: 520px;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span>📱</span>
+          <span style="font-weight: 800; color: #fff;">GHÉP NỐI ROBOT TỪ XA VÀO LE HOANG CLOUD</span>
+        </div>
+        <button class="btn-close-modal" onclick="closePairingModal()">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <p style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 14px; line-height: 1.4;">
+          Robot ở bất kỳ mạng Wi-Fi hoặc 4G/5G nào chỉ cần nhập <b>Mã ghép nối 6 chữ số</b> hoặc quét <b>Mã QR</b> bên dưới để tự động gia nhập Cloud Server mà không cần mở cổng mạng (NAT/Port Forwarding).
+        </p>
+
+        <!-- Step 1: Destination Config -->
+        <div id="pairingFormSection">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div class="form-group">
+              <label>Tổ Chức Quản Lý</label>
+              <select id="pairingOrgSelect" class="form-control" onchange="onPairingOrgChanged()"></select>
+            </div>
+            <div class="form-group">
+              <label>Chi Nhánh Triển Khai</label>
+              <select id="pairingSiteSelect" class="form-control"></select>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 10px;">
+            <div class="form-group">
+              <label>Tên Gợi Ý Cho Robot</label>
+              <input type="text" id="pairingRobotName" class="form-control" placeholder="vd: Robot Mini 01">
+            </div>
+            <div class="form-group">
+              <label>Dòng Model</label>
+              <select id="pairingRobotModel" class="form-control">
+                <option value="OrionStar Mini">OrionStar Mini</option>
+                <option value="OrionStar Lucki">OrionStar Lucki</option>
+                <option value="OrionStar DR01">OrionStar DR01</option>
+                <option value="LeHoang MultiFloor">LeHoang MultiFloor</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="pairingGenError" style="color: var(--red); font-size: 0.78rem; display: none; margin-top: 6px;"></div>
+
+          <button class="btn-primary" onclick="submitGeneratePairingTicket()" style="width: 100%; margin-top: 10px; background: linear-gradient(135deg, #059669 0%, #10b981 100%);">
+            🔑 TẠO MÃ GHÉP NỐI & QR CODE
+          </button>
+        </div>
+
+        <!-- Step 2: Generated Ticket & QR Display -->
+        <div id="pairingTicketDisplay" style="display: none; margin-top: 14px; text-align: center;">
+          <div style="background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 12px; padding: 16px;">
+            <div style="font-size: 0.76rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 6px;">
+              MÃ GHÉP NỐI 6 CHỮ SỐ (NHẬP TRÊN ROBOT)
+            </div>
+
+            <!-- Big 6-digit Code -->
+            <div id="pairingCodeLarge" style="font-size: 2.4rem; font-weight: 800; color: #FACC15; letter-spacing: 6px; font-family: monospace; text-shadow: 0 0 12px rgba(250, 204, 21, 0.4); margin: 8px 0;">
+              849 216
+            </div>
+
+            <!-- QR Code Image -->
+            <div style="display: flex; justify-content: center; margin: 12px 0;">
+              <div style="background: #FFFFFF; padding: 8px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);">
+                <img id="pairingQrImage" src="" alt="Pairing QR Code" style="width: 160px; height: 160px; display: block;">
+              </div>
+            </div>
+
+            <div style="font-size: 0.75rem; color: #38bdf8; margin-bottom: 10px;">
+              WebSocket Server: <span id="pairingServerUrlDisplay" style="font-family: monospace; color: #bae6fd;">ws://...</span>
+            </div>
+
+            <div style="display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 0.78rem; color: #94a3b8;">
+              <span>⏳ Hết hạn sau:</span>
+              <b id="pairingCountdownText" style="color: #fca5a5; font-family: monospace; font-size: 0.9rem;">14:59</b>
+            </div>
+
+            <!-- Pulsing Status Badge -->
+            <div id="pairingStatusIndicator" style="margin-top: 12px; padding: 8px 12px; border-radius: 8px; background: rgba(56, 189, 248, 0.1); border: 1px dashed rgba(56, 189, 248, 0.3); display: flex; align-items: center; justify-content: center; gap: 8px;">
+              <span class="status-dot" style="background: #38bdf8; box-shadow: 0 0 8px #38bdf8;"></span>
+              <span id="pairingStatusMsg" style="font-size: 0.8rem; color: #e2e8f0;">Đang đợi robot kết nối và gửi mã xác thực...</span>
+            </div>
+          </div>
+
+          <div style="display: flex; gap: 8px; margin-top: 12px;">
+            <button class="btn-tool" style="flex: 1; padding: 8px;" onclick="copyPairingCode()">📋 Sao Chép Mã</button>
+            <button class="btn-tool" style="flex: 1; padding: 8px;" onclick="resetPairingModal()">🔄 Tạo Mã Khác</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -2547,6 +2653,10 @@
         }
         renderKPIs();
         renderRobots();
+      });
+
+      hubConn.on("OnPairingSuccess", (data) => {
+        onRemotePairingSuccess(data);
       });
 
       hubConn.on("OnRobotDeleted", (robotId) => {
@@ -3627,6 +3737,173 @@
       } catch (e) {
         showToast("❌ Lỗi khi xóa: " + e.message);
       }
+    }
+
+    // ==========================================
+    // REMOTE ONBOARDING & PAIRING (ORIONSTAR STYLE)
+    // ==========================================
+    let activePairingTicket = null;
+    let pairingTimerInterval = null;
+
+    function openPairingModal() {
+      const modal = document.getElementById("modalPairingRobot");
+      if (!modal) return;
+      modal.style.display = "flex";
+
+      // Populate Org & Site selects
+      const orgSel = document.getElementById("pairingOrgSelect");
+      if (orgSel) {
+        orgSel.innerHTML = "";
+        fleetData.organizations.forEach(o => {
+          orgSel.innerHTML += `<option value="${o.id}">${o.name}</option>`;
+        });
+        if (selectedOrgId) orgSel.value = selectedOrgId;
+      }
+      onPairingOrgChanged();
+
+      const rName = document.getElementById("pairingRobotName");
+      if (rName && !rName.value) {
+        const nextNum = (fleetData.robots.length + 1).toString().padStart(2, '0');
+        rName.value = `Robot Mini ${nextNum}`;
+      }
+
+      resetPairingModal();
+    }
+
+    function closePairingModal() {
+      const modal = document.getElementById("modalPairingRobot");
+      if (modal) modal.style.display = "none";
+      if (pairingTimerInterval) {
+        clearInterval(pairingTimerInterval);
+        pairingTimerInterval = null;
+      }
+    }
+
+    function resetPairingModal() {
+      document.getElementById("pairingFormSection").style.display = "block";
+      document.getElementById("pairingTicketDisplay").style.display = "none";
+      const err = document.getElementById("pairingGenError");
+      if (err) err.style.display = "none";
+      if (pairingTimerInterval) {
+        clearInterval(pairingTimerInterval);
+        pairingTimerInterval = null;
+      }
+      const stMsg = document.getElementById("pairingStatusMsg");
+      if (stMsg) {
+        stMsg.innerText = "Đang đợi robot kết nối và gửi mã xác thực...";
+        stMsg.style.color = "#e2e8f0";
+      }
+    }
+
+    function onPairingOrgChanged() {
+      const orgId = document.getElementById("pairingOrgSelect")?.value;
+      const siteSel = document.getElementById("pairingSiteSelect");
+      if (!siteSel) return;
+      siteSel.innerHTML = "";
+      let sites = fleetData.sites;
+      if (orgId) {
+        sites = sites.filter(s => s.organizationId === orgId);
+      }
+      sites.forEach(s => {
+        siteSel.innerHTML += `<option value="${s.id}">${s.name}</option>`;
+      });
+      if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) {
+        siteSel.value = selectedSiteId;
+      }
+    }
+
+    async function submitGeneratePairingTicket() {
+      const orgId = document.getElementById("pairingOrgSelect").value;
+      const siteId = document.getElementById("pairingSiteSelect").value;
+      const robotName = document.getElementById("pairingRobotName").value.trim() || "Lê Hoàng Robot";
+      const model = document.getElementById("pairingRobotModel").value;
+      const err = document.getElementById("pairingGenError");
+
+      try {
+        const res = await fetch("/api/fleet/pairing/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orgId, siteId, robotName, model })
+        });
+
+        if (!res.ok) {
+          if (err) { err.innerText = "Lỗi tạo mã ghép nối từ máy chủ."; err.style.display = "block"; }
+          return;
+        }
+
+        const data = await res.json();
+        activePairingTicket = data;
+
+        // Render ticket
+        document.getElementById("pairingFormSection").style.display = "none";
+        document.getElementById("pairingTicketDisplay").style.display = "block";
+
+        const codeFormatted = data.pairCode.slice(0, 3) + " " + data.pairCode.slice(3);
+        document.getElementById("pairingCodeLarge").innerText = codeFormatted;
+
+        // Render QR Code image
+        const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=200x200&format=png&data=${encodeURIComponent(data.qrData)}`;
+        document.getElementById("pairingQrImage").src = qrUrl;
+
+        document.getElementById("pairingServerUrlDisplay").innerText = data.serverWsUrl;
+
+        // Countdown timer
+        startPairingCountdown(data.expiresAt);
+        showToast(`🔑 Đã tạo mã ghép nối ${data.pairCode} thành công!`);
+      } catch (e) {
+        if (err) { err.innerText = "Lỗi kết nối: " + e.message; err.style.display = "block"; }
+      }
+    }
+
+    function startPairingCountdown(expiresAtStr) {
+      if (pairingTimerInterval) clearInterval(pairingTimerInterval);
+      const targetTime = new Date(expiresAtStr).getTime();
+
+      function updateTimer() {
+        const diff = Math.max(0, targetTime - Date.now());
+        const mins = Math.floor(diff / 60000);
+        const secs = Math.floor((diff % 60000) / 1000);
+        const el = document.getElementById("pairingCountdownText");
+        if (el) el.innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+
+        if (diff <= 0) {
+          clearInterval(pairingTimerInterval);
+          pairingTimerInterval = null;
+          const stMsg = document.getElementById("pairingStatusMsg");
+          if (stMsg) {
+            stMsg.innerText = "Mã ghép nối đã hết hạn! Vui lòng tạo mã mới.";
+            stMsg.style.color = "#ef4444";
+          }
+        }
+      }
+
+      updateTimer();
+      pairingTimerInterval = setInterval(updateTimer, 1000);
+    }
+
+    function copyPairingCode() {
+      if (!activePairingTicket) return;
+      navigator.clipboard.writeText(activePairingTicket.pairCode);
+      showToast(`📋 Đã sao chép mã [${activePairingTicket.pairCode}] vào bộ nhớ tạm!`);
+    }
+
+    function onRemotePairingSuccess(data) {
+      const stMsg = document.getElementById("pairingStatusMsg");
+      if (stMsg) {
+        stMsg.innerHTML = `<b style="color:#10b981;">✅ Ghép nối thành công!</b> ${data.robotName} (${data.robotId}) đã kết nối vào ${data.siteName}`;
+        stMsg.style.color = "#10b981";
+      }
+
+      if (pairingTimerInterval) {
+        clearInterval(pairingTimerInterval);
+        pairingTimerInterval = null;
+      }
+
+      showToast(`🎉 ROBOT [${data.robotName}] ĐÃ GHÉP NỐI THÀNH CÔNG VÀO HỆ THỐNG!`);
+      setTimeout(() => {
+        closePairingModal();
+        fetchMetadata();
+      }, 3000);
     }
   </script>
 </body>

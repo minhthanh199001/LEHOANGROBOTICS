@@ -145,4 +145,77 @@ public class CloudMapInfo
     public List<MapStationItem> Stations { get; set; } = new();
 }
 
+public class PairingTicket
+{
+    public string PairCode { get; set; } = string.Empty;
+    public string OrgId { get; set; } = string.Empty;
+    public string OrgName { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public string SiteName { get; set; } = string.Empty;
+    public string RobotName { get; set; } = string.Empty;
+    public string Model { get; set; } = "OrionStar Mini";
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime ExpiresAt { get; set; } = DateTime.UtcNow.AddMinutes(15);
+    public bool IsClaimed { get; set; } = false;
+    public string? ClaimedByRobotId { get; set; }
+}
+
+public class GeneratePairingRequest
+{
+    public string OrgId { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public string RobotName { get; set; } = string.Empty;
+    public string Model { get; set; } = "OrionStar Mini";
+}
+
+public class GeneratePairingResponse
+{
+    public bool Success { get; set; }
+    public string PairCode { get; set; } = string.Empty;
+    public string QrData { get; set; } = string.Empty;
+    public string ServerWsUrl { get; set; } = string.Empty;
+    public DateTime ExpiresAt { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
+public class RobotInboundMessage
+{
+    public string Type { get; set; } = string.Empty;
+    public string? RobotId { get; set; }
+    public string? DeviceToken { get; set; }
+    public string? PairCode { get; set; }
+    public string? Name { get; set; }
+    public string? Model { get; set; }
+    public string? Sn { get; set; }
+    public string? Ip { get; set; }
+    public int Battery { get; set; }
+    public bool IsCharging { get; set; }
+    public string? Status { get; set; }
+    public string? ActiveMode { get; set; }
+    public string? MapName { get; set; }
+    public double PoseX { get; set; }
+    public double PoseY { get; set; }
+    public double PoseAngle { get; set; }
+    public bool EmergencyStop { get; set; }
+    public string? AlertType { get; set; }
+    public string? Message { get; set; }
+}
+
+public class RobotOutboundMessage
+{
+    public string Type { get; set; } = string.Empty;
+    public bool Success { get; set; }
+    public string? Message { get; set; }
+    public string? DeviceToken { get; set; }
+    public string? RobotId { get; set; }
+    public string? OrgId { get; set; }
+    public string? OrgName { get; set; }
+    public string? SiteId { get; set; }
+    public string? SiteName { get; set; }
+    public string? Command { get; set; }
+    public string? Parameter { get; set; }
+    public string? Issuer { get; set; }
+    public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+}
+
 

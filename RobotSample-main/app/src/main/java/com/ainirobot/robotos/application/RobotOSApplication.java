@@ -57,6 +57,13 @@ public class RobotOSApplication extends Application {
         } catch (Exception e) {
             Log.e(TAG, "Early bridge start failed: " + e.getMessage());
         }
+
+        // Initialize LeHoang Cloud Robot Manager (Duplex Cloud Connection)
+        try {
+            com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().init(mContext);
+        } catch (Exception e) {
+            Log.e(TAG, "Early cloud manager start failed: " + e.getMessage());
+        }
         initRobotApi();
     }
 

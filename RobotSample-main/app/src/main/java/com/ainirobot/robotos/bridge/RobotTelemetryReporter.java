@@ -342,6 +342,20 @@ public class RobotTelemetryReporter {
             root.add("errors", new JsonArray());
 
             mServer.broadcastTelemetry(root.toString());
+
+            // Send to LeHoang Cloud Server via persistent WebSocket
+            try {
+                com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().sendTelemetry(
+                        mBatteryLevel,
+                        mIsCharging,
+                        mCurrentPose != null ? mCurrentPose.x : 0.0,
+                        mCurrentPose != null ? mCurrentPose.y : 0.0,
+                        mCurrentPose != null ? mCurrentPose.t : 0.0,
+                        currentMap,
+                        mRobotState,
+                        mEmergencyStop
+                );
+            } catch (Throwable ignored) {}
         } catch (Throwable t) {
             Log.e(TAG, "sendTelemetry exception: " + t.getMessage());
         }

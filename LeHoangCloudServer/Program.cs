@@ -10,6 +10,7 @@ builder.WebHost.UseUrls(defaultUrl);
 
 // 1. Core Services
 builder.Services.AddSingleton<CloudDatabaseService>();
+builder.Services.AddSingleton<RobotWebSocketService>();
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
 
@@ -32,6 +33,26 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.UseRouting();
+
+// 3. WebSockets for Android Robots
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(15)
+});
+
+app.Map("/ws/robot", async (HttpContext context, RobotWebSocketService wsService) =>
+{
+    if (context.WebSockets.IsWebSocketRequest)
+    {
+        using var webSocket = await context.WebSockets.AcceptWebSocketAsync();
+        await wsService.HandleRobotConnectionAsync(webSocket, context);
+    }
+    else
+    {
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        await context.Response.WriteAsync("WebSocket endpoint only.");
+    }
+});
 
 app.MapControllers();
 app.MapHub<FleetHub>("/fleetHub");

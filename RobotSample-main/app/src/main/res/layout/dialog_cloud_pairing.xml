@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_card_cyber"
+    android:orientation="vertical"
+    android:padding="22dp"
+    android:gravity="center_horizontal">
+
+    <!-- Top Badge with Cloud Icon -->
+    <RelativeLayout
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:background="@drawable/bg_mode_circle_cyan"
+        android:layout_marginBottom="12dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_centerInParent="true"
+            android:text="☁️"
+            android:textSize="26sp" />
+    </RelativeLayout>
+
+    <!-- Dialog Title -->
+    <TextView
+        android:id="@+id/tv_pairing_title"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="GHÉP NỐI VỚI LE HOANG CLOUD"
+        android:textColor="#38BDF8"
+        android:textSize="17sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="4dp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:text="Nhập mã 6 chữ số hiển thị trên Web Dashboard để kết nối robot từ xa"
+        android:textColor="#94A3B8"
+        android:textSize="12sp"
+        android:layout_marginBottom="16dp" />
+
+    <!-- Server WS URL Input -->
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="ĐỊA CHỈ CLOUD SERVER (WEBSOCKET):"
+        android:textColor="#BAE6FD"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="4dp" />
+
+    <EditText
+        android:id="@+id/et_cloud_server_url"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:background="@drawable/bg_settings_row"
+        android:paddingHorizontal="12dp"
+        android:text="ws://192.168.0.123:5050/ws/robot"
+        android:textColor="#FFFFFF"
+        android:textSize="13sp"
+        android:singleLine="true"
+        android:inputType="textUri"
+        android:layout_marginBottom="14dp" />
+
+    <!-- 6-digit Code Input -->
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="MÃ GHÉP NỐI (6 CHỮ SỐ TỪ WEB CLOUD):"
+        android:textColor="#BAE6FD"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:layout_marginBottom="4dp" />
+
+    <EditText
+        android:id="@+id/et_pairing_code"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:background="@drawable/bg_station_glass_button"
+        android:paddingHorizontal="14dp"
+        android:gravity="center"
+        android:hint="Ví dụ: 849216"
+        android:textColorHint="#64748B"
+        android:textColor="#FACC15"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:singleLine="true"
+        android:maxLength="6"
+        android:inputType="number"
+        android:layout_marginBottom="12dp" />
+
+    <!-- Feedback Message & Loading Indicator -->
+    <ProgressBar
+        android:id="@+id/pb_pairing_loading"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:visibility="gone"
+        android:layout_marginBottom="8dp" />
+
+    <TextView
+        android:id="@+id/tv_pairing_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:textColor="#38BDF8"
+        android:textSize="12sp"
+        android:visibility="gone"
+        android:layout_marginBottom="14dp" />
+
+    <!-- Action Buttons -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:baselineAligned="false"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/btn_cancel_pairing"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:text="HỦY"
+            android:textColor="#94A3B8"
+            android:textSize="13sp"
+            android:textAllCaps="false"
+            android:minHeight="0dp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_confirm_pairing"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1.6"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_btn_delivery_fast"
+            android:text="Ghép nối ngay"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textAllCaps="false"
+            android:minHeight="0dp"
+            android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>
