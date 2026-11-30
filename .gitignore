@@ -51,3 +51,18 @@ app_screen.png
 !LeHoangCloudMobile_v1.0.apk
 !LEHOANG.png
 !LEHOANG2026.png
+
+# Backups, caches, runtime binaries & large APKs
+BACKUPS/
+APP/
+build_cache/
+build_tmp/
+nginx/
+*.apk
+*.db
+*.bak
+*.before-*
+LeHoangCloudServer/remote-updates/
+LeHoangCloudServer/wwwroot/apk/
+LeHoangCloudServer/wwwroot/ads/
+LeHoangCloudServer/wwwroot/maps/

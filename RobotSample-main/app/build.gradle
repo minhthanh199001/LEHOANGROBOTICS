@@ -9,8 +9,8 @@ android {
         applicationId "com.lehoangrobotics.robotos"
         minSdkVersion 16
         targetSdkVersion 29
-        versionCode 9
-        versionName "3.7"
+        versionCode 10
+        versionName "5.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -45,4 +45,24 @@ dependencies {
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.5.2"
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.5.2"
+}
+
+afterEvaluate {
+    ["assembleDebug", "assembleRelease"].each { taskName ->
+        tasks.findByName(taskName)?.doLast {
+            def variantDir = taskName.contains("Release") ? "release" : "debug"
+            def apkDir = file("${buildDir}/outputs/apk/${variantDir}")
+            def apkFile = apkDir.listFiles()?.find { it.name.endsWith(".apk") }
+            if (apkFile != null && apkFile.exists()) {
+                def outDir = new File("F:/EDU/2026/LEHOANGROBOTICS/APP")
+                outDir.mkdirs()
+                copy {
+                    from apkFile
+                    into outDir
+                    rename { "LeHoang_Lucki.apk" }
+                }
+                println ">> Copied APK to: ${outDir}/LeHoang_Lucki.apk"
+            }
+        }
+    }
 }

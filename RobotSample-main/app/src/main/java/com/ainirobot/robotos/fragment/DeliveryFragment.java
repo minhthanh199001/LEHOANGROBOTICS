@@ -23,6 +23,7 @@ import android.view.View;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
@@ -92,6 +93,7 @@ public class DeliveryFragment extends Fragment {
 
     private int mActiveTray = 1; // 1, 2, or 3
     private String mCurrentMap = "";
+    private boolean mHasUserSelectedFloorTab = false;
     private final List<String> mStationsList = new ArrayList<>();
 
     // Listener for map changes triggered by Desktop PC
@@ -105,6 +107,10 @@ public class DeliveryFragment extends Fragment {
                         Log.i(TAG, "Map places changed (" + mapName + "), reloading stations in DeliveryFragment...");
                         if (!TextUtils.isEmpty(mapName)) {
                             mCurrentMap = mapName;
+                            if (!mHasUserSelectedFloorTab || TextUtils.isEmpty(mSelectedFloorMap)) {
+                                mSelectedFloorMap = mapName;
+                                mSelectedFloorLabel = "";
+                            }
                             if (GlobalData.getInstance() != null) {
                                 GlobalData.getInstance().setCurrentMapName(mapName);
                             }
@@ -238,9 +244,14 @@ public class DeliveryFragment extends Fragment {
     private TextView mTvCloudServerUrl;
     private Button mBtnCloudPair;
     private Button mBtnCloudUnpair;
+    private View mBtnTopBarCloud;
+    private TextView mTvTopBarCloudIcon;
+    private TextView mTvTopBarCloudStatus;
+    private View mBtnMenuCloud;
+    private TextView mTvMenuCloudStatus;
     private com.ainirobot.robotos.cloud.CloudRobotManager.CloudStatusListener mCloudStatusListener;
 
-    // 6. Minimalist Cruise (Du thuyền) Mode Views & State
+    // 6. Minimalist Cruise (Tuần Tra) Mode Views & State
     private TextView mTagUsingTransport;
     private TextView mTagUsingCruise;
     private LinearLayout mPanelCruiseConfig;
@@ -295,6 +306,64 @@ public class DeliveryFragment extends Fragment {
 
     // 5. Delivering In-Progress Overlay Views
     private LinearLayout mOverlayDelivering;
+    private ImageView mIvDeliveryAdBanner;
+    private ImageView mIvCruisingAdBanner;
+    private ImageView mActiveAdBanner;
+    private int mAdSlideIndex = 0;
+    private boolean mIsAdPlaying = false;
+    private final Runnable mAdSlideshowRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!mIsAdPlaying || mActiveAdBanner == null)
+                return;
+            java.util.List<java.io.File> files = com.ainirobot.robotos.cloud.AdMediaManager.getInstance()
+                    .getCachedAdFiles();
+            if (files.isEmpty()) {
+                stopDeliveryAdSlideshow();
+                return;
+            }
+            if (mAdSlideIndex >= files.size())
+                mAdSlideIndex = 0;
+            try {
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory
+                        .decodeFile(files.get(mAdSlideIndex).getAbsolutePath());
+                if (bmp != null) {
+                    mActiveAdBanner.setImageBitmap(bmp);
+                }
+            } catch (Throwable ignored) {
+            }
+            mAdSlideIndex = (mAdSlideIndex + 1) % files.size();
+            long delayMs = com.ainirobot.robotos.cloud.AdMediaManager.getInstance().getIntervalSec() * 1000L;
+            mHandler.postDelayed(this, delayMs);
+        }
+    };
+
+    private void startDeliveryAdSlideshow(ImageView target) {
+        if (target == null)
+            return;
+        com.ainirobot.robotos.cloud.AdMediaManager ads = com.ainirobot.robotos.cloud.AdMediaManager.getInstance();
+        if (!ads.isAdsEnabled() || ads.getCachedAdFiles().isEmpty()) {
+            stopDeliveryAdSlideshow();
+            return;
+        }
+        mActiveAdBanner = target;
+        target.setVisibility(View.VISIBLE);
+        mIsAdPlaying = true;
+        mAdSlideIndex = 0;
+        mHandler.removeCallbacks(mAdSlideshowRunnable);
+        mHandler.post(mAdSlideshowRunnable);
+    }
+
+    private void stopDeliveryAdSlideshow() {
+        mIsAdPlaying = false;
+        mHandler.removeCallbacks(mAdSlideshowRunnable);
+        if (mIvDeliveryAdBanner != null)
+            mIvDeliveryAdBanner.setVisibility(View.GONE);
+        if (mIvCruisingAdBanner != null)
+            mIvCruisingAdBanner.setVisibility(View.GONE);
+        mActiveAdBanner = null;
+    }
+
     private TextView mTvRobotEyeLeft;
     private TextView mTvRobotEyeRight;
     private TextView mTvDeliveryTitle;
@@ -552,9 +621,15 @@ public class DeliveryFragment extends Fragment {
         mTvCloudServerUrl = root.findViewById(R.id.tv_cloud_server_url);
         mBtnCloudPair = root.findViewById(R.id.btn_cloud_pair);
         mBtnCloudUnpair = root.findViewById(R.id.btn_cloud_unpair);
+        mBtnTopBarCloud = root.findViewById(R.id.btn_top_bar_cloud);
+        mTvTopBarCloudIcon = root.findViewById(R.id.tv_top_bar_cloud_icon);
+        mTvTopBarCloudStatus = root.findViewById(R.id.tv_top_bar_cloud_status);
+        mBtnMenuCloud = root.findViewById(R.id.btn_menu_cloud_connect);
+        mTvMenuCloudStatus = root.findViewById(R.id.tv_menu_cloud_status);
 
         // Delivering Overlay
         mOverlayDelivering = root.findViewById(R.id.overlay_delivering);
+        mIvDeliveryAdBanner = root.findViewById(R.id.iv_delivery_ad_banner);
         mTvRobotEyeLeft = root.findViewById(R.id.tv_robot_eye_left);
         mTvRobotEyeRight = root.findViewById(R.id.tv_robot_eye_right);
         mTvDeliveryTitle = root.findViewById(R.id.tv_delivery_title);
@@ -583,6 +658,7 @@ public class DeliveryFragment extends Fragment {
         mBtnStartCruise = root.findViewById(R.id.btn_start_cruise);
 
         mOverlayCruising = root.findViewById(R.id.overlay_cruising);
+        mIvCruisingAdBanner = root.findViewById(R.id.iv_cruising_ad_banner);
         mTvCruiseActiveTitle = root.findViewById(R.id.tv_cruise_active_title);
         mTvCruiseActiveLoopInfo = root.findViewById(R.id.tv_cruise_active_loop_info);
         mTvCruiseActiveCurrentDest = root.findViewById(R.id.tv_cruise_active_current_dest);
@@ -683,7 +759,8 @@ public class DeliveryFragment extends Fragment {
                 @Override
                 public void onClick(View v) {
                     hideAllContentPanels();
-                    if (mPanelLanguageSelect != null) mPanelLanguageSelect.setVisibility(View.VISIBLE);
+                    if (mPanelLanguageSelect != null)
+                        mPanelLanguageSelect.setVisibility(View.VISIBLE);
                 }
             });
         }
@@ -1016,13 +1093,15 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void setupCloudSettings() {
-        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager
+                .getInstance();
         refreshCloudSettingsUI();
 
         mCloudStatusListener = new com.ainirobot.robotos.cloud.CloudRobotManager.CloudStatusListener() {
             @Override
             public void onConnectionStateChanged(final boolean isConnected, final String message) {
-                if (getActivity() == null) return;
+                if (getActivity() == null)
+                    return;
                 getActivity().runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1033,7 +1112,8 @@ public class DeliveryFragment extends Fragment {
 
             @Override
             public void onPairingResult(final boolean success, final String message) {
-                if (getActivity() == null) return;
+                if (getActivity() == null)
+                    return;
                 getActivity().runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1045,7 +1125,8 @@ public class DeliveryFragment extends Fragment {
 
             @Override
             public void onCommandReceived(final String command, final String parameter) {
-                if (getActivity() == null) return;
+                if (getActivity() == null)
+                    return;
                 getActivity().runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -1056,6 +1137,25 @@ public class DeliveryFragment extends Fragment {
         };
 
         cloud.addListener(mCloudStatusListener);
+
+        if (mBtnTopBarCloud != null) {
+            mBtnTopBarCloud.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showCloudPairingDialog();
+                }
+            });
+        }
+
+        if (mBtnMenuCloud != null) {
+            mBtnMenuCloud.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    closeLeftDrawer();
+                    showCloudPairingDialog();
+                }
+            });
+        }
 
         if (mBtnCloudPair != null) {
             mBtnCloudPair.setOnClickListener(new View.OnClickListener() {
@@ -1078,7 +1178,8 @@ public class DeliveryFragment extends Fragment {
                                 public void onClick(DialogInterface d, int which) {
                                     cloud.unpair();
                                     refreshCloudSettingsUI();
-                                    Toast.makeText(getContext(), "Đã hủy ghép nối Cloud Server", Toast.LENGTH_SHORT).show();
+                                    Toast.makeText(getContext(), "Đã hủy ghép nối Cloud Server", Toast.LENGTH_SHORT)
+                                            .show();
                                 }
                             })
                             .setNegativeButton("ĐÓNG", null)
@@ -1089,9 +1190,40 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void refreshCloudSettingsUI() {
-        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager
+                .getInstance();
         boolean isPaired = cloud.isPaired();
         boolean isConnected = cloud.isConnected();
+
+        // 1. Top Bar Cloud Badge Button (hide when connected to keep header clean)
+        if (mBtnTopBarCloud != null) {
+            mBtnTopBarCloud.setVisibility(isConnected ? View.GONE : View.VISIBLE);
+        }
+        if (mTvTopBarCloudStatus != null) {
+            if (isConnected) {
+                mTvTopBarCloudStatus.setText("");
+            } else if (isPaired) {
+                mTvTopBarCloudStatus.setText("🟡 Đang kết nối...");
+                mTvTopBarCloudStatus.setTextColor(Color.parseColor("#FBBF24"));
+            } else {
+                mTvTopBarCloudStatus.setText("☁️ Ghép nối Cloud");
+                mTvTopBarCloudStatus.setTextColor(Color.parseColor("#38BDF8"));
+            }
+        }
+
+        // 2. Left Drawer Menu Cloud Item
+        if (mTvMenuCloudStatus != null) {
+            if (isConnected) {
+                mTvMenuCloudStatus.setText("🟢 Đã kết nối");
+                mTvMenuCloudStatus.setTextColor(Color.parseColor("#10B981"));
+            } else if (isPaired) {
+                mTvMenuCloudStatus.setText("🟡 Đang kết nối...");
+                mTvMenuCloudStatus.setTextColor(Color.parseColor("#FBBF24"));
+            } else {
+                mTvMenuCloudStatus.setText("Chưa kết nối");
+                mTvMenuCloudStatus.setTextColor(Color.parseColor("#F87171"));
+            }
+        }
 
         if (mTvCloudConnectionBadge != null) {
             if (isConnected) {
@@ -1134,7 +1266,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void showCloudPairingDialog() {
-        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager.getInstance();
+        final com.ainirobot.robotos.cloud.CloudRobotManager cloud = com.ainirobot.robotos.cloud.CloudRobotManager
+                .getInstance();
         final Dialog dialog = new Dialog(getContext(), android.app.AlertDialog.THEME_DEVICE_DEFAULT_DARK);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setContentView(R.layout.dialog_cloud_pairing);
@@ -1150,9 +1283,159 @@ public class DeliveryFragment extends Fragment {
         final TextView tvStatus = dialog.findViewById(R.id.tv_pairing_status);
         final Button btnCancel = dialog.findViewById(R.id.btn_cancel_pairing);
         final Button btnConfirm = dialog.findViewById(R.id.btn_confirm_pairing);
+        final Button btnAutoGetCode = dialog.findViewById(R.id.btn_auto_get_code);
+        final Button btnQuickConnect = dialog.findViewById(R.id.btn_quick_connect);
+        final TextView chipPublic = dialog.findViewById(R.id.chip_ws_public);
+        final TextView chipLocal = dialog.findViewById(R.id.chip_ws_local);
 
         if (etUrl != null) {
-            etUrl.setText(cloud.getServerWsUrl());
+            String currentUrl = cloud.getServerWsUrl();
+            if (TextUtils.isEmpty(currentUrl)) {
+                currentUrl = "ws://192.168.0.123:5050/ws/robot";
+            }
+            etUrl.setText(currentUrl);
+        }
+
+        if (chipPublic != null && etUrl != null) {
+            chipPublic.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    etUrl.setText("ws://171.224.241.25:5050/ws/robot");
+                    chipPublic.setTextColor(Color.parseColor("#38BDF8"));
+                    if (chipLocal != null)
+                        chipLocal.setTextColor(Color.parseColor("#94A3B8"));
+                }
+            });
+        }
+
+        if (chipLocal != null && etUrl != null) {
+            chipLocal.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    etUrl.setText("ws://192.168.0.123:5050/ws/robot");
+                    chipLocal.setTextColor(Color.parseColor("#38BDF8"));
+                    if (chipPublic != null)
+                        chipPublic.setTextColor(Color.parseColor("#94A3B8"));
+                }
+            });
+        }
+
+        if (btnAutoGetCode != null) {
+            btnAutoGetCode.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    final String url = etUrl != null ? etUrl.getText().toString().trim() : "";
+                    if (pbLoading != null)
+                        pbLoading.setVisibility(View.VISIBLE);
+                    if (tvStatus != null) {
+                        tvStatus.setVisibility(View.VISIBLE);
+                        tvStatus.setText("Đang yêu cầu Cloud cấp mã 6 số...");
+                        tvStatus.setTextColor(Color.parseColor("#38BDF8"));
+                    }
+                    btnAutoGetCode.setEnabled(false);
+                    btnConfirm.setEnabled(false);
+
+                    cloud.requestPairCodeFromCloud(url,
+                            new com.ainirobot.robotos.cloud.CloudRobotManager.GetCodeCallback() {
+                                @Override
+                                public void onSuccess(final String pairCode, final String serverWsUrl) {
+                                    if (getActivity() == null)
+                                        return;
+                                    getActivity().runOnUiThread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (etCode != null)
+                                                etCode.setText(pairCode);
+                                            if (tvStatus != null) {
+                                                tvStatus.setText("Đã nhận mã: " + pairCode + ". Đang kết nối...");
+                                                tvStatus.setTextColor(Color.parseColor("#10B981"));
+                                            }
+                                            btnAutoGetCode.setEnabled(true);
+                                            btnConfirm.setEnabled(true);
+                                            // Automatically trigger pairing with the received code
+                                            btnConfirm.performClick();
+                                        }
+                                    });
+                                }
+
+                                @Override
+                                public void onError(final String error) {
+                                    if (getActivity() == null)
+                                        return;
+                                    getActivity().runOnUiThread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (pbLoading != null)
+                                                pbLoading.setVisibility(View.GONE);
+                                            btnAutoGetCode.setEnabled(true);
+                                            btnConfirm.setEnabled(true);
+                                            if (tvStatus != null) {
+                                                tvStatus.setText(
+                                                        "Lỗi lấy mã: " + error + ". Hãy kiểm tra địa chỉ [🏠 LAN]");
+                                                tvStatus.setTextColor(Color.parseColor("#F87171"));
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                }
+            });
+        }
+
+        if (btnQuickConnect != null) {
+            btnQuickConnect.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    final String url = etUrl != null ? etUrl.getText().toString().trim() : "";
+                    if (pbLoading != null)
+                        pbLoading.setVisibility(View.VISIBLE);
+                    if (tvStatus != null) {
+                        tvStatus.setVisibility(View.VISIBLE);
+                        tvStatus.setText("Đang kết nối nhanh tới Cloud...");
+                        tvStatus.setTextColor(Color.parseColor("#38BDF8"));
+                    }
+                    btnQuickConnect.setEnabled(false);
+                    btnConfirm.setEnabled(false);
+
+                    cloud.quickConnectToCloud(url, new com.ainirobot.robotos.cloud.CloudRobotManager.PairingCallback() {
+                        @Override
+                        public void onResult(final boolean success, final String message) {
+                            if (getActivity() == null)
+                                return;
+                            getActivity().runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (pbLoading != null)
+                                        pbLoading.setVisibility(View.GONE);
+                                    btnQuickConnect.setEnabled(true);
+                                    btnConfirm.setEnabled(true);
+                                    if (success) {
+                                        if (tvStatus != null) {
+                                            tvStatus.setText("Đã kết nối thành công!");
+                                            tvStatus.setTextColor(Color.parseColor("#10B981"));
+                                        }
+                                        refreshCloudSettingsUI();
+                                        mHandler.postDelayed(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                try {
+                                                    dialog.dismiss();
+                                                } catch (Throwable ignored) {
+                                                }
+                                            }
+                                        }, 1200);
+                                    } else {
+                                        if (tvStatus != null) {
+                                            tvStatus.setText("Thất bại: " + message);
+                                            tvStatus.setTextColor(Color.parseColor("#F87171"));
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+            });
         }
 
         btnCancel.setOnClickListener(new View.OnClickListener() {
@@ -1177,7 +1460,8 @@ public class DeliveryFragment extends Fragment {
                     return;
                 }
 
-                if (pbLoading != null) pbLoading.setVisibility(View.VISIBLE);
+                if (pbLoading != null)
+                    pbLoading.setVisibility(View.VISIBLE);
                 if (tvStatus != null) {
                     tvStatus.setVisibility(View.VISIBLE);
                     tvStatus.setText("Đang gửi yêu cầu ghép nối lên Cloud...");
@@ -1188,11 +1472,13 @@ public class DeliveryFragment extends Fragment {
                 cloud.pairWithCloud(url, code, new com.ainirobot.robotos.cloud.CloudRobotManager.PairingCallback() {
                     @Override
                     public void onResult(final boolean success, final String message) {
-                        if (getActivity() == null) return;
+                        if (getActivity() == null)
+                            return;
                         getActivity().runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                if (pbLoading != null) pbLoading.setVisibility(View.GONE);
+                                if (pbLoading != null)
+                                    pbLoading.setVisibility(View.GONE);
                                 btnConfirm.setEnabled(true);
                                 if (success) {
                                     if (tvStatus != null) {
@@ -1203,7 +1489,10 @@ public class DeliveryFragment extends Fragment {
                                     mHandler.postDelayed(new Runnable() {
                                         @Override
                                         public void run() {
-                                            try { dialog.dismiss(); } catch (Throwable ignored) {}
+                                            try {
+                                                dialog.dismiss();
+                                            } catch (Throwable ignored) {
+                                            }
                                         }
                                     }, 1200);
                                 } else {
@@ -1223,27 +1512,97 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void handleCloudRemoteCommand(String command, String parameter) {
-        if (TextUtils.isEmpty(command)) return;
+        if (TextUtils.isEmpty(command))
+            return;
         Log.i(TAG, "Executing Cloud Remote Command: " + command + " param: " + parameter);
         try {
             switch (command.toUpperCase()) {
                 case "NAVIGATE":
+                case "GOTO":
                     if (!TextUtils.isEmpty(parameter)) {
-                        Toast.makeText(getContext(), "Lệnh Cloud: Giao hàng tới " + parameter, Toast.LENGTH_SHORT).show();
-                        navigateRobotTo(parameter);
+                        String targetPlace = parameter.trim();
+                        Double coordX = null;
+                        Double coordY = null;
+                        Float coordTheta = null;
+                        if (targetPlace.startsWith("{") && targetPlace.endsWith("}")) {
+                            try {
+                                org.json.JSONObject json = new org.json.JSONObject(targetPlace);
+                                if (json.has("destination"))
+                                    targetPlace = json.getString("destination");
+                                else if (json.has("name"))
+                                    targetPlace = json.getString("name");
+                                if (json.has("x") && json.has("y") && !json.isNull("x") && !json.isNull("y")) {
+                                    coordX = json.getDouble("x");
+                                    coordY = json.getDouble("y");
+                                    if (json.has("theta") && !json.isNull("theta")) {
+                                        coordTheta = (float) json.getDouble("theta");
+                                    }
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        final String finalTarget = targetPlace;
+                        final Double finalX = coordX;
+                        final Double finalY = coordY;
+                        final Float finalTheta = coordTheta;
+                        cancelStandbyIdleTimer();
+                        mIsReturningHome = false;
+                        mIsDelivering = false;
+                        mIsCruising = false;
+                        mIsMultiDelivering = false;
+                        Toast.makeText(getContext(), "Lệnh Cloud: Đi tới " + finalTarget, Toast.LENGTH_SHORT)
+                                .show();
+                        ensureCruiseLeftChargingPileIfNeeded(new Runnable() {
+                            @Override
+                            public void run() {
+                                boolean isGenericCoordName = TextUtils.isEmpty(finalTarget)
+                                        || finalTarget.startsWith("Điểm")
+                                        || finalTarget.startsWith("Tọa độ")
+                                        || finalTarget.startsWith("Point");
+                                if (finalX != null && finalY != null && isGenericCoordName) {
+                                    startPoseNavigation(finalTarget, finalX.floatValue(), finalY.floatValue(),
+                                            finalTheta, false, new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    onArrivedAtDestination();
+                                                }
+                                            });
+                                } else {
+                                    navigateRobotTo(finalTarget);
+                                }
+                            }
+                        });
                     }
+                    break;
+                case "GET_MAP":
+                case "REQUEST_MAP":
+                case "SYNC_MAP":
+                    Toast.makeText(getContext(), "🗺️ Đang đồng bộ bản đồ lên Cloud...", Toast.LENGTH_SHORT).show();
+                    com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().uploadStationsToCloud(parameter);
+                    com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().uploadCurrentMapToCloud(parameter);
+                    break;
+                case "GET_STATIONS":
+                case "SYNC_STATIONS":
+                    com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().uploadStationsToCloud(parameter);
                     break;
                 case "RETURN_HOME":
                 case "CHARGE":
+                case "START_CHARGE":
+                    cancelStandbyIdleTimer();
+                    mIsDelivering = false;
+                    mIsCruising = false;
+                    mIsMultiDelivering = false;
                     Toast.makeText(getContext(), "Lệnh Cloud: Quay về trạm sạc", Toast.LENGTH_SHORT).show();
-                    stopCruiseAndReturnHome();
+                    returnToChargingStationFromCloud();
                     break;
                 case "EMERGENCY_STOP":
+                    mIsMultiDelivering = false;
                     Toast.makeText(getContext(), "Lệnh Cloud: DỪNG KHẨN CẤP", Toast.LENGTH_LONG).show();
                     try {
                         RobotApi.getInstance().stopNavigation(0);
                         RobotApi.getInstance().stopMove(0, null);
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {
+                    }
                     break;
                 case "RESUME":
                     Toast.makeText(getContext(), "Lệnh Cloud: TIẾP TỤC HÀNH TRÌNH", Toast.LENGTH_SHORT).show();
@@ -1257,14 +1616,87 @@ public class DeliveryFragment extends Fragment {
                         TTSPlayer.playVietnameseText(parameter, null);
                     }
                     break;
+                case "SET_SPEED":
+                    if (!TextUtils.isEmpty(parameter)) {
+                        try {
+                            float spd = Float.parseFloat(parameter.trim());
+                            spd = Math.max(0.2f, Math.min(1.2f, spd));
+                            mCruiseSpeed = spd;
+                            mSpeedReturn = spd;
+                            if (RobotApi.getInstance().isApiConnectedService()) {
+                                RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", spd), null);
+                            }
+                            Toast.makeText(getContext(), "🏃 Đã đặt tốc độ: " + spd + " m/s", Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {}
+                    }
+                    break;
+                case "SET_VOLUME":
+                    if (!TextUtils.isEmpty(parameter)) {
+                        try {
+                            int pct = Math.max(0, Math.min(100, Integer.parseInt(parameter.trim())));
+                            if (getContext() != null) {
+                                android.media.AudioManager am = (android.media.AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                                if (am != null) {
+                                    int maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+                                    int targetVol = Math.round((pct / 100f) * maxVol);
+                                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0);
+                                    Toast.makeText(getContext(), "🔈 Đã đặt âm lượng: " + pct + "%", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    break;
+                case "MULTI_DELIVERY":
+                    handleCloudMultiDelivery(parameter);
+                    break;
+                case "START_CRUISE":
+                case "START_PATROL":
+                    if (!TextUtils.isEmpty(parameter)) {
+                        try {
+                            org.json.JSONObject json = new org.json.JSONObject(parameter);
+                            String routeName = json.optString("routeName", "Tuyến Cloud");
+                            int loops = json.optInt("loops", 1);
+                            int dwellSec = json.optInt("dwellSeconds", 3);
+                            double speed = json.optDouble("speed", 0.6);
+                            org.json.JSONArray arr = json.optJSONArray("points");
+                            java.util.List<String> pts = new java.util.ArrayList<>();
+                            if (arr != null) {
+                                for (int i = 0; i < arr.length(); i++) {
+                                    String p = arr.optString(i, "");
+                                    if (!TextUtils.isEmpty(p)) pts.add(p);
+                                }
+                            }
+                            if (pts.isEmpty()) {
+                                Toast.makeText(getContext(), "⚠️ Tuyến tuần tra từ Cloud không có điểm dừng", Toast.LENGTH_SHORT).show();
+                                break;
+                            }
+                            mCruiseSelectedStations.clear();
+                            mCruiseSelectedStations.addAll(pts);
+                            mCruiseTotalLoops = loops;
+                            mCruiseDwellTimeSec = Math.max(0, dwellSec);
+                            mCruiseSpeed = (float) Math.max(0.2, Math.min(1.2, speed > 0 ? speed : 0.6));
+                            Toast.makeText(getContext(), "🚢 Bắt đầu tuần tra từ Cloud: " + routeName, Toast.LENGTH_SHORT).show();
+                            startCruiseProcess();
+                        } catch (Throwable t) {
+                            Log.e(TAG, "START_CRUISE parse error: " + t.getMessage());
+                        }
+                    }
+                    break;
+                case "STOP_CRUISE":
+                case "STOP_PATROL":
+                    Toast.makeText(getContext(), "⏹️ Dừng tuần tra theo lệnh Cloud", Toast.LENGTH_SHORT).show();
+                    stopCruiseAndReturnHome();
+                    break;
                 case "REBOOT_APP":
                     try {
-                        Intent i = getContext().getPackageManager().getLaunchIntentForPackage(getContext().getPackageName());
+                        Intent i = getContext().getPackageManager()
+                                .getLaunchIntentForPackage(getContext().getPackageName());
                         if (i != null) {
                             i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
                             startActivity(i);
                         }
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {
+                    }
                     break;
             }
         } catch (Throwable t) {
@@ -1275,9 +1707,12 @@ public class DeliveryFragment extends Fragment {
     private void updateClock() {
         SimpleDateFormat sdf = new SimpleDateFormat("HH:mm", Locale.getDefault());
         String timeStr = sdf.format(new Date());
-        if (mTvClockTime != null) mTvClockTime.setText(timeStr);
-        if (mTvLangClock != null) mTvLangClock.setText(timeStr);
-        if (mTvCollectionClock != null) mTvCollectionClock.setText(timeStr);
+        if (mTvClockTime != null)
+            mTvClockTime.setText(timeStr);
+        if (mTvLangClock != null)
+            mTvLangClock.setText(timeStr);
+        if (mTvCollectionClock != null)
+            mTvCollectionClock.setText(timeStr);
     }
 
     @Override
@@ -1288,7 +1723,8 @@ public class DeliveryFragment extends Fragment {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().updateRadarStatus(0, true, null);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
         initEmergencyListener();
         updateClock();
         updateBatteryStatus();
@@ -1299,20 +1735,33 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void checkAndSyncCurrentMap() {
-        checkAndSyncCurrentMap(false);
+        checkAndSyncCurrentMap(false, 0);
     }
 
     private void checkAndSyncCurrentMap(final boolean forceReload) {
+        checkAndSyncCurrentMap(forceReload, 0);
+    }
+
+    private void checkAndSyncCurrentMap(final boolean forceReload, final int retryCount) {
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().getMapName(0, new com.ainirobot.coreservice.client.listener.CommandListener() {
                     @Override
                     public void onResult(int result, String message, String extraData) {
                         if (!TextUtils.isEmpty(message)) {
+                            final String prevMap = mCurrentMap;
                             boolean changed = !message.equalsIgnoreCase(mCurrentMap);
-                            if (changed || forceReload) {
+                            if (changed || forceReload || !mHasUserSelectedFloorTab) {
                                 Log.i(TAG, "CoreService active map synced: " + message);
                                 mCurrentMap = message;
+                                if (!mHasUserSelectedFloorTab
+                                        || TextUtils.isEmpty(mSelectedFloorMap)
+                                        || mSelectedFloorMap.equalsIgnoreCase(prevMap)
+                                        || forceReload) {
+                                    mSelectedFloorMap = message;
+                                    mSelectedFloorLabel = "";
+                                }
+                                RobotMapManager.setCurrentMapName(message);
                                 if (GlobalData.getInstance() != null) {
                                     GlobalData.getInstance().setCurrentMapName(message);
                                 }
@@ -1323,18 +1772,42 @@ public class DeliveryFragment extends Fragment {
                                             refreshFloorTabsUi();
                                             loadStationsFromMap();
                                             if (getContext() != null && forceReload) {
-                                                Toast.makeText(getContext(), (mIsEnglish ? "Active map: " : "Bản đồ hiện tại: ") + mCurrentMap, Toast.LENGTH_SHORT).show();
+                                                Toast.makeText(getContext(),
+                                                        (mIsEnglish ? "Active map: " : "Bản đồ hiện tại: ")
+                                                                + mCurrentMap,
+                                                        Toast.LENGTH_SHORT).show();
                                             }
                                         }
                                     });
                                 }
                             }
+                        } else if (retryCount < 10) {
+                            mHandler.postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (isAdded()) {
+                                        checkAndSyncCurrentMap(forceReload, retryCount + 1);
+                                    }
+                                }
+                            }, 800);
                         }
                     }
                 });
-            } else if (forceReload) {
-                refreshFloorTabsUi();
-                loadStationsFromMap();
+            } else {
+                if (forceReload) {
+                    refreshFloorTabsUi();
+                    loadStationsFromMap();
+                }
+                if (retryCount < 10) {
+                    mHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isAdded()) {
+                                checkAndSyncCurrentMap(forceReload, retryCount + 1);
+                            }
+                        }
+                    }, 800);
+                }
             }
         } catch (Throwable ignored) {
             if (forceReload) {
@@ -1345,10 +1818,12 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void showMapSelectionDialog() {
-        if (getContext() == null) return;
+        if (getContext() == null)
+            return;
         final List<String> maps = RobotMapManager.getAvailableMapList();
         if (maps == null || maps.isEmpty()) {
-            Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ trong /sdcard/robot/map", Toast.LENGTH_SHORT).show();
+            Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ trong /sdcard/robot/map", Toast.LENGTH_SHORT)
+                    .show();
             return;
         }
         final String[] mapArray = maps.toArray(new String[0]);
@@ -1360,7 +1835,8 @@ public class DeliveryFragment extends Fragment {
             }
         }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
+        AlertDialog.Builder builder = new AlertDialog.Builder(getContext(),
+                android.R.style.Theme_DeviceDefault_Light_Dialog_Alert);
         builder.setTitle(mIsEnglish ? "Select Robot Map (Tap to switch)" : "Chọn Bản Đồ Cho Robot (Bấm để đổi)");
         builder.setSingleChoiceItems(mapArray, selectedIndex, new DialogInterface.OnClickListener() {
             @Override
@@ -1380,7 +1856,8 @@ public class DeliveryFragment extends Fragment {
                                         GlobalData.getInstance().setCurrentMapName(chosenMap);
                                     }
                                     loadStationsFromMap();
-                                    Toast.makeText(getContext(), "Đã chuyển sang bản đồ: " + chosenMap, Toast.LENGTH_SHORT).show();
+                                    Toast.makeText(getContext(), "Đã chuyển sang bản đồ: " + chosenMap,
+                                            Toast.LENGTH_SHORT).show();
                                 }
                             });
                         }
@@ -1489,8 +1966,10 @@ public class DeliveryFragment extends Fragment {
     }
 
     private boolean isSameMap(String map1, String map2) {
-        if (TextUtils.isEmpty(map1) || TextUtils.isEmpty(map2)) return true;
-        if (map1.equalsIgnoreCase(map2)) return true;
+        if (TextUtils.isEmpty(map1) || TextUtils.isEmpty(map2))
+            return true;
+        if (map1.equalsIgnoreCase(map2))
+            return true;
         return RobotMapManager.canonicalize(map1).equals(RobotMapManager.canonicalize(map2)) ||
                 RobotMapManager.normalizeMapName(map1).equalsIgnoreCase(RobotMapManager.normalizeMapName(map2));
     }
@@ -1501,7 +1980,8 @@ public class DeliveryFragment extends Fragment {
         if (mTraySlots[0].hasDestination()) {
             mShelfTray1.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
             String label1 = mTraySlots[0].destination;
-            if (!TextUtils.isEmpty(mTraySlots[0].targetFloorLabel) && !isSameMap(mTraySlots[0].targetMap, mCurrentMap)) {
+            if (!TextUtils.isEmpty(mTraySlots[0].targetFloorLabel)
+                    && !isSameMap(mTraySlots[0].targetMap, mCurrentMap)) {
                 label1 = "[" + mTraySlots[0].targetFloorLabel + "] " + label1;
             }
             mTvTray1Status.setText(label1);
@@ -1520,7 +2000,8 @@ public class DeliveryFragment extends Fragment {
         if (mTraySlots[1].hasDestination()) {
             mShelfTray2.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
             String label2 = mTraySlots[1].destination;
-            if (!TextUtils.isEmpty(mTraySlots[1].targetFloorLabel) && !isSameMap(mTraySlots[1].targetMap, mCurrentMap)) {
+            if (!TextUtils.isEmpty(mTraySlots[1].targetFloorLabel)
+                    && !isSameMap(mTraySlots[1].targetMap, mCurrentMap)) {
                 label2 = "[" + mTraySlots[1].targetFloorLabel + "] " + label2;
             }
             mTvTray2Status.setText(label2);
@@ -1539,7 +2020,8 @@ public class DeliveryFragment extends Fragment {
         if (mTraySlots[2].hasDestination()) {
             mShelfTray3.setBackgroundResource(R.drawable.bg_tray_shelf_filled);
             String label3 = mTraySlots[2].destination;
-            if (!TextUtils.isEmpty(mTraySlots[2].targetFloorLabel) && !isSameMap(mTraySlots[2].targetMap, mCurrentMap)) {
+            if (!TextUtils.isEmpty(mTraySlots[2].targetFloorLabel)
+                    && !isSameMap(mTraySlots[2].targetMap, mCurrentMap)) {
                 label3 = "[" + mTraySlots[2].targetFloorLabel + "] " + label3;
             }
             mTvTray3Status.setText(label3);
@@ -1604,7 +2086,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void refreshFloorTabsUi() {
-        if (mContainerFloorTabs == null || getContext() == null) return;
+        if (mContainerFloorTabs == null || getContext() == null)
+            return;
         mContainerFloorTabs.removeAllViews();
 
         try {
@@ -1620,10 +2103,13 @@ public class DeliveryFragment extends Fragment {
             RobotMapManager.FloorItem currentFloorCfg = null;
             if (configuredFloors != null && !configuredFloors.isEmpty()) {
                 for (RobotMapManager.FloorItem fi : configuredFloors) {
-                    if (!TextUtils.isEmpty(fi.mapName) && !TextUtils.isEmpty(mCurrentMap) && (
-                            RobotMapManager.canonicalize(fi.mapName).equals(RobotMapManager.canonicalize(mCurrentMap)) ||
-                            RobotMapManager.normalizeMapName(fi.mapName).equalsIgnoreCase(RobotMapManager.normalizeMapName(mCurrentMap)) ||
-                            fi.mapName.equalsIgnoreCase(mCurrentMap))) {
+                    if (!TextUtils.isEmpty(fi.mapName) && !TextUtils.isEmpty(mCurrentMap)
+                            && (RobotMapManager.canonicalize(fi.mapName)
+                                    .equals(RobotMapManager.canonicalize(mCurrentMap)) ||
+                                    RobotMapManager.normalizeMapName(fi.mapName)
+                                            .equalsIgnoreCase(RobotMapManager.normalizeMapName(mCurrentMap))
+                                    ||
+                                    fi.mapName.equalsIgnoreCase(mCurrentMap))) {
                         currentFloorCfg = fi;
                         break;
                     }
@@ -1646,7 +2132,8 @@ public class DeliveryFragment extends Fragment {
                         continue;
                     }
                     if (!TextUtils.isEmpty(fi.mapName) && !TextUtils.isEmpty(mCurrentMap) &&
-                            RobotMapManager.canonicalize(fi.mapName).equals(RobotMapManager.canonicalize(mCurrentMap))) {
+                            RobotMapManager.canonicalize(fi.mapName)
+                                    .equals(RobotMapManager.canonicalize(mCurrentMap))) {
                         continue;
                     }
                     tabList.add(new FloorTabItem(fi.floorLabel, fi.mapName, false));
@@ -1665,18 +2152,34 @@ public class DeliveryFragment extends Fragment {
                 }
             }
 
-            // 5. Mặc định chọn tầng hiện tại nếu chưa chọn
-            if (TextUtils.isEmpty(mSelectedFloorMap)) {
+            // 5. Mặc định chọn tầng hiện tại nếu chưa chọn hoặc map đã chọn không còn trong danh sách tab
+            boolean selectedExists = false;
+            if (!TextUtils.isEmpty(mSelectedFloorMap)) {
+                for (FloorTabItem t : tabList) {
+                    if (RobotMapManager.canonicalize(t.mapName).equals(RobotMapManager.canonicalize(mSelectedFloorMap))
+                            || RobotMapManager.normalizeMapName(t.mapName)
+                                    .equalsIgnoreCase(RobotMapManager.normalizeMapName(mSelectedFloorMap))
+                            || t.mapName.equalsIgnoreCase(mSelectedFloorMap)) {
+                        selectedExists = true;
+                        break;
+                    }
+                }
+            }
+            if (!mHasUserSelectedFloorTab || TextUtils.isEmpty(mSelectedFloorMap) || !selectedExists) {
                 mSelectedFloorMap = mCurrentMap;
-                mSelectedFloorLabel = (currentFloorCfg != null) ? currentFloorCfg.floorLabel : getFriendlyFloorLabel(mCurrentMap);
+                mSelectedFloorLabel = (currentFloorCfg != null) ? currentFloorCfg.floorLabel
+                        : getFriendlyFloorLabel(mCurrentMap);
             }
 
             // 6. Tạo các nút bấm tab trên giao diện
             for (final FloorTabItem tab : tabList) {
                 final boolean isSelected;
                 if (!TextUtils.isEmpty(mSelectedFloorMap)) {
-                    isSelected = RobotMapManager.canonicalize(tab.mapName).equals(RobotMapManager.canonicalize(mSelectedFloorMap)) ||
-                            RobotMapManager.normalizeMapName(tab.mapName).equalsIgnoreCase(RobotMapManager.normalizeMapName(mSelectedFloorMap)) ||
+                    isSelected = RobotMapManager.canonicalize(tab.mapName)
+                            .equals(RobotMapManager.canonicalize(mSelectedFloorMap)) ||
+                            RobotMapManager.normalizeMapName(tab.mapName)
+                                    .equalsIgnoreCase(RobotMapManager.normalizeMapName(mSelectedFloorMap))
+                            ||
                             tab.mapName.equalsIgnoreCase(mSelectedFloorMap);
                 } else {
                     isSelected = tab.isCurrent;
@@ -1685,8 +2188,7 @@ public class DeliveryFragment extends Fragment {
                 TextView btn = new TextView(getContext());
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                        dpToPx(34)
-                );
+                        dpToPx(34));
                 lp.setMargins(0, 0, dpToPx(8), 0);
                 btn.setLayoutParams(lp);
                 btn.setPadding(dpToPx(14), 0, dpToPx(14), 0);
@@ -1710,6 +2212,7 @@ public class DeliveryFragment extends Fragment {
                 btn.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        mHasUserSelectedFloorTab = true;
                         mSelectedFloorMap = tab.mapName;
                         mSelectedFloorLabel = tab.label.replace(" (Hiện tại)", "").trim();
                         refreshFloorTabsUi();
@@ -1749,11 +2252,12 @@ public class DeliveryFragment extends Fragment {
                 }
             }
 
-            // Nếu displayMap đang là bản đồ SLAM đang chạy trên robot, gộp thêm các điểm live từ RobotApi
-            boolean isActiveSlam = !TextUtils.isEmpty(mCurrentMap) && !TextUtils.isEmpty(displayMap) && (
-                    RobotMapManager.canonicalize(mCurrentMap).equals(RobotMapManager.canonicalize(displayMap)) ||
-                    RobotMapManager.normalizeMapName(mCurrentMap).equalsIgnoreCase(RobotMapManager.normalizeMapName(displayMap))
-            );
+            // Nếu displayMap đang là bản đồ SLAM đang chạy trên robot, gộp thêm các điểm
+            // live từ RobotApi
+            boolean isActiveSlam = !TextUtils.isEmpty(mCurrentMap) && !TextUtils.isEmpty(displayMap)
+                    && (RobotMapManager.canonicalize(mCurrentMap).equals(RobotMapManager.canonicalize(displayMap)) ||
+                            RobotMapManager.normalizeMapName(mCurrentMap)
+                                    .equalsIgnoreCase(RobotMapManager.normalizeMapName(displayMap)));
             if (isActiveSlam && RobotApi.getInstance().isApiConnectedService()) {
                 try {
                     List<Pose> livePlaces = RobotApi.getInstance().getPlaceList();
@@ -1767,7 +2271,8 @@ public class DeliveryFragment extends Fragment {
                             }
                         }
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
             }
         } catch (Throwable t) {
             Log.e(TAG, "Error loading places: " + t.getMessage());
@@ -1799,7 +2304,8 @@ public class DeliveryFragment extends Fragment {
 
         if (mStationsList.isEmpty()) {
             TextView emptyTv = new TextView(getContext());
-            emptyTv.setText(mIsEnglish ? "No delivery stations found on this map." : "Bản đồ hiện tại chưa có điểm bàn nào.");
+            emptyTv.setText(
+                    mIsEnglish ? "No delivery stations found on this map." : "Bản đồ hiện tại chưa có điểm bàn nào.");
             emptyTv.setTextColor(0xFF94A3B8);
             emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             emptyTv.setGravity(Gravity.CENTER);
@@ -1843,7 +2349,8 @@ public class DeliveryFragment extends Fragment {
             btn.setEllipsize(TextUtils.TruncateAt.END);
             btn.setLineSpacing(0, 0.92f);
 
-            // Cân chỉnh cỡ chữ theo độ dài để tên điểm đến hiển thị rõ ràng, không bị tràn hay cắt chữ
+            // Cân chỉnh cỡ chữ theo độ dài để tên điểm đến hiển thị rõ ràng, không bị tràn
+            // hay cắt chữ
             if (stationName.length() > 14) {
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
             } else if (stationName.length() > 8) {
@@ -1856,7 +2363,8 @@ public class DeliveryFragment extends Fragment {
             try {
                 androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
                         btn, 8, 12, 1, TypedValue.COMPLEX_UNIT_SP);
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
 
             // Click destination -> Assign to current active tray!
             btn.setOnClickListener(new View.OnClickListener() {
@@ -1871,7 +2379,8 @@ public class DeliveryFragment extends Fragment {
             }
         }
 
-        // Bổ sung các ô placeholder vô hình để hàng cuối luôn có kích thước đều tăm tắp với các hàng trên
+        // Bổ sung các ô placeholder vô hình để hàng cuối luôn có kích thước đều tăm tắp
+        // với các hàng trên
         if (row != null && mStationsList.size() % cols != 0) {
             int remainder = cols - (mStationsList.size() % cols);
             for (int k = 0; k < remainder; k++) {
@@ -1890,7 +2399,8 @@ public class DeliveryFragment extends Fragment {
         int idx = mActiveTray - 1;
         mTraySlots[idx].destination = stationName;
         mTraySlots[idx].targetMap = !TextUtils.isEmpty(mSelectedFloorMap) ? mSelectedFloorMap : mCurrentMap;
-        mTraySlots[idx].targetFloorLabel = !TextUtils.isEmpty(mSelectedFloorLabel) ? mSelectedFloorLabel : getFriendlyFloorLabel(mTraySlots[idx].targetMap);
+        mTraySlots[idx].targetFloorLabel = !TextUtils.isEmpty(mSelectedFloorLabel) ? mSelectedFloorLabel
+                : getFriendlyFloorLabel(mTraySlots[idx].targetMap);
 
         // Voice pronunciation feedback
         TTSPlayer.playVietnameseText(stationName, null);
@@ -2072,7 +2582,8 @@ public class DeliveryFragment extends Fragment {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         final String chosen = maps.get(which);
-                        Toast.makeText(getContext(), "Đang đổi sang " + getFriendlyFloorLabel(chosen) + "...", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(getContext(), "Đang đổi sang " + getFriendlyFloorLabel(chosen) + "...",
+                                Toast.LENGTH_SHORT).show();
                         RobotMapManager.switchMap(chosen, new CommandListener() {
                             @Override
                             public void onResult(int result, String message) {
@@ -2085,7 +2596,8 @@ public class DeliveryFragment extends Fragment {
                                                 GlobalData.getInstance().setCurrentMapName(chosen);
                                             }
                                             loadStationsFromMap();
-                                            TTSPlayer.playVietnameseText("Đã chuyển sang " + getFriendlyFloorLabel(chosen), null);
+                                            TTSPlayer.playVietnameseText(
+                                                    "Đã chuyển sang " + getFriendlyFloorLabel(chosen), null);
                                         }
                                     });
                                 }
@@ -2218,8 +2730,10 @@ public class DeliveryFragment extends Fragment {
 
     private void relocalizeToElevatorCabin() {
         JsonObject place = RobotMapManager.getPlaceByName(mCurrentMap, "TrongThangMay");
-        if (place == null) place = RobotMapManager.getPlaceByName(mCurrentMap, "TrongThangMay_T1");
-        if (place == null) place = RobotMapManager.getPlaceByName(mCurrentMap, "TrongThangMay_T2");
+        if (place == null)
+            place = RobotMapManager.getPlaceByName(mCurrentMap, "TrongThangMay_T1");
+        if (place == null)
+            place = RobotMapManager.getPlaceByName(mCurrentMap, "TrongThangMay_T2");
 
         if (place != null) {
             float x = place.get("x").getAsFloat();
@@ -2519,7 +3033,8 @@ public class DeliveryFragment extends Fragment {
         }
 
         if (crossFloorSlot != null) {
-            Log.i(TAG, "Cross-floor destination detected: " + crossFloorSlot.destination + " on " + crossFloorSlot.targetMap);
+            Log.i(TAG, "Cross-floor destination detected: " + crossFloorSlot.destination + " on "
+                    + crossFloorSlot.targetMap);
             confirmAndLaunchMultiFloorMission(mCurrentMap, crossFloorSlot.targetMap, crossFloorSlot.destination);
             return;
         }
@@ -2530,6 +3045,7 @@ public class DeliveryFragment extends Fragment {
         // Show delivering overlay
         mPanelDeliveryConfig.setVisibility(View.GONE);
         mOverlayDelivering.setVisibility(View.VISIBLE);
+        startDeliveryAdSlideshow(mIvDeliveryAdBanner);
 
         String speedMsg = modeName + " (" + String.format(Locale.US, "%.1f", mCurrentSpeed) + " m/s)";
         Toast.makeText(getContext(), speedMsg, Toast.LENGTH_SHORT).show();
@@ -2577,8 +3093,10 @@ public class DeliveryFragment extends Fragment {
         mHandler.post(new Runnable() {
             @Override
             public void run() {
-                if (!mIsDelivering || mCurrentQueueIndex >= mActiveDeliveryQueue.size())
+                if (!mIsDelivering || mCurrentQueueIndex >= mActiveDeliveryQueue.size()) {
+                    scheduleStandbyIdleTimer();
                     return;
+                }
 
                 TraySlot current = mActiveDeliveryQueue.get(mCurrentQueueIndex);
 
@@ -2696,6 +3214,49 @@ public class DeliveryFragment extends Fragment {
         refreshTrayShelvesUi();
     }
 
+    private static final long STANDBY_IDLE_DELAY_MS = 120000L;
+    private final Runnable mStandbyIdleRunnable = new Runnable() {
+        @Override
+        public void run() {
+            triggerAutoStandbyIfIdle();
+        }
+    };
+
+    private void cancelStandbyIdleTimer() {
+        if (mHandler != null) {
+            mHandler.removeCallbacks(mStandbyIdleRunnable);
+        }
+    }
+
+    private void scheduleStandbyIdleTimer() {
+        cancelStandbyIdleTimer();
+        if (mIsDelivering || mIsCruising || mIsMultiDelivering || mIsReturningHome) return;
+        if (mHandler != null) {
+            mHandler.postDelayed(mStandbyIdleRunnable, STANDBY_IDLE_DELAY_MS);
+        }
+    }
+
+    private void triggerAutoStandbyIfIdle() {
+        if (mIsDelivering || mIsCruising || mIsMultiDelivering || mIsReturningHome) return;
+        try {
+            if (RobotApi.getInstance().isApiConnectedService() && RobotApi.getInstance().getChargeStatus()) {
+                return;
+            }
+        } catch (Throwable ignored) {}
+
+        final String standby = findStandbyStation();
+        if (TextUtils.isEmpty(standby) || isRobotNearDestination(standby, 0.90)) {
+            return;
+        }
+        if (getContext() != null) {
+            Toast.makeText(getContext(), "⏳ Hết nhiệm vụ 120s — tự động về " + standby, Toast.LENGTH_SHORT).show();
+        }
+        TTSPlayer.playVietnameseText("Đã hết nhiệm vụ, robot tự động quay về " + standby, null);
+        mIsReturningHome = true;
+        mCurrentSpeed = (mSpeedReturn > 0.1f) ? mSpeedReturn : 0.6f;
+        navigateRobotTo(standby);
+    }
+
     private void onReturnedHome() {
         mIsDelivering = false;
         mIsReturningHome = false;
@@ -2713,6 +3274,7 @@ public class DeliveryFragment extends Fragment {
         broadcastStatusToPc("DELIVERY_COMPLETED");
 
         resetAllTrays();
+        stopDeliveryAdSlideshow();
         mOverlayDelivering.setVisibility(View.GONE);
         mPanelDeliveryConfig.setVisibility(View.VISIBLE);
     }
@@ -2725,7 +3287,8 @@ public class DeliveryFragment extends Fragment {
 
         final String homeStation = findStandbyStation();
         mTvDeliveryCurrentTarget.setText((mIsEnglish ? "RETURNING TO: " : "TRỞ VỀ: ") + homeStation.toUpperCase());
-        mTvDeliveryTrayInfo.setText(mIsEnglish ? "All trays delivered. Returning to standby." : "Đã giao xong tất cả các tầng. Đang về điểm chờ.");
+        mTvDeliveryTrayInfo.setText(mIsEnglish ? "All trays delivered. Returning to standby."
+                : "Đã giao xong tất cả các tầng. Đang về điểm chờ.");
         mTvDeliveryArrivalPrompt.setVisibility(View.GONE);
         mBtnConfirmTaken.setVisibility(View.GONE);
 
@@ -2757,6 +3320,7 @@ public class DeliveryFragment extends Fragment {
         } catch (Throwable ignored) {
         }
 
+        stopDeliveryAdSlideshow();
         mOverlayDelivering.setVisibility(View.GONE);
         mPanelDeliveryConfig.setVisibility(View.VISIBLE);
         refreshTrayShelvesUi();
@@ -2772,18 +3336,41 @@ public class DeliveryFragment extends Fragment {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().updateRadarStatus(0, true, null);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
 
         navigateRobotToInternal(dest);
     }
 
+    private long mNavSeqId = 0L;
+
+    private boolean isRobotNearDestination(String destName, double radiusMeters) {
+        if (TextUtils.isEmpty(destName)) return false;
+        try {
+            if (!RobotApi.getInstance().isApiConnectedService()) return false;
+            com.ainirobot.coreservice.client.actionbean.Pose cur = RobotApi.getInstance().getCurrentPose();
+            if (cur == null) return false;
+            String curMap = RobotMapManager.getCurrentMapName();
+            com.google.gson.JsonObject p = RobotMapManager.getPlaceByName(curMap, destName);
+            if (p != null && p.has("x") && p.has("y")) {
+                double dx = cur.getX() - p.get("x").getAsDouble();
+                double dy = cur.getY() - p.get("y").getAsDouble();
+                return Math.hypot(dx, dy) <= radiusMeters;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     private void navigateRobotToInternal(final String dest) {
+        final long mySeq = ++mNavSeqId;
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
-                // Đảm bảo radar LiDAR mở
                 try {
+                    RobotApi.getInstance().stopNavigation(0);
+                    RobotApi.getInstance().stopAutoChargeAction(0, true);
                     RobotApi.getInstance().updateRadarStatus(0, true, null);
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
 
                 // Apply speed to RobotApi
                 try {
@@ -2792,54 +3379,91 @@ public class DeliveryFragment extends Fragment {
                     Log.w(TAG, "setLineSpeed error: " + t.getMessage());
                 }
 
-                RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, new ActionListener() {
-                    @Override
-                    public void onResult(int status, String responseString) throws android.os.RemoteException {
-                        Log.i(TAG, "startNavigation onResult: " + status + ", " + responseString);
-                        if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
-                            mHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (mIsReturningHome) {
-                                        onReturnedHome();
-                                    } else {
-                                        onArrivedAtDestination();
+                mHandler.postDelayed(() -> {
+                    if (mySeq != mNavSeqId) return;
+                    try {
+                        final ActionListener navListener = new ActionListener() {
+                                    @Override
+                                    public void onResult(int status, String responseString) throws android.os.RemoteException {
+                                        if (mySeq != mNavSeqId) return;
+                                        Log.i(TAG, "startNavigation onResult: " + status + ", " + responseString);
+                                        if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
+                                            mHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    if (mySeq != mNavSeqId) return;
+                                                    if (mIsReturningHome) {
+                                                        onReturnedHome();
+                                                    } else {
+                                                        onArrivedAtDestination();
+                                                    }
+                                                }
+                                            });
+                                        }
                                     }
-                                }
-                            });
+
+                                    @Override
+                                    public void onError(int errorCode, String errorString) throws android.os.RemoteException {
+                                        if (mySeq != mNavSeqId) return;
+                                        Log.e(TAG, "startNavigation error: " + errorCode + ", " + errorString);
+                                        mHandler.post(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                if (mySeq != mNavSeqId) return;
+                                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113
+                                                        || isRobotNearDestination(dest, 0.95)) {
+                                                    Log.i(TAG, "Robot is already near/in destination (" + errorCode + ") to " + dest
+                                                            + ", marking arrived successfully!");
+                                                    if (mIsReturningHome) {
+                                                        onReturnedHome();
+                                                    } else {
+                                                        onArrivedAtDestination();
+                                                    }
+                                                    return;
+                                                }
+                                                String errLow = errorString != null ? errorString.toLowerCase() : "";
+                                                if (errLow.contains("cancel") || errLow.contains("stop")) {
+                                                    Log.i(TAG, "Ignoring cancelled navigation error: " + errorString);
+                                                    return;
+                                                }
+                                                Toast.makeText(getContext(),
+                                                        "Lỗi điều hướng (" + errorCode + "): " + errorString, Toast.LENGTH_LONG)
+                                                        .show();
+                                                if (mIsEnglish) {
+                                                    TTSPlayer.playEnglishText("Navigation error, please check path.", null);
+                                                } else {
+                                                    TTSPlayer.playVietnameseText(
+                                                            "Không thể di chuyển đến " + dest + ", vui lòng kiểm tra vật cản.",
+                                                            null);
+                                                }
+                                            }
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
+                                        Log.i(TAG, "onStatusUpdate: " + status + " data=" + data);
+                                    }
+                                };
+                        int ret = RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, navListener);
+                        if (ret < 0) {
+                            Log.w(TAG, "startNavigation(" + dest + ") rejected immediately (ret=" + ret + "), retrying in 800ms...");
+                            try {
+                                RobotApi.getInstance().stopAutoChargeAction(0, true);
+                                RobotApi.getInstance().stopChargingByApp();
+                                RobotApi.getInstance().updateRadarStatus(0, true, null);
+                            } catch (Throwable ignored) {}
+                            mHandler.postDelayed(() -> {
+                                if (mySeq != mNavSeqId) return;
+                                try {
+                                    RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, navListener);
+                                } catch (Throwable ignored) {}
+                            }, 800);
                         }
+                    } catch (Throwable t) {
+                        Log.e(TAG, "delayed startNavigation error: " + t.getMessage());
                     }
-
-                    @Override
-                    public void onError(int errorCode, String errorString) throws android.os.RemoteException {
-                        Log.e(TAG, "startNavigation error: " + errorCode + ", " + errorString);
-                        mHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                                    Log.i(TAG, "Robot is already in destination (-113) to " + dest + ", marking arrived successfully!");
-                                    if (mIsReturningHome) {
-                                        onReturnedHome();
-                                    } else {
-                                        onArrivedAtDestination();
-                                    }
-                                    return;
-                                }
-                                Toast.makeText(getContext(), "Lỗi điều hướng (" + errorCode + "): " + errorString, Toast.LENGTH_LONG).show();
-                                if (mIsEnglish) {
-                                    TTSPlayer.playEnglishText("Navigation error, please check path.", null);
-                                } else {
-                                    TTSPlayer.playVietnameseText("Không thể di chuyển đến " + dest + ", vui lòng kiểm tra vật cản.", null);
-                                }
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
-                        Log.i(TAG, "onStatusUpdate: " + status + " data=" + data);
-                    }
-                });
+                }, 150);
             } else {
                 // Testing simulation when CoreService is not available
                 mHandler.postDelayed(new Runnable() {
@@ -2894,34 +3518,44 @@ public class DeliveryFragment extends Fragment {
     // =========================================================
 
     private void hideAllContentPanels() {
-        if (mPanelDeliveryConfig != null) mPanelDeliveryConfig.setVisibility(View.GONE);
-        if (mPanelModeSwitch != null) mPanelModeSwitch.setVisibility(View.GONE);
-        if (mPanelSettings != null) mPanelSettings.setVisibility(View.GONE);
-        if (mPanelCruiseConfig != null) mPanelCruiseConfig.setVisibility(View.GONE);
-        if (mPanelCruiseArrival != null) mPanelCruiseArrival.setVisibility(View.GONE);
-        if (mPanelLanguageSelect != null) mPanelLanguageSelect.setVisibility(View.GONE);
-        if (mPanelCollectionMode != null) mPanelCollectionMode.setVisibility(View.GONE);
+        if (mPanelDeliveryConfig != null)
+            mPanelDeliveryConfig.setVisibility(View.GONE);
+        if (mPanelModeSwitch != null)
+            mPanelModeSwitch.setVisibility(View.GONE);
+        if (mPanelSettings != null)
+            mPanelSettings.setVisibility(View.GONE);
+        if (mPanelCruiseConfig != null)
+            mPanelCruiseConfig.setVisibility(View.GONE);
+        if (mPanelCruiseArrival != null)
+            mPanelCruiseArrival.setVisibility(View.GONE);
+        if (mPanelLanguageSelect != null)
+            mPanelLanguageSelect.setVisibility(View.GONE);
+        if (mPanelCollectionMode != null)
+            mPanelCollectionMode.setVisibility(View.GONE);
     }
 
     private void restoreCurrentActiveModePanel() {
         hideAllContentPanels();
         switch (mCurrentActiveMode) {
             case MODE_COLLECTION:
-                if (mPanelCollectionMode != null) mPanelCollectionMode.setVisibility(View.VISIBLE);
+                if (mPanelCollectionMode != null)
+                    mPanelCollectionMode.setVisibility(View.VISIBLE);
                 break;
             case MODE_CRUISE:
-                if (mPanelCruiseConfig != null) mPanelCruiseConfig.setVisibility(View.VISIBLE);
+                if (mPanelCruiseConfig != null)
+                    mPanelCruiseConfig.setVisibility(View.VISIBLE);
                 break;
             case MODE_DELIVERY:
             case MODE_PROMO:
             default:
-                if (mPanelDeliveryConfig != null) mPanelDeliveryConfig.setVisibility(View.VISIBLE);
+                if (mPanelDeliveryConfig != null)
+                    mPanelDeliveryConfig.setVisibility(View.VISIBLE);
                 break;
         }
     }
 
     // =========================================================
-    // CHẾ ĐỘ DU THUYỀN (MINIMALIST CRUISE ENGINE)
+    // CHẾ ĐỘ Tuần Tra (MINIMALIST CRUISE ENGINE)
     // =========================================================
 
     private void switchActiveMode(int mode) {
@@ -2947,7 +3581,7 @@ public class DeliveryFragment extends Fragment {
                 if (mPanelCruiseConfig != null)
                     mPanelCruiseConfig.setVisibility(View.VISIBLE);
                 rebuildCruiseStationChips();
-                TTSPlayer.playVietnameseText("Chế độ Du thuyền", null);
+                TTSPlayer.playVietnameseText("Chế độ Tuần Tra", null);
                 break;
 
             case MODE_PROMO:
@@ -2985,10 +3619,14 @@ public class DeliveryFragment extends Fragment {
         Button btnConfirm = dialog.findViewById(R.id.btn_confirm_charge);
 
         if (mIsEnglish) {
-            if (tvTitle != null) tvTitle.setText("AUTO CHARGING DOCK");
-            if (tvDesc != null) tvDesc.setText("Do you want to send the robot back to the charging dock now?");
-            if (btnCancel != null) btnCancel.setText("Cancel");
-            if (btnConfirm != null) btnConfirm.setText("⚡ Go to Dock");
+            if (tvTitle != null)
+                tvTitle.setText("AUTO CHARGING DOCK");
+            if (tvDesc != null)
+                tvDesc.setText("Do you want to send the robot back to the charging dock now?");
+            if (btnCancel != null)
+                btnCancel.setText("Cancel");
+            if (btnConfirm != null)
+                btnConfirm.setText("⚡ Go to Dock");
         }
 
         if (tvBattery != null && mTvBatteryPill != null) {
@@ -3433,10 +4071,203 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
+    private void ensureCruiseLeftChargingPileIfNeeded(final Runnable onReady) {
+        boolean isCharging = false;
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                isCharging = RobotApi.getInstance().getChargeStatus();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (!isCharging) {
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+                    Intent bStatus = ctx.registerReceiver(null, ifilter);
+                    if (bStatus != null) {
+                        int status = bStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                        isCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                                status == BatteryManager.BATTERY_STATUS_FULL);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (!isCharging) {
+            try {
+                if (RobotApi.getInstance().isApiConnectedService()) {
+                    com.ainirobot.coreservice.client.actionbean.Pose p = RobotApi.getInstance().getCurrentPose();
+                    if (p != null) {
+                        JsonObject cp = RobotMapManager.getPlaceByName(mCurrentMap, "Charging Point");
+                        if (cp == null) cp = RobotMapManager.getPlaceByName(mCurrentMap, "Charging Pole");
+                        if (cp != null && cp.has("x") && cp.has("y")) {
+                            double dx = p.getX() - cp.get("x").getAsDouble();
+                            double dy = p.getY() - cp.get("y").getAsDouble();
+                            if (Math.hypot(dx, dy) < 0.85) {
+                                isCharging = true;
+                                Log.i(TAG, "⚡ Robot is within 0.85m of Charging Point/Pole, treating as docked.");
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (!isCharging) {
+            try {
+                RobotApi.getInstance().stopNavigation(0);
+                RobotApi.getInstance().stopAutoChargeAction(0, true);
+            } catch (Throwable ignored) {
+            }
+            mHandler.postDelayed(onReady, 250);
+            return;
+        }
+
+        Log.i(TAG, "⚡ Cruise start while docked in charging contacts. Auto-undocking...");
+        if (getContext() != null) {
+            Toast.makeText(getContext(), "⚡ Robot đang rời trạm sạc để tuần tra...", Toast.LENGTH_SHORT).show();
+        }
+        try {
+            RobotApi.getInstance().stopAutoChargeAction(0, true);
+            RobotApi.getInstance().stopChargingByApp();
+            RobotApi.getInstance().stopCharge(0);
+        } catch (Throwable t) {
+            Log.w(TAG, "stopAutoChargeAction error: " + t.getMessage());
+        }
+
+        final java.util.concurrent.atomic.AtomicBoolean executed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Runnable finishUndock = new Runnable() {
+            @Override
+            public void run() {
+                if (executed.compareAndSet(false, true)) {
+                    onReady.run();
+                }
+            }
+        };
+
+        final Runnable timeoutRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (executed.get()) return;
+                Log.w(TAG, "leaveChargingPile timed out (6.5s). Driving forward 1.5s fallback...");
+                try {
+                    RobotApi.getInstance().stopChargingByApp();
+                    RobotApi.getInstance().stopCharge(0);
+                    RobotApi.getInstance().goForward(0, 0.4f, null);
+                } catch (Throwable ignored) {
+                }
+                mHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            RobotApi.getInstance().stopMove(0, null);
+                            RobotApi.getInstance().updateRadarStatus(0, true, null);
+                        } catch (Throwable ignored) {}
+                        finishUndock.run();
+                    }
+                }, 1500);
+            }
+        };
+
+        mHandler.postDelayed(timeoutRunnable, 6500);
+
+        mHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (executed.get()) return;
+                try {
+                    RobotApi.getInstance().leaveChargingPile(0, 0.5f, 0.5f, new CommandListener() {
+                        @Override
+                        public void onResult(int result, String message) {
+                            Log.i(TAG, "Cruise leaveChargingPile onResult: " + result + ", msg=" + message);
+                            mHandler.removeCallbacks(timeoutRunnable);
+                            boolean failed = result < 0 || (message != null &&
+                                    (message.toLowerCase(Locale.ROOT).contains("fail")
+                                            || message.toLowerCase(Locale.ROOT).contains("error")));
+                            if (failed) {
+                                Log.w(TAG, "leaveChargingPile failed (" + result + "), driving forward 1.5s fallback...");
+                                try {
+                                    RobotApi.getInstance().stopChargingByApp();
+                                    RobotApi.getInstance().stopCharge(0);
+                                    RobotApi.getInstance().goForward(0, 0.4f, null);
+                                } catch (Throwable ignored) {
+                                }
+                                mHandler.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        try {
+                                            RobotApi.getInstance().stopMove(0, null);
+                                            RobotApi.getInstance().updateRadarStatus(0, true, null);
+                                        } catch (Throwable ignored) {}
+                                        finishUndock.run();
+                                    }
+                                }, 1500);
+                            } else {
+                                // Wait 2.5s so robot finishes physically rolling 0.5m off the charging contacts
+                                mHandler.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        boolean stillCharging = false;
+                                        try {
+                                            stillCharging = RobotApi.getInstance().getChargeStatus();
+                                        } catch (Throwable ignored) {}
+                                        if (stillCharging) {
+                                            Log.w(TAG, "Still on charging contacts after leaveChargingPile, driving forward 1.5s...");
+                                            try {
+                                                RobotApi.getInstance().stopChargingByApp();
+                                                RobotApi.getInstance().stopCharge(0);
+                                                RobotApi.getInstance().goForward(0, 0.4f, null);
+                                            } catch (Throwable ignored) {}
+                                            mHandler.postDelayed(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    try {
+                                                        RobotApi.getInstance().stopMove(0, null);
+                                                        RobotApi.getInstance().updateRadarStatus(0, true, null);
+                                                    } catch (Throwable ignored) {}
+                                                    finishUndock.run();
+                                                }
+                                            }, 1500);
+                                        } else {
+                                            try {
+                                                RobotApi.getInstance().updateRadarStatus(0, true, null);
+                                            } catch (Throwable ignored) {}
+                                            finishUndock.run();
+                                        }
+                                    }
+                                }, 2500);
+                            }
+                        }
+                    });
+                } catch (Throwable t) {
+                    Log.e(TAG, "Cruise leaveChargingPile exception: " + t.getMessage());
+                    mHandler.removeCallbacks(timeoutRunnable);
+                    try {
+                        RobotApi.getInstance().goForward(0, 0.4f, null);
+                    } catch (Throwable ignored) {
+                    }
+                    mHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                RobotApi.getInstance().stopMove(0, null);
+                            } catch (Throwable ignored) {}
+                            finishUndock.run();
+                        }
+                    }, 1500);
+                }
+            }
+        }, 300);
+    }
+
     private void startCruiseProcess() {
         if (mCruiseSelectedStations.isEmpty()) {
             Toast.makeText(getContext(), "Vui lòng chọn bàn tuần tra!", Toast.LENGTH_SHORT).show();
-            TTSPlayer.playVietnameseText("Vui lòng chọn bàn để bắt đầu du thuyền!", null);
+            TTSPlayer.playVietnameseText("Vui lòng chọn bàn để bắt đầu Tuần Tra!", null);
             return;
         }
 
@@ -3454,12 +4285,19 @@ public class DeliveryFragment extends Fragment {
             mPanelCruiseConfig.setVisibility(View.GONE);
         if (mOverlayCruising != null)
             mOverlayCruising.setVisibility(View.VISIBLE);
+        startDeliveryAdSlideshow(mIvCruisingAdBanner);
         if (mPanelCruiseArrival != null)
             mPanelCruiseArrival.setVisibility(View.GONE);
 
-        String firstDest = mCruiseSelectedStations.get(0);
-        TTSPlayer.playVietnameseText("Bắt đầu du thuyền tới " + firstDest, null);
-        navigateCruiseTo(firstDest);
+        final String firstDest = mCruiseSelectedStations.get(0);
+        TTSPlayer.playVietnameseText("Bắt đầu Tuần Tra tới " + firstDest, null);
+        ensureCruiseLeftChargingPileIfNeeded(new Runnable() {
+            @Override
+            public void run() {
+                if (!mIsCruising) return;
+                navigateCruiseTo(firstDest);
+            }
+        });
     }
 
     private void navigateCruiseTo(final String dest) {
@@ -3487,12 +4325,14 @@ public class DeliveryFragment extends Fragment {
                 // Đảm bảo radar LiDAR luôn mở và hoạt động tốt
                 try {
                     RobotApi.getInstance().updateRadarStatus(0, true, null);
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
 
                 float speed = (mCruiseSpeed > 0.1f) ? mCruiseSpeed : 0.6f;
                 try {
                     RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
 
                 RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) speed, 90 * 1000, new ActionListener() {
                     @Override
@@ -3514,13 +4354,19 @@ public class DeliveryFragment extends Fragment {
                             @Override
                             public void run() {
                                 if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                                    Log.i(TAG, "Cruise robot already in destination (-113) to " + dest + ", marking arrived!");
+                                    Log.i(TAG, "Cruise robot already in destination (-113) to " + dest
+                                            + ", marking arrived!");
                                     if (mIsCruising && !mIsCruisePaused) {
                                         onArrivedAtCruiseStation(dest);
                                     }
                                     return;
                                 }
                                 if (mIsCruising && !mIsCruisePaused) {
+                                    if (getContext() != null) {
+                                        Toast.makeText(getContext(),
+                                                "⚠️ Lỗi tuần tra (" + errorCode + "): " + errorString,
+                                                Toast.LENGTH_SHORT).show();
+                                    }
                                     checkEmergencyStatusAndRecover(dest);
                                 }
                             }
@@ -3556,14 +4402,16 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void checkEmergencyStatusAndRecover(final String dest) {
-        if (!mIsCruising || mIsCruisePaused) return;
+        if (!mIsCruising || mIsCruisePaused)
+            return;
 
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().getEmergencyStatus(0, new CommandListener() {
                     @Override
                     public void onResult(int status, String responseString) {
-                        Log.i(TAG, "checkEmergencyStatusAndRecover onResult: " + status + ", response: " + responseString);
+                        Log.i(TAG,
+                                "checkEmergencyStatusAndRecover onResult: " + status + ", response: " + responseString);
                         boolean isEmergency = false;
                         if (!TextUtils.isEmpty(responseString)) {
                             String lower = responseString.toLowerCase(Locale.ROOT);
@@ -3709,18 +4557,21 @@ public class DeliveryFragment extends Fragment {
                 mCruiseCurrentLoop++;
                 mCruiseCurrentIndex = 0;
                 String loopNextDest = mCruiseSelectedStations.get(0);
-                TTSPlayer.playVietnameseText("Bắt đầu vòng du thuyền tiếp theo.", null);
+                TTSPlayer.playVietnameseText("Bắt đầu vòng Tuần Tra tiếp theo.", null);
                 navigateCruiseTo(loopNextDest);
             } else {
                 // Completed all loops!
-                TTSPlayer.playVietnameseText("Hoàn tất du thuyền. Robot quay về vị trí chờ.", null);
+                com.ainirobot.robotos.cloud.CloudRobotManager.getInstance()
+                        .sendTaskCompleted("CRUISE", "COMPLETED", "Hoàn tất tuyến tuần tra");
+                TTSPlayer.playVietnameseText("Hoàn tất Tuần Tra. Robot quay về vị trí chờ.", null);
                 stopCruiseAndReturnHome();
             }
         }
     }
 
     private void toggleCruisePauseResume() {
-        if (!mIsCruising) return;
+        if (!mIsCruising)
+            return;
         mIsCruisePaused = !mIsCruisePaused;
         if (mIsCruisePaused) {
             if (mBtnCruisePauseResume != null)
@@ -3735,11 +4586,11 @@ public class DeliveryFragment extends Fragment {
             if (mCruiseArrivalTimer != null) {
                 mCruiseArrivalTimer.cancel();
             }
-            TTSPlayer.playVietnameseText("Tạm dừng du thuyền.", null);
+            TTSPlayer.playVietnameseText("Tạm dừng Tuần Tra.", null);
         } else {
             if (mBtnCruisePauseResume != null)
                 mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
-            TTSPlayer.playVietnameseText("Tiếp tục du thuyền.", null);
+            TTSPlayer.playVietnameseText("Tiếp tục Tuần Tra.", null);
 
             if (mIsArrivedAtCruisePoint) {
                 if (mCruiseRemainingMillis > 1000) {
@@ -3763,6 +4614,268 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
+    private boolean mIsMultiDelivering = false;
+    private final java.util.List<String> mMultiDeliveryStops = new java.util.ArrayList<>();
+    private int mMultiDeliveryIndex = 0;
+    private boolean mMultiDeliveryReturnStandby = true;
+    private int mMultiDeliveryDwellSec = 8;
+
+    private void handleCloudMultiDelivery(final String parameter) {
+        if (TextUtils.isEmpty(parameter)) return;
+        try {
+            org.json.JSONObject json = new org.json.JSONObject(parameter);
+            org.json.JSONArray arr = json.optJSONArray("stops");
+            java.util.List<String> stops = new java.util.ArrayList<>();
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    String s = arr.optString(i, "").trim();
+                    if (!TextUtils.isEmpty(s)) stops.add(s);
+                }
+            }
+            if (stops.isEmpty()) {
+                Toast.makeText(getContext(), "⚠️ Chuỗi giao hàng đa điểm trống", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            mMultiDeliveryStops.clear();
+            mMultiDeliveryStops.addAll(stops);
+            mMultiDeliveryIndex = 0;
+            mMultiDeliveryReturnStandby = json.optBoolean("returnStandby", true);
+            mMultiDeliveryDwellSec = Math.max(0, json.optInt("dwellSeconds", 8));
+            mIsMultiDelivering = true;
+            mIsCruising = false;
+
+            Toast.makeText(getContext(), "📦 Bắt đầu giao đa điểm (" + stops.size() + " bàn)", Toast.LENGTH_SHORT).show();
+            TTSPlayer.playVietnameseText("Bắt đầu giao hàng đa điểm tới " + stops.get(0), null);
+
+            ensureCruiseLeftChargingPileIfNeeded(new Runnable() {
+                @Override
+                public void run() {
+                    if (!mIsMultiDelivering) return;
+                    navigateNextMultiDeliveryStop();
+                }
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "handleCloudMultiDelivery error: " + t.getMessage());
+        }
+    }
+
+    private void navigateNextMultiDeliveryStop() {
+        if (!mIsMultiDelivering) return;
+        if (mMultiDeliveryIndex >= mMultiDeliveryStops.size()) {
+            mIsMultiDelivering = false;
+            com.ainirobot.robotos.cloud.CloudRobotManager.getInstance()
+                    .sendTaskCompleted("NAVIGATE", "COMPLETED", "Hoàn tất giao hàng đa điểm");
+            if (mMultiDeliveryReturnStandby) {
+                final String standby = findStandbyStation();
+                TTSPlayer.playVietnameseText("Đã giao xong tất cả các bàn, robot quay về " + standby, null);
+                try {
+                    if (RobotApi.getInstance().isApiConnectedService()) {
+                        float speed = (mSpeedReturn > 0.1f) ? mSpeedReturn : 0.6f;
+                        RobotApi.getInstance().startNavigation(0, standby, 0.75, (double) speed, 90 * 1000, new ActionListener() {
+                            @Override public void onResult(int status, String responseString) {}
+                            @Override public void onError(int errorCode, String errorString) {}
+                            @Override public void onStatusUpdate(int status, String data) {}
+                        });
+                    }
+                } catch (Throwable ignored) {}
+            } else {
+                TTSPlayer.playVietnameseText("Đã hoàn tất giao hàng đa điểm", null);
+            }
+            return;
+        }
+
+        final String stop = mMultiDeliveryStops.get(mMultiDeliveryIndex);
+        Toast.makeText(getContext(), "📦 Điểm " + (mMultiDeliveryIndex + 1) + "/" + mMultiDeliveryStops.size() + ": " + stop, Toast.LENGTH_SHORT).show();
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                float speed = (mCruiseSpeed > 0.1f) ? mCruiseSpeed : 0.6f;
+                RobotApi.getInstance().updateRadarStatus(0, true, null);
+                RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
+                RobotApi.getInstance().startNavigation(0, stop, 0.75, (double) speed, 90 * 1000, new ActionListener() {
+                    @Override
+                    public void onResult(int status, String responseString) {
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!mIsMultiDelivering) return;
+                                TTSPlayer.playVietnameseText("Đã tới " + stop + ", mời quý khách nhận đồ!", null);
+                                Toast.makeText(getContext(), "✅ Đã tới " + stop + " (chờ " + mMultiDeliveryDwellSec + "s)", Toast.LENGTH_SHORT).show();
+                                mHandler.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (!mIsMultiDelivering) return;
+                                        mMultiDeliveryIndex++;
+                                        navigateNextMultiDeliveryStop();
+                                    }
+                                }, mMultiDeliveryDwellSec * 1000L);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(int errorCode, String errorString) {
+                        mHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!mIsMultiDelivering) return;
+                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                    TTSPlayer.playVietnameseText("Đã tới " + stop + ", mời quý khách nhận đồ!", null);
+                                    mHandler.postDelayed(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (!mIsMultiDelivering) return;
+                                            mMultiDeliveryIndex++;
+                                            navigateNextMultiDeliveryStop();
+                                        }
+                                    }, mMultiDeliveryDwellSec * 1000L);
+                                } else {
+                                    Toast.makeText(getContext(), "⚠️ Bỏ qua " + stop + " (lỗi " + errorCode + ")", Toast.LENGTH_SHORT).show();
+                                    mMultiDeliveryIndex++;
+                                    navigateNextMultiDeliveryStop();
+                                }
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onStatusUpdate(int status, String data) {}
+                });
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "navigateNextMultiDeliveryStop error: " + t.getMessage());
+        }
+    }
+
+    private void returnToChargingStationFromCloud() {
+        mIsCruising = false;
+        mIsCruisePaused = false;
+        mIsArrivedAtCruisePoint = false;
+        mIsMultiDelivering = false;
+        if (mCruiseArrivalTimer != null) {
+            mCruiseArrivalTimer.cancel();
+            mCruiseArrivalTimer = null;
+        }
+
+        stopDeliveryAdSlideshow();
+        if (mOverlayCruising != null)
+            mOverlayCruising.setVisibility(View.GONE);
+        if (mPanelCruiseConfig != null)
+            mPanelCruiseConfig.setVisibility(View.VISIBLE);
+
+        boolean isCharging = false;
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                isCharging = RobotApi.getInstance().getChargeStatus();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!isCharging) {
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    IntentFilter ifilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+                    Intent bStatus = ctx.registerReceiver(null, ifilter);
+                    if (bStatus != null) {
+                        int status = bStatus.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                        isCharging = (status == BatteryManager.BATTERY_STATUS_CHARGING);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (isCharging) {
+            TTSPlayer.playVietnameseText("Robot đang ở trạm sạc pin.", null);
+            if (getContext() != null) {
+                Toast.makeText(getContext(), "⚡ Robot đang ở trạm sạc pin.", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().stopNavigation(0);
+                RobotApi.getInstance().stopMove(0, null);
+                RobotApi.getInstance().stopAutoChargeAction(0, true);
+                RobotApi.getInstance().updateRadarStatus(0, true, null);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        TTSPlayer.playVietnameseText("Robot đang quay về trạm sạc tự động", null);
+        if (getContext() != null) {
+            Toast.makeText(getContext(), "⚡ Đang về trạm sạc tự động...", Toast.LENGTH_SHORT).show();
+        }
+
+        mHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (RobotApi.getInstance().isApiConnectedService()) {
+                        int ret = RobotApi.getInstance().startNaviToAutoChargeAction(0, 5 * Definition.MINUTE, new ActionListener() {
+                            @Override
+                            public void onResult(int status, String responseString) {
+                                Log.i(TAG, "Cloud returnToChargingStation onResult: " + status + " " + responseString);
+                            }
+
+                            @Override
+                            public void onError(int errorCode, String errorString) {
+                                Log.e(TAG, "Cloud returnToChargingStation onError: " + errorCode + " " + errorString);
+                                mHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (getContext() != null) {
+                                            Toast.makeText(getContext(),
+                                                    "⚠️ Chuyển sang điều hướng tới Charging Point (" + errorCode + ")...",
+                                                    Toast.LENGTH_SHORT).show();
+                                        }
+                                        fallbackNavigateToChargePointFromCloud();
+                                    }
+                                });
+                            }
+
+                            @Override
+                            public void onStatusUpdate(int status, String data) {
+                            }
+                        });
+                        if (ret < 0) {
+                            Log.w(TAG, "startNaviToAutoChargeAction rejected (" + ret + "), falling back to Charging Point...");
+                            fallbackNavigateToChargePointFromCloud();
+                        }
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "Cloud returnToChargingStation exception: " + t.getMessage());
+                    fallbackNavigateToChargePointFromCloud();
+                }
+            }
+        }, 300);
+    }
+
+    private void fallbackNavigateToChargePointFromCloud() {
+        try {
+            if (!RobotApi.getInstance().isApiConnectedService()) return;
+            String target = "Charging Point";
+            if (RobotMapManager.getPlaceByName(mCurrentMap, "Charging Point") == null
+                    && RobotMapManager.getPlaceByName(mCurrentMap, "Charging Pole") != null) {
+                target = "Charging Pole";
+            }
+            RobotApi.getInstance().startNavigation(0, target, 0.75, 0.5, 90 * 1000, new ActionListener() {
+                @Override
+                public void onResult(int status, String responseString) {
+                    Log.i(TAG, "Fallback Charging Point onResult: " + status + " " + responseString);
+                }
+                @Override
+                public void onError(int errorCode, String errorString) {
+                    Log.e(TAG, "Fallback Charging Point onError: " + errorCode + " " + errorString);
+                }
+                @Override
+                public void onStatusUpdate(int status, String data) {}
+            });
+        } catch (Throwable t) {
+            Log.e(TAG, "fallbackNavigateToChargePointFromCloud error: " + t.getMessage());
+        }
+    }
+
     private void stopCruiseAndReturnHome() {
         mIsCruising = false;
         mIsCruisePaused = false;
@@ -3780,13 +4893,14 @@ public class DeliveryFragment extends Fragment {
         } catch (Throwable ignored) {
         }
 
+        stopDeliveryAdSlideshow();
         if (mOverlayCruising != null)
             mOverlayCruising.setVisibility(View.GONE);
         if (mPanelCruiseConfig != null)
             mPanelCruiseConfig.setVisibility(View.VISIBLE);
 
         final String homeStation = findStandbyStation();
-        TTSPlayer.playVietnameseText("Dừng du thuyền. Robot quay về " + homeStation, null);
+        TTSPlayer.playVietnameseText("Dừng Tuần Tra. Robot quay về " + homeStation, null);
 
         mHandler.postDelayed(new Runnable() {
             @Override
@@ -3795,38 +4909,45 @@ public class DeliveryFragment extends Fragment {
                     if (RobotApi.getInstance().isApiConnectedService()) {
                         try {
                             RobotApi.getInstance().updateRadarStatus(0, true, null);
-                        } catch (Throwable ignored) {}
+                        } catch (Throwable ignored) {
+                        }
 
                         float speed = (mSpeedReturn > 0.1f) ? mSpeedReturn : 0.6f;
                         try {
                             RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", speed), null);
-                        } catch (Throwable ignored) {}
+                        } catch (Throwable ignored) {
+                        }
 
-                        RobotApi.getInstance().startNavigation(0, homeStation, 0.75, (double) speed, 90 * 1000, new ActionListener() {
-                            @Override
-                            public void onResult(int status, String responseString) throws android.os.RemoteException {
-                                if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
-                                    TTSPlayer.playVietnameseText("Robot đã trở về vị trí chờ.", null);
-                                }
-                            }
-
-                            @Override
-                            public void onError(int errorCode, String errorString) throws android.os.RemoteException {
-                                Log.e(TAG, "Return to standby error: " + errorCode + " " + errorString);
-                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                                    mHandler.post(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            TTSPlayer.playVietnameseText("Robot đã ở ngay vị trí chờ.", null);
+                        RobotApi.getInstance().startNavigation(0, homeStation, 0.75, (double) speed, 90 * 1000,
+                                new ActionListener() {
+                                    @Override
+                                    public void onResult(int status, String responseString)
+                                            throws android.os.RemoteException {
+                                        if (status == Definition.RESULT_OK
+                                                || "succeed".equalsIgnoreCase(responseString)) {
+                                            TTSPlayer.playVietnameseText("Robot đã trở về vị trí chờ.", null);
                                         }
-                                    });
-                                }
-                            }
+                                    }
 
-                            @Override
-                            public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
-                            }
-                        });
+                                    @Override
+                                    public void onError(int errorCode, String errorString)
+                                            throws android.os.RemoteException {
+                                        Log.e(TAG, "Return to standby error: " + errorCode + " " + errorString);
+                                        if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                            mHandler.post(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    TTSPlayer.playVietnameseText("Robot đã ở ngay vị trí chờ.", null);
+                                                }
+                                            });
+                                        }
+                                    }
+
+                                    @Override
+                                    public void onStatusUpdate(int status, String data)
+                                            throws android.os.RemoteException {
+                                    }
+                                });
                     }
                 } catch (Throwable t) {
                     Log.e(TAG, "startNavigation to standby exception: " + t.getMessage());
@@ -3841,7 +4962,8 @@ public class DeliveryFragment extends Fragment {
                 if (RobotApi.getInstance().isApiConnectedService()) {
                     RobotApi.getInstance().registerStatusListener(Definition.STATUS_EMERGENCY, mEmergencyListener);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
             return;
         }
 
@@ -3877,9 +4999,11 @@ public class DeliveryFragment extends Fragment {
 
         if (!TextUtils.isEmpty(data)) {
             String lower = data.toLowerCase(Locale.ROOT);
-            if (lower.contains("req_emergency_press") || lower.contains("\"press\":true") || lower.contains("\"status\":true") || lower.contains("press")) {
+            if (lower.contains("req_emergency_press") || lower.contains("\"press\":true")
+                    || lower.contains("\"status\":true") || lower.contains("press")) {
                 isPressed = true;
-            } else if (lower.contains("req_emergency_release") || lower.contains("\"press\":false") || lower.contains("\"status\":false") || lower.contains("release")) {
+            } else if (lower.contains("req_emergency_release") || lower.contains("\"press\":false")
+                    || lower.contains("\"status\":false") || lower.contains("release")) {
                 isReleased = true;
             }
         }
@@ -3897,7 +5021,8 @@ public class DeliveryFragment extends Fragment {
                     RobotApi.getInstance().stopNavigation(0);
                     RobotApi.getInstance().stopMove(0, null);
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
 
             // 3. Cập nhật UI
             if (mBtnCruisePauseResume != null && mIsCruising) {
@@ -3910,7 +5035,7 @@ public class DeliveryFragment extends Fragment {
             TTSPlayer.playVietnameseText("Nút khẩn cấp đã mở.", null);
 
             if (mIsCruising && !mIsCruisePaused) {
-                // Tự động tiếp tục hành trình du thuyền sau khi mở nút khẩn cấp
+                // Tự động tiếp tục hành trình Tuần Tra sau khi mở nút khẩn cấp
                 if (mBtnCruisePauseResume != null) {
                     mBtnCruisePauseResume.setText(mIsEnglish ? "Pause" : "Tạm dừng");
                 }
@@ -3919,7 +5044,7 @@ public class DeliveryFragment extends Fragment {
                     public void run() {
                         if (mIsCruising && !mIsCruisePaused && !mIsEmergencyStopped) {
                             if (mIsArrivedAtCruisePoint) {
-                                TTSPlayer.playVietnameseText("Tiếp tục du thuyền.", null);
+                                TTSPlayer.playVietnameseText("Tiếp tục Tuần Tra.", null);
                                 if (mCruiseRemainingMillis > 1000) {
                                     startCruiseCountdown(mCruiseRemainingMillis);
                                 } else {
@@ -3928,7 +5053,7 @@ public class DeliveryFragment extends Fragment {
                             } else {
                                 if (mCruiseCurrentIndex < mCruiseSelectedStations.size()) {
                                     String target = mCruiseSelectedStations.get(mCruiseCurrentIndex);
-                                    TTSPlayer.playVietnameseText("Tiếp tục du thuyền tới " + target, null);
+                                    TTSPlayer.playVietnameseText("Tiếp tục Tuần Tra tới " + target, null);
                                     navigateCruiseTo(target);
                                 }
                             }
@@ -4107,7 +5232,7 @@ public class DeliveryFragment extends Fragment {
             mTvCruiseModeBadge.setText(isEnglish ? "Switch Mode" : "Đổi chế độ");
         }
         if (mTvCruiseHeaderTitle != null) {
-            mTvCruiseHeaderTitle.setText(isEnglish ? "CRUISE PATROL" : "CHẾ ĐỘ DU THUYỀN");
+            mTvCruiseHeaderTitle.setText(isEnglish ? "CRUISE PATROL" : "CHẾ ĐỘ Tuần Tra");
         }
         if (mBtnCruiseSelectAll != null) {
             mBtnCruiseSelectAll.setText(isEnglish ? "Select All" : "Chọn tất cả");
@@ -4116,10 +5241,10 @@ public class DeliveryFragment extends Fragment {
             mBtnCruiseClearAll.setText(isEnglish ? "Clear" : "Bỏ chọn");
         }
         if (mBtnStartCruise != null) {
-            mBtnStartCruise.setText(isEnglish ? "START CRUISE PATROL" : "BẮT ĐẦU DU THUYỀN TUẦN TRA");
+            mBtnStartCruise.setText(isEnglish ? "START CRUISE PATROL" : "BẮT ĐẦU Tuần Tra TUẦN TRA");
         }
         if (mTvCruiseActiveTitle != null) {
-            mTvCruiseActiveTitle.setText(isEnglish ? "CRUISING PATROL ACTIVE" : "ĐANG DU THUYỀN TUẦN TRA");
+            mTvCruiseActiveTitle.setText(isEnglish ? "CRUISING PATROL ACTIVE" : "ĐANG Tuần Tra TUẦN TRA");
         }
         if (mBtnCruiseNext != null) {
             mBtnCruiseNext.setText(isEnglish ? "Next" : "Đi tiếp");
@@ -4150,7 +5275,8 @@ public class DeliveryFragment extends Fragment {
     // =========================================================================
 
     private String getFriendlyFloorLabel(String mapName) {
-        if (TextUtils.isEmpty(mapName)) return "Tầng 1";
+        if (TextUtils.isEmpty(mapName))
+            return "Tầng 1";
 
         // 1. Kiểm tra cấu hình sàn/tầng chính xác từ floors_config.json của người dùng
         String configuredLabel = RobotMapManager.getFloorLabelFromConfig(mapName);
@@ -4163,35 +5289,35 @@ public class DeliveryFragment extends Fragment {
 
         // 2. Tầng G / Ground: bắt đầu bằng tg hoặc tangg hoặc chứa "tang g", "tầng g"
         // TUYỆT ĐỐI KHÔNG DÙNG canon.contains("g") vì chữ "tang" nào cũng có 'g'!
-        if (canon.startsWith("tg") || canon.startsWith("tangg") 
+        if (canon.startsWith("tg") || canon.startsWith("tangg")
                 || lower.contains("tang g") || lower.contains("tầng g") || lower.contains("ground")
                 || lower.startsWith("g-") || lower.startsWith("tg-") || canon.equals("g")) {
             return "Tầng G";
         }
 
         // 3. Tầng 1
-        if (canon.startsWith("t1") || canon.startsWith("tang1") 
+        if (canon.startsWith("t1") || canon.startsWith("tang1")
                 || lower.contains("tang 1") || lower.contains("tầng 1") || lower.contains("mt1")
                 || lower.startsWith("1-")) {
             return "Tầng 1";
         }
 
         // 4. Tầng 2
-        if (canon.startsWith("t2") || canon.startsWith("tang2") 
+        if (canon.startsWith("t2") || canon.startsWith("tang2")
                 || lower.contains("tang 2") || lower.contains("tầng 2") || lower.contains("mt2")
                 || lower.startsWith("2-")) {
             return "Tầng 2";
         }
 
         // 5. Tầng 3
-        if (canon.startsWith("t3") || canon.startsWith("tang3") 
+        if (canon.startsWith("t3") || canon.startsWith("tang3")
                 || lower.contains("tang 3") || lower.contains("tầng 3") || lower.contains("mt3")
                 || lower.startsWith("3-")) {
             return "Tầng 3";
         }
 
         // 6. Tầng 4
-        if (canon.startsWith("t4") || canon.startsWith("tang4") 
+        if (canon.startsWith("t4") || canon.startsWith("tang4")
                 || lower.contains("tang 4") || lower.contains("tầng 4") || lower.contains("mt4")
                 || lower.startsWith("4-")) {
             return "Tầng 4";
@@ -4201,24 +5327,30 @@ public class DeliveryFragment extends Fragment {
     }
 
     private JsonObject findBestElevatorPoint(String mapName, boolean isCabin) {
-        if (TextUtils.isEmpty(mapName)) return null;
+        if (TextUtils.isEmpty(mapName))
+            return null;
         try {
             JsonObject mapData = RobotMapManager.buildMapDataJson(mapName);
-            JsonArray places = (mapData != null && mapData.has("places")) ? mapData.getAsJsonArray("places") : new JsonArray();
+            JsonArray places = (mapData != null && mapData.has("places")) ? mapData.getAsJsonArray("places")
+                    : new JsonArray();
 
-            // Bổ sung các điểm lấy trực tiếp từ CoreService CHỈ KHI mapName là map đang chạy
+            // Bổ sung các điểm lấy trực tiếp từ CoreService CHỈ KHI mapName là map đang
+            // chạy
             String activeMap = mCurrentMap;
-            if (TextUtils.isEmpty(activeMap)) activeMap = RobotMapManager.getCurrentMapName();
-            boolean isActiveMap = !TextUtils.isEmpty(activeMap) && (
-                    RobotMapManager.canonicalize(activeMap).equals(RobotMapManager.canonicalize(mapName)) ||
-                    RobotMapManager.normalizeMapName(activeMap).equalsIgnoreCase(RobotMapManager.normalizeMapName(mapName))
-            );
+            if (TextUtils.isEmpty(activeMap))
+                activeMap = RobotMapManager.getCurrentMapName();
+            boolean isActiveMap = !TextUtils.isEmpty(activeMap)
+                    && (RobotMapManager.canonicalize(activeMap).equals(RobotMapManager.canonicalize(mapName)) ||
+                            RobotMapManager.normalizeMapName(activeMap)
+                                    .equalsIgnoreCase(RobotMapManager.normalizeMapName(mapName)));
             if (isActiveMap && RobotApi.getInstance().isApiConnectedService()) {
                 try {
-                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance().getPlaceList();
+                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance()
+                            .getPlaceList();
                     if (livePlaces != null && !livePlaces.isEmpty()) {
                         for (com.ainirobot.coreservice.client.actionbean.Pose lp : livePlaces) {
-                            if (lp == null || TextUtils.isEmpty(lp.getName())) continue;
+                            if (lp == null || TextUtils.isEmpty(lp.getName()))
+                                continue;
                             boolean exists = false;
                             for (int i = 0; i < places.size(); i++) {
                                 JsonObject ex = places.get(i).getAsJsonObject();
@@ -4237,14 +5369,17 @@ public class DeliveryFragment extends Fragment {
                             }
                         }
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
             }
 
             if (places.size() > 0) {
                 // 1. Exact priority matches
                 String[] priorities = isCabin
-                        ? new String[]{"TrongThangMay", "TrongThangMay_T2", "TrongThangMay_T1", "TrongThangMay_TG", "TrongTM", "TrongTha", "Cabin"}
-                        : new String[]{"ChoThangMay", "ChoThangMay_T2", "ChoThangMay_T1", "ChoThangMay_TG", "ChoTM", "ChoThan", "SanhThangMay", "SanhCho"};
+                        ? new String[] { "TrongThangMay", "TrongThangMay_T2", "TrongThangMay_T1", "TrongThangMay_TG",
+                                "TrongTM", "TrongTha", "Cabin" }
+                        : new String[] { "ChoThangMay", "ChoThangMay_T2", "ChoThangMay_T1", "ChoThangMay_TG", "ChoTM",
+                                "ChoThan", "SanhThangMay", "SanhCho" };
 
                 for (String prio : priorities) {
                     for (int i = 0; i < places.size(); i++) {
@@ -4280,7 +5415,8 @@ public class DeliveryFragment extends Fragment {
             if (isCabin) {
                 JsonObject universal = RobotMapManager.getUniversalCabinPoint();
                 if (universal != null) {
-                    Log.i(TAG, "findBestElevatorPoint: Fallback to universal cabin point for map '" + mapName + "': " + universal);
+                    Log.i(TAG, "findBestElevatorPoint: Fallback to universal cabin point for map '" + mapName + "': "
+                            + universal);
                     return universal;
                 }
             }
@@ -4292,17 +5428,21 @@ public class DeliveryFragment extends Fragment {
 
     private String resolveCabinPoint(String mapName) {
         JsonObject p = findBestElevatorPoint(mapName, true);
-        if (p != null && p.has("name")) return p.get("name").getAsString();
+        if (p != null && p.has("name"))
+            return p.get("name").getAsString();
         JsonObject direct = RobotMapManager.getPlaceByName(mapName, "TrongThangMay");
-        if (direct != null && direct.has("name")) return direct.get("name").getAsString();
+        if (direct != null && direct.has("name"))
+            return direct.get("name").getAsString();
         return "TrongThangMay";
     }
 
     private String resolveHallPoint(String mapName) {
         JsonObject p = findBestElevatorPoint(mapName, false);
-        if (p != null && p.has("name")) return p.get("name").getAsString();
+        if (p != null && p.has("name"))
+            return p.get("name").getAsString();
         JsonObject direct = RobotMapManager.getPlaceByName(mapName, "ChoThangMay");
-        if (direct != null && direct.has("name")) return direct.get("name").getAsString();
+        if (direct != null && direct.has("name"))
+            return direct.get("name").getAsString();
         return "ChoThangMay";
     }
 
@@ -4314,7 +5454,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void showElevatorConfigDialog() {
-        if (getContext() == null) return;
+        if (getContext() == null)
+            return;
 
         final List<RobotMapManager.FloorItem> currentFloors = new ArrayList<>(RobotMapManager.getFloorConfigs());
         final List<String> availableMaps = RobotMapManager.getAvailableMapList();
@@ -4361,7 +5502,8 @@ public class DeliveryFragment extends Fragment {
                     View btnChangeMap = row.findViewById(R.id.btn_change_map);
                     View btnDelete = row.findViewById(R.id.btn_delete_floor);
 
-                    String labelText = !TextUtils.isEmpty(item.floorLabel) ? item.floorLabel : ("Tầng " + item.floorNumber);
+                    String labelText = !TextUtils.isEmpty(item.floorLabel) ? item.floorLabel
+                            : ("Tầng " + item.floorNumber);
                     tvLabel.setText("🏢 " + labelText);
                     tvMap.setText("🗺️ Map: " + (!TextUtils.isEmpty(item.mapName) ? item.mapName : "(Chưa gán map)"));
 
@@ -4369,7 +5511,8 @@ public class DeliveryFragment extends Fragment {
                         @Override
                         public void onClick(View v) {
                             if (availableMaps.isEmpty()) {
-                                Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ!", Toast.LENGTH_SHORT).show();
+                                Toast.makeText(getContext(), "Không tìm thấy danh sách bản đồ!", Toast.LENGTH_SHORT)
+                                        .show();
                                 return;
                             }
                             CharSequence[] mapChoices = availableMaps.toArray(new CharSequence[0]);
@@ -4416,7 +5559,7 @@ public class DeliveryFragment extends Fragment {
         btnAddFloor.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                final String[] floorPresets = new String[]{
+                final String[] floorPresets = new String[] {
                         "Tầng G", "Tầng 1", "Tầng 2", "Tầng 3", "Tầng 4",
                         "Tầng 5", "Tầng 6", "Tầng 7", "Tầng 8", "Tầng B1", "Tầng B2"
                 };
@@ -4433,8 +5576,7 @@ public class DeliveryFragment extends Fragment {
                                             selectedFloorName,
                                             "",
                                             "TrongThangMay",
-                                            "ChoThangMay"
-                                    );
+                                            "ChoThangMay");
                                     currentFloors.add(newItem);
                                     refreshRowsRef[0].run();
                                     return;
@@ -4448,14 +5590,14 @@ public class DeliveryFragment extends Fragment {
                                             public void onClick(DialogInterface d2, int mapIdx) {
                                                 String chosenMap = availableMaps.get(mapIdx);
                                                 String numOnly = selectedFloorName.replaceAll("[^0-9]", "");
-                                                if (TextUtils.isEmpty(numOnly)) numOnly = selectedFloorName;
+                                                if (TextUtils.isEmpty(numOnly))
+                                                    numOnly = selectedFloorName;
                                                 RobotMapManager.FloorItem newItem = new RobotMapManager.FloorItem(
                                                         numOnly,
                                                         selectedFloorName,
                                                         chosenMap,
                                                         "TrongThangMay",
-                                                        "ChoThangMay"
-                                                );
+                                                        "ChoThangMay");
                                                 currentFloors.add(newItem);
                                                 refreshRowsRef[0].run();
                                             }
@@ -4481,13 +5623,15 @@ public class DeliveryFragment extends Fragment {
             public void onClick(View v) {
                 boolean saved = RobotMapManager.saveFloorConfigs(currentFloors);
                 if (saved) {
-                    Toast.makeText(getContext(), "✅ Đã lưu cấu hình thang máy (" + currentFloors.size() + " tầng)!", Toast.LENGTH_LONG).show();
+                    Toast.makeText(getContext(), "✅ Đã lưu cấu hình thang máy (" + currentFloors.size() + " tầng)!",
+                            Toast.LENGTH_LONG).show();
                     refreshFloorTabsUi();
                     loadStationsFromMap();
                     updateElevatorConfigStatusUi();
                     dialog.dismiss();
                 } else {
-                    Toast.makeText(getContext(), "❌ Lưu cấu hình thất bại, vui lòng thử lại!", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(getContext(), "❌ Lưu cấu hình thất bại, vui lòng thử lại!", Toast.LENGTH_SHORT)
+                            .show();
                 }
             }
         });
@@ -4496,7 +5640,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void showMultiFloorMissionSetupDialog() {
-        if (getContext() == null) return;
+        if (getContext() == null)
+            return;
 
         // Synchronize fresh active map
         String current = mCurrentMap;
@@ -4507,8 +5652,10 @@ public class DeliveryFragment extends Fragment {
             current = RobotMapManager.getCurrentMapName();
         }
 
-        // ƯU TIÊN: Lấy đúng danh sách tầng đã cấu hình trong Thang máy (floors_config.json)
-        // để robot chỉ hiển thị các tầng và map thực tế đang sử dụng (vd: Tầng G, Tầng 2)
+        // ƯU TIÊN: Lấy đúng danh sách tầng đã cấu hình trong Thang máy
+        // (floors_config.json)
+        // để robot chỉ hiển thị các tầng và map thực tế đang sử dụng (vd: Tầng G, Tầng
+        // 2)
         List<RobotMapManager.FloorItem> configuredFloors = RobotMapManager.getFloorConfigs();
         final List<String> sourceOptions = new ArrayList<>();
         final List<String> sourceMapKeys = new ArrayList<>();
@@ -4516,9 +5663,11 @@ public class DeliveryFragment extends Fragment {
         if (configuredFloors != null && !configuredFloors.isEmpty()) {
             for (RobotMapManager.FloorItem fi : configuredFloors) {
                 String m = fi.mapName;
-                if (TextUtils.isEmpty(m) || m.toLowerCase().contains("timeout")) continue;
+                if (TextUtils.isEmpty(m) || m.toLowerCase().contains("timeout"))
+                    continue;
                 String label = !TextUtils.isEmpty(fi.floorLabel) ? fi.floorLabel : ("Tầng " + fi.floorNumber);
-                boolean isCur = m.equalsIgnoreCase(current) || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
+                boolean isCur = m.equalsIgnoreCase(current)
+                        || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
                 sourceOptions.add((isCur ? "📍 [HIỆN TẠI] " : "🏢 ") + label + " (" + m + ")");
                 sourceMapKeys.add(m);
             }
@@ -4528,8 +5677,10 @@ public class DeliveryFragment extends Fragment {
         if (sourceMapKeys.isEmpty()) {
             final List<String> availableMaps = RobotMapManager.getAvailableMapList();
             for (String m : availableMaps) {
-                if (m.toLowerCase().contains("timeout")) continue;
-                boolean isCur = m.equalsIgnoreCase(current) || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
+                if (m.toLowerCase().contains("timeout"))
+                    continue;
+                boolean isCur = m.equalsIgnoreCase(current)
+                        || RobotMapManager.canonicalize(m).equals(RobotMapManager.canonicalize(current));
                 sourceOptions.add((isCur ? "📍 [HIỆN TẠI] " : "🏢 ") + getFriendlyFloorLabel(m) + " (" + m + ")");
                 sourceMapKeys.add(m);
             }
@@ -4555,7 +5706,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void onSourceFloorSelectedForMission(final String sourceMap, final List<String> availableMaps) {
-        if (getContext() == null) return;
+        if (getContext() == null)
+            return;
 
         final List<String> targetFloorOptions = new ArrayList<>();
         final List<String> targetMapKeys = new ArrayList<>();
@@ -4595,20 +5747,24 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void onTargetFloorSelectedForMission(final String sourceMap, final String targetMap) {
-        if (getContext() == null) return;
+        if (getContext() == null)
+            return;
 
         // Query places on target map
         JsonObject targetMapData = RobotMapManager.buildMapDataJson(targetMap);
-        JsonArray places = targetMapData != null && targetMapData.has("places") ? targetMapData.getAsJsonArray("places") : new JsonArray();
+        JsonArray places = targetMapData != null && targetMapData.has("places") ? targetMapData.getAsJsonArray("places")
+                : new JsonArray();
         final List<String> targetTables = new ArrayList<>();
 
         for (int i = 0; i < places.size(); i++) {
             JsonObject obj = places.get(i).getAsJsonObject();
             String name = obj.has("name") ? obj.get("name").getAsString() : "";
-            if (TextUtils.isEmpty(name)) continue;
+            if (TextUtils.isEmpty(name))
+                continue;
             String lower = name.toLowerCase();
             if (!lower.contains("thang") && !lower.contains("cabin") && !lower.contains("charg")
-                    && !lower.contains("stand") && !lower.contains("sạc") && !lower.contains("chờ") && !lower.contains("position")) {
+                    && !lower.contains("stand") && !lower.contains("sạc") && !lower.contains("chờ")
+                    && !lower.contains("position")) {
                 targetTables.add(name);
             }
         }
@@ -4617,13 +5773,15 @@ public class DeliveryFragment extends Fragment {
             for (int i = 0; i < places.size(); i++) {
                 JsonObject obj = places.get(i).getAsJsonObject();
                 String name = obj.has("name") ? obj.get("name").getAsString() : "";
-                if (!TextUtils.isEmpty(name) && !name.toLowerCase().contains("thang") && !name.toLowerCase().contains("cabin")) {
+                if (!TextUtils.isEmpty(name) && !name.toLowerCase().contains("thang")
+                        && !name.toLowerCase().contains("cabin")) {
                     targetTables.add(name);
                 }
             }
         }
 
-        // Tự động gợi ý bàn chuẩn theo tầng nếu bản đồ tầng đích chưa định nghĩa tên bàn
+        // Tự động gợi ý bàn chuẩn theo tầng nếu bản đồ tầng đích chưa định nghĩa tên
+        // bàn
         if (targetTables.isEmpty()) {
             String floorLabel = getFriendlyFloorLabel(targetMap);
             String cFloor = RobotMapManager.canonicalize(targetMap);
@@ -4660,42 +5818,56 @@ public class DeliveryFragment extends Fragment {
                 .show();
     }
 
-    private void confirmAndLaunchMultiFloorMission(final String sourceMap, final String targetMap, final String targetStation) {
-        if (getContext() == null) return;
+    private void confirmAndLaunchMultiFloorMission(final String sourceMap, final String targetMap,
+            final String targetStation) {
+        if (getContext() == null)
+            return;
 
         final String sourceHall = resolveHallPoint(sourceMap);
         JsonObject pSourceHall = RobotMapManager.getPlaceByName(sourceMap, sourceHall);
-        if (pSourceHall == null) pSourceHall = findBestElevatorPoint(sourceMap, false);
-        String actualSourceHall = (pSourceHall != null && pSourceHall.has("name")) ? pSourceHall.get("name").getAsString() : sourceHall;
+        if (pSourceHall == null)
+            pSourceHall = findBestElevatorPoint(sourceMap, false);
+        String actualSourceHall = (pSourceHall != null && pSourceHall.has("name"))
+                ? pSourceHall.get("name").getAsString()
+                : sourceHall;
         String sourceHallCoord = (pSourceHall != null && pSourceHall.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pSourceHall.get("x").getAsFloat(), pSourceHall.get("y").getAsFloat())
+                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pSourceHall.get("x").getAsFloat(),
+                        pSourceHall.get("y").getAsFloat())
                 : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
 
         final String cabinPoint = resolveCabinPoint(sourceMap);
         JsonObject pCabin = RobotMapManager.getPlaceByName(sourceMap, cabinPoint);
-        if (pCabin == null) pCabin = findBestElevatorPoint(sourceMap, true);
+        if (pCabin == null)
+            pCabin = findBestElevatorPoint(sourceMap, true);
         String actualCabin = (pCabin != null && pCabin.has("name")) ? pCabin.get("name").getAsString() : cabinPoint;
         String cabinCoord = (pCabin != null && pCabin.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pCabin.get("x").getAsFloat(), pCabin.get("y").getAsFloat())
+                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pCabin.get("x").getAsFloat(),
+                        pCabin.get("y").getAsFloat())
                 : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
 
         final String targetHall = resolveHallPoint(targetMap);
         JsonObject pTargetHall = RobotMapManager.getPlaceByName(targetMap, targetHall);
-        if (pTargetHall == null) pTargetHall = findBestElevatorPoint(targetMap, false);
-        String actualTargetHall = (pTargetHall != null && pTargetHall.has("name")) ? pTargetHall.get("name").getAsString() : targetHall;
+        if (pTargetHall == null)
+            pTargetHall = findBestElevatorPoint(targetMap, false);
+        String actualTargetHall = (pTargetHall != null && pTargetHall.has("name"))
+                ? pTargetHall.get("name").getAsString()
+                : targetHall;
         String targetHallCoord = (pTargetHall != null && pTargetHall.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pTargetHall.get("x").getAsFloat(), pTargetHall.get("y").getAsFloat())
+                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pTargetHall.get("x").getAsFloat(),
+                        pTargetHall.get("y").getAsFloat())
                 : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
 
         StringBuilder warnings = new StringBuilder();
         if (pSourceHall == null) {
-            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm chờ '").append(actualSourceHall).append("' trên map xuất phát!");
+            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm chờ '").append(actualSourceHall)
+                    .append("' trên map xuất phát!");
         }
         if (pCabin == null) {
             warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ cabin '").append(actualCabin).append("'!");
         }
         if (pTargetHall == null) {
-            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm ra sảnh '").append(actualTargetHall).append("' trên map đích!");
+            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm ra sảnh '").append(actualTargetHall)
+                    .append("' trên map đích!");
         }
 
         String msg = "LỘ TRÌNH THỬ NGHIỆM ĐI THANG MÁY:\n\n"
@@ -4706,7 +5878,8 @@ public class DeliveryFragment extends Fragment {
                 + "   • Neo vị trí cabin: " + actualCabin + " (Khóa tức thì tại buồng thang)\n"
                 + "   • Điểm ra sảnh: " + actualTargetHall + targetHallCoord + "\n"
                 + "   • Bàn giao món: " + targetStation + "\n"
-                + (warnings.length() > 0 ? warnings.toString() + "\n" : "\n✅ Tất cả tọa độ các điểm chờ và cabin đã sẵn sàng!\n")
+                + (warnings.length() > 0 ? warnings.toString() + "\n"
+                        : "\n✅ Tất cả tọa độ các điểm chờ và cabin đã sẵn sàng!\n")
                 + "\nRobot sẽ tự động di chuyển chính xác theo tọa độ tới từng điểm và hướng dẫn từng bước trên màn hình.";
 
         final String finalSourceHall = actualSourceHall;
@@ -4719,7 +5892,8 @@ public class DeliveryFragment extends Fragment {
                 .setPositiveButton("🚀 BẮT ĐẦU CHẠY", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        startMultiFloorMission(sourceMap, targetMap, targetStation, finalSourceHall, finalCabinPoint, finalTargetHall);
+                        startMultiFloorMission(sourceMap, targetMap, targetStation, finalSourceHall, finalCabinPoint,
+                                finalTargetHall);
                     }
                 })
                 .setNegativeButton("Hủy", null)
@@ -4727,12 +5901,16 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void startMultiFloorMission(final String sourceMap, final String targetMap, final String targetStation,
-                                        final String sourceHall, final String cabinPoint, final String targetHall) {
-        if (getContext() == null) return;
+            final String sourceHall, final String cabinPoint, final String targetHall) {
+        if (getContext() == null)
+            return;
 
         if (RobotApi.getInstance().isApiConnectedService() && !RobotApi.getInstance().isRobotEstimate()) {
-            Toast.makeText(getContext(), "⚠️ Robot đang mất định vị! Vui lòng định vị lại robot trước khi bắt đầu nhiệm vụ liên tầng.", Toast.LENGTH_LONG).show();
-            TTSPlayer.playVietnameseText("Robot đang mất định vị. Vui lòng định vị lại robot trước khi thực hiện nhiệm vụ liên tầng.", null);
+            Toast.makeText(getContext(),
+                    "⚠️ Robot đang mất định vị! Vui lòng định vị lại robot trước khi bắt đầu nhiệm vụ liên tầng.",
+                    Toast.LENGTH_LONG).show();
+            TTSPlayer.playVietnameseText(
+                    "Robot đang mất định vị. Vui lòng định vị lại robot trước khi thực hiện nhiệm vụ liên tầng.", null);
             return;
         }
 
@@ -4744,7 +5922,10 @@ public class DeliveryFragment extends Fragment {
         mMissionTargetHallStation = targetHall;
 
         if (mElevatorMissionDialog != null && mElevatorMissionDialog.isShowing()) {
-            try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
+            try {
+                mElevatorMissionDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
         }
 
         mElevatorMissionDialog = new Dialog(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
@@ -4770,7 +5951,8 @@ public class DeliveryFragment extends Fragment {
         mMissionBtnAbort = mElevatorMissionDialog.findViewById(R.id.btn_mission_abort);
 
         if (mMissionTvRoute != null) {
-            mMissionTvRoute.setText("Lộ trình: " + getFriendlyFloorLabel(sourceMap) + " ➔ " + getFriendlyFloorLabel(targetMap) + " (Bàn " + targetStation + ")");
+            mMissionTvRoute.setText("Lộ trình: " + getFriendlyFloorLabel(sourceMap) + " ➔ "
+                    + getFriendlyFloorLabel(targetMap) + " (Bàn " + targetStation + ")");
         }
 
         if (mMissionBtnAction != null) {
@@ -4822,7 +6004,8 @@ public class DeliveryFragment extends Fragment {
                         "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
                         true,
                         "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-                TTSPlayer.playVietnameseText("Đã tới sảnh chờ thang máy. Vui lòng mở cửa buồng thang và cho robot vào trong.", null);
+                TTSPlayer.playVietnameseText(
+                        "Đã tới sảnh chờ thang máy. Vui lòng mở cửa buồng thang và cho robot vào trong.", null);
             }
         });
     }
@@ -4847,14 +6030,16 @@ public class DeliveryFragment extends Fragment {
                     String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
                     updateMissionStepUI(2,
                             "Robot đã vào trong buồng cabin an toàn!",
-                            "Hãy bấm chọn " + targetFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
+                            "Hãy bấm chọn " + targetFloor
+                                    + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
                             true,
                             "🏢 THANG ĐÃ ĐẾN " + targetFloor + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-                    TTSPlayer.playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang lên " + targetFloor + ".", null);
+                    TTSPlayer
+                            .playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang lên "
+                                    + targetFloor + ".", null);
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
             // Advance to Step 3: Switch Map & Instant Relocalize
             mElevatorMissionStep = ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING;
             final String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
@@ -4864,7 +6049,8 @@ public class DeliveryFragment extends Fragment {
                     false,
                     "ĐANG ĐỔI BẢN ĐỒ & KHÓA VỊ TRÍ...");
 
-            TTSPlayer.playVietnameseText("Thang máy đã đến " + targetFloor + ". Đang đổi bản đồ và tự động định vị lại.", null);
+            TTSPlayer.playVietnameseText(
+                    "Thang máy đã đến " + targetFloor + ". Đang đổi bản đồ và tự động định vị lại.", null);
             Log.i(TAG, "MultiFloorMission: Step 3 switching map to " + mMissionTargetMap);
 
             RobotMapManager.switchMap(mMissionTargetMap, new CommandListener() {
@@ -4909,11 +6095,14 @@ public class DeliveryFragment extends Fragment {
                                                         public void run() {
                                                             updateLocalizationBadge(true);
                                                             updateMissionStepUI(3,
-                                                                    "Đã đổi sang " + targetFloor + " & Khóa vị trí tức thì!",
+                                                                    "Đã đổi sang " + targetFloor
+                                                                            + " & Khóa vị trí tức thì!",
                                                                     "Cửa thang máy tầng đích đã mở, bấm nút bên dưới để robot bước ra sảnh.",
                                                                     true,
                                                                     "🚪 CỬA TẦNG ĐÍCH ĐÃ MỞ ➔ CHO ROBOT RA SẢNH");
-                                                            TTSPlayer.playVietnameseText("Đã đổi sang " + targetFloor + " và định vị tức thì thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                                                            TTSPlayer.playVietnameseText("Đã đổi sang " + targetFloor
+                                                                    + " và định vị tức thì thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
+                                                                    null);
                                                         }
                                                     });
                                                 }
@@ -4929,13 +6118,14 @@ public class DeliveryFragment extends Fragment {
                                     "Cửa thang máy tầng đích đã mở, bấm nút bên dưới để robot bước ra sảnh.",
                                     true,
                                     "🚪 CỬA TẦNG ĐÍCH ĐÃ MỞ ➔ CHO ROBOT RA SẢNH");
-                            TTSPlayer.playVietnameseText("Đã đổi sang " + targetFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                            TTSPlayer.playVietnameseText(
+                                    "Đã đổi sang " + targetFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
+                                    null);
                         }
                     }, 1200);
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
             // Lượt đi: Robot lăn bánh ra ngoài sảnh VÀ TỰ ĐỘNG TIẾP TỤC ĐẾN BÀN GIAO MÓN!
             mElevatorMissionStep = ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE;
             updateMissionStepUI(4,
@@ -4944,7 +6134,8 @@ public class DeliveryFragment extends Fragment {
                     false,
                     "ĐANG LĂN BÁNH RA NGOÀI SẢNH...");
 
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh và tự động đi đến bàn giao món.", null);
+            TTSPlayer.playVietnameseText(
+                    "Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh và tự động đi đến bàn giao món.", null);
             Log.i(TAG, "MultiFloorMission: Step 4 navigating to hall " + mMissionTargetHallStation);
 
             navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
@@ -4957,7 +6148,8 @@ public class DeliveryFragment extends Fragment {
                             false,
                             "ĐANG TỰ ĐỘNG DI CHUYỂN TỚI BÀN...");
 
-                    TTSPlayer.playVietnameseText("Robot đã ra ngoài sảnh an toàn. Đang tự động di chuyển đến bàn " + mMissionTargetStation + " để giao món.", null);
+                    TTSPlayer.playVietnameseText("Robot đã ra ngoài sảnh an toàn. Đang tự động di chuyển đến bàn "
+                            + mMissionTargetStation + " để giao món.", null);
                     Log.i(TAG, "MultiFloorMission: Auto-navigating from hall to target table " + mMissionTargetStation);
 
                     navigateToElevatorPoint(mMissionTargetMap, mMissionTargetStation, new Runnable() {
@@ -4967,17 +6159,19 @@ public class DeliveryFragment extends Fragment {
                             String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
                             updateMissionStepUI(4,
                                     "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
-                                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ " + sourceFloor + ".",
+                                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ "
+                                            + sourceFloor + ".",
                                     true,
                                     "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
-                            TTSPlayer.playVietnameseText("Xin chào quý khách, món ăn đã được giao tới bàn " + mMissionTargetStation + ". Kính mời quý khách nhận món!", null);
+                            TTSPlayer.playVietnameseText("Xin chào quý khách, món ăn đã được giao tới bàn "
+                                    + mMissionTargetStation + ". Kính mời quý khách nhận món!", null);
                         }
                     });
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
-            // Khách lấy món xong -> Dọn dẹp khay và tự động bắt đầu nhiệm vụ đi thang máy chiều về!
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
+            // Khách lấy món xong -> Dọn dẹp khay và tự động bắt đầu nhiệm vụ đi thang máy
+            // chiều về!
             for (TraySlot slot : mTraySlots) {
                 slot.destination = "";
                 slot.targetMap = "";
@@ -4986,8 +6180,7 @@ public class DeliveryFragment extends Fragment {
             mActiveTray = 1;
             refreshTrayShelvesUi();
             startReturnTripFromTable();
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL) {
             // Lượt về: Robot tiến vào buồng cabin
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN;
             updateMissionStepUI(5,
@@ -5006,14 +6199,16 @@ public class DeliveryFragment extends Fragment {
                     String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
                     updateMissionStepUI(5,
                             "Robot đã vào trong buồng cabin an toàn!",
-                            "Hãy bấm chọn " + sourceFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
+                            "Hãy bấm chọn " + sourceFloor
+                                    + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
                             true,
                             "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-                    TTSPlayer.playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang về " + sourceFloor + ".", null);
+                    TTSPlayer.playVietnameseText(
+                            "Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang về " + sourceFloor + ".",
+                            null);
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN) {
             // Lượt về: Đổi Map về tầng xuất phát & Khóa vị trí tức thì
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING;
             final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
@@ -5023,7 +6218,8 @@ public class DeliveryFragment extends Fragment {
                     false,
                     "ĐANG ĐỔI BẢN ĐỒ & KHÓA VỊ TRÍ...");
 
-            TTSPlayer.playVietnameseText("Thang máy đã về " + sourceFloor + ". Đang đổi bản đồ và tự động định vị lại.", null);
+            TTSPlayer.playVietnameseText("Thang máy đã về " + sourceFloor + ". Đang đổi bản đồ và tự động định vị lại.",
+                    null);
             Log.i(TAG, "MultiFloorMission Return: Switching map to " + mMissionSourceMap);
 
             RobotMapManager.switchMap(mMissionSourceMap, new CommandListener() {
@@ -5062,7 +6258,9 @@ public class DeliveryFragment extends Fragment {
                                                                     "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
                                                                     true,
                                                                     "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
-                                                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor + " và định vị thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                                                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor
+                                                                    + " và định vị thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
+                                                                    null);
                                                         }
                                                     });
                                                 }
@@ -5077,13 +6275,13 @@ public class DeliveryFragment extends Fragment {
                                     "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
                                     true,
                                     "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
-                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
+                            TTSPlayer.playVietnameseText(
+                                    "Đã về " + sourceFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
                         }
                     }, 1200);
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING) {
             // Lượt về: Lăn bánh ra sảnh xuất phát VÀ TỰ ĐỘNG CHẠY TIẾP VỀ STAND-BY POINT!
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME;
             final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
@@ -5091,11 +6289,13 @@ public class DeliveryFragment extends Fragment {
 
             updateMissionStepUI(5,
                     "Robot đang lăn bánh ra ngoài sảnh: '" + mMissionSourceHallStation + "'...",
-                    "Quan sát robot ra khỏi cabin an toàn. Robot sẽ tự động chạy tiếp về điểm chờ '" + homeStation + "'.",
+                    "Quan sát robot ra khỏi cabin an toàn. Robot sẽ tự động chạy tiếp về điểm chờ '" + homeStation
+                            + "'.",
                     false,
                     "ĐANG LĂN BÁNH RA SẢNH...");
 
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra sảnh và tự động trở về điểm chờ.", null);
+            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra sảnh và tự động trở về điểm chờ.",
+                    null);
             Log.i(TAG, "MultiFloorMission Return: Exiting to source hall " + mMissionSourceHallStation);
 
             navigateToElevatorPoint(mMissionSourceMap, mMissionSourceHallStation, new Runnable() {
@@ -5108,7 +6308,8 @@ public class DeliveryFragment extends Fragment {
                             false,
                             "ĐANG VỀ ĐIỂM CHỜ: " + homeStation);
 
-                    TTSPlayer.playVietnameseText("Robot đã ra sảnh an toàn. Đang tự động trở về điểm chờ " + homeStation + ".", null);
+                    TTSPlayer.playVietnameseText(
+                            "Robot đã ra sảnh an toàn. Đang tự động trở về điểm chờ " + homeStation + ".", null);
                     Log.i(TAG, "MultiFloorMission Return: Navigating to standby home " + homeStation);
 
                     navigateToElevatorPoint(mMissionSourceMap, homeStation, new Runnable() {
@@ -5117,23 +6318,28 @@ public class DeliveryFragment extends Fragment {
                             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
                             updateMissionStepUI(5,
                                     "🎉 HOÀN THÀNH XUẤT SẮC!",
-                                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + homeStation + "' an toàn!",
+                                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + homeStation
+                                            + "' an toàn!",
                                     true,
                                     "🎉 HOÀN TẤT & ĐÓNG");
-                            TTSPlayer.playVietnameseText("Nhiệm vụ hoàn thành xuất sắc! Robot đã trở về điểm chờ " + homeStation + " an toàn. Sẵn sàng phục vụ!", null);
+                            TTSPlayer.playVietnameseText("Nhiệm vụ hoàn thành xuất sắc! Robot đã trở về điểm chờ "
+                                    + homeStation + " an toàn. Sẵn sàng phục vụ!", null);
                         }
                     });
                 }
             });
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED) {
             // Close mission dialog
             if (mElevatorMissionDialog != null) {
-                try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
+                try {
+                    mElevatorMissionDialog.dismiss();
+                } catch (Throwable ignored) {
+                }
                 mElevatorMissionDialog = null;
             }
             mElevatorMissionStep = ElevatorMissionStep.IDLE;
-            Toast.makeText(getContext(), "🎉 Nhiệm vụ đi thang máy liên tầng đã hoàn thành xuất sắc!", Toast.LENGTH_LONG).show();
+            Toast.makeText(getContext(), "🎉 Nhiệm vụ đi thang máy liên tầng đã hoàn thành xuất sắc!",
+                    Toast.LENGTH_LONG).show();
         }
     }
 
@@ -5153,7 +6359,8 @@ public class DeliveryFragment extends Fragment {
                 false,
                 "ĐANG DI CHUYỂN RA SẢNH THANG...");
 
-        TTSPlayer.playVietnameseText("Cảm ơn quý khách. Robot đang di chuyển ra sảnh thang máy để trở về " + sourceFloor + ".", null);
+        TTSPlayer.playVietnameseText(
+                "Cảm ơn quý khách. Robot đang di chuyển ra sảnh thang máy để trở về " + sourceFloor + ".", null);
         Log.i(TAG, "MultiFloorMission Return: Going to hall " + mMissionTargetHallStation + " on " + mMissionTargetMap);
 
         navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
@@ -5165,7 +6372,8 @@ public class DeliveryFragment extends Fragment {
                         "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
                         true,
                         "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-                TTSPlayer.playVietnameseText("Đã tới sảnh thang máy. Vui lòng mở cửa buồng thang để robot vào trong.", null);
+                TTSPlayer.playVietnameseText("Đã tới sảnh thang máy. Vui lòng mở cửa buồng thang để robot vào trong.",
+                        null);
             }
         });
     }
@@ -5177,7 +6385,8 @@ public class DeliveryFragment extends Fragment {
                 JsonArray places = mapData.getAsJsonArray("places");
                 for (JsonElement el : places) {
                     JsonObject obj = el.getAsJsonObject();
-                    if (!obj.has("name")) continue;
+                    if (!obj.has("name"))
+                        continue;
                     String s = obj.get("name").getAsString();
                     String lower = s.toLowerCase(Locale.ROOT).trim();
                     if (lower.equals("stand-by point") || lower.equals("standby point") || lower.equals("standby")
@@ -5187,25 +6396,30 @@ public class DeliveryFragment extends Fragment {
                 }
                 for (JsonElement el : places) {
                     JsonObject obj = el.getAsJsonObject();
-                    if (!obj.has("name")) continue;
+                    if (!obj.has("name"))
+                        continue;
                     String s = obj.get("name").getAsString();
                     String lower = s.toLowerCase(Locale.ROOT).trim();
                     if ((lower.contains("stand") || lower.contains("chờ") || lower.contains("cho"))
-                            && !lower.contains("chothang") && !lower.contains("chờ thang") && !lower.contains("thang")) {
+                            && !lower.contains("chothang") && !lower.contains("chờ thang")
+                            && !lower.contains("thang")) {
                         return s;
                     }
                 }
                 for (JsonElement el : places) {
                     JsonObject obj = el.getAsJsonObject();
-                    if (!obj.has("name")) continue;
+                    if (!obj.has("name"))
+                        continue;
                     String s = obj.get("name").getAsString();
                     String lower = s.toLowerCase(Locale.ROOT).trim();
-                    if (lower.contains("charg") || lower.contains("sạc") || lower.contains("pile") || lower.contains("dock")) {
+                    if (lower.contains("charg") || lower.contains("sạc") || lower.contains("pile")
+                            || lower.contains("dock")) {
                         return s;
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
         return "Stand-by Point";
     }
 
@@ -5218,49 +6432,47 @@ public class DeliveryFragment extends Fragment {
                     true,
                     "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
             TTSPlayer.playVietnameseText("Đã chuyển sang bước tiếp theo. Vui lòng mở cửa buồng thang.", null);
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_ENTERING_CABIN) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_ENTERING_CABIN) {
             mElevatorMissionStep = ElevatorMissionStep.STEP_2_IN_CABIN;
             String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
             updateMissionStepUI(2,
                     "Robot đã vào trong buồng cabin an toàn!",
-                    "Hãy bấm chọn " + targetFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
+                    "Hãy bấm chọn " + targetFloor
+                            + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
                     true,
                     "🏢 THANG ĐÃ ĐẾN " + targetFloor + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-            TTSPlayer.playVietnameseText("Robot đã ở trong buồng cabin. Vui lòng điều khiển thang lên " + targetFloor + ".", null);
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING ||
-                 mElevatorMissionStep == ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE) {
+            TTSPlayer.playVietnameseText(
+                    "Robot đã ở trong buồng cabin. Vui lòng điều khiển thang lên " + targetFloor + ".", null);
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING ||
+                mElevatorMissionStep == ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE) {
             mElevatorMissionStep = ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE;
             String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
             updateMissionStepUI(4,
                     "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
-                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ " + sourceFloor + ".",
+                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ "
+                            + sourceFloor + ".",
                     true,
                     "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
             startReturnTripFromTable();
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL) {
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL;
             updateMissionStepUI(5,
                     "Đã tới sảnh chờ thang máy!",
                     "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
                     true,
                     "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN) {
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_IN_CABIN;
             String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
             updateMissionStepUI(5,
                     "Robot đã vào trong buồng cabin an toàn!",
-                    "Hãy bấm chọn " + sourceFloor + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
+                    "Hãy bấm chọn " + sourceFloor
+                            + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
                     true,
                     "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-        }
-        else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
-                 mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME) {
+        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
+                mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME) {
             mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
             String home = findStandbyStationForMap(mMissionSourceMap);
             updateMissionStepUI(5,
@@ -5271,7 +6483,8 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
-    private void updateMissionStepUI(int stepIndex, String title, String detail, boolean actionEnabled, String actionText) {
+    private void updateMissionStepUI(int stepIndex, String title, String detail, boolean actionEnabled,
+            String actionText) {
         if (mMissionTvStepBadge != null) {
             boolean isReturn = (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL ||
                     mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL ||
@@ -5307,7 +6520,8 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void updateStepPill(TextView pill, boolean isActive, boolean isCompleted) {
-        if (pill == null) return;
+        if (pill == null)
+            return;
         if (isActive) {
             pill.setBackgroundResource(R.drawable.bg_btn_table_selected);
             pill.setTextColor(Color.WHITE);
@@ -5328,12 +6542,16 @@ public class DeliveryFragment extends Fragment {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().stopNavigation(0);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
 
         TTSPlayer.playVietnameseText("Đã hủy nhiệm vụ đi thang máy.", null);
         mElevatorMissionStep = ElevatorMissionStep.IDLE;
         if (mElevatorMissionDialog != null) {
-            try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
+            try {
+                mElevatorMissionDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
             mElevatorMissionDialog = null;
         }
         Toast.makeText(getContext(), "🛑 Đã hủy nhiệm vụ liên tầng!", Toast.LENGTH_SHORT).show();
@@ -5347,11 +6565,14 @@ public class DeliveryFragment extends Fragment {
             }
 
             final String activeMap = !TextUtils.isEmpty(mapName) ? mapName : mCurrentMap;
-            final boolean isCabin = destName.toLowerCase().contains("trong") || destName.toLowerCase().contains("cabin");
-            final boolean isHall = !isCabin && (destName.toLowerCase().contains("cho") || destName.toLowerCase().contains("sanh") || destName.toLowerCase().contains("thang"));
+            final boolean isCabin = destName.toLowerCase().contains("trong")
+                    || destName.toLowerCase().contains("cabin");
+            final boolean isHall = !isCabin && (destName.toLowerCase().contains("cho")
+                    || destName.toLowerCase().contains("sanh") || destName.toLowerCase().contains("thang"));
             final boolean isElevatorTarget = isCabin || isHall;
 
-            // 1. Direct name lookup first (ensures exact ChoThangMay or TrongThangMay coordinates are used)
+            // 1. Direct name lookup first (ensures exact ChoThangMay or TrongThangMay
+            // coordinates are used)
             JsonObject p = RobotMapManager.getPlaceByName(activeMap, destName);
 
             // 2. Strict elevator search only if not found by exact name
@@ -5362,17 +6583,21 @@ public class DeliveryFragment extends Fragment {
             // 3. Fallback to live CoreService places directly
             if (p == null && RobotApi.getInstance().isApiConnectedService()) {
                 try {
-                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance().getPlaceList();
+                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance()
+                            .getPlaceList();
                     if (livePlaces != null && !livePlaces.isEmpty()) {
                         String cTarget = RobotMapManager.canonicalize(destName);
                         for (com.ainirobot.coreservice.client.actionbean.Pose lp : livePlaces) {
-                            if (lp == null || TextUtils.isEmpty(lp.getName())) continue;
+                            if (lp == null || TextUtils.isEmpty(lp.getName()))
+                                continue;
                             String cLp = RobotMapManager.canonicalize(lp.getName());
                             boolean matches = cLp.equals(cTarget) || cLp.contains(cTarget) || cTarget.contains(cLp);
                             if (!matches && isElevatorTarget) {
                                 if (isCabin) {
-                                    matches = cLp.contains("trongthang") || cLp.contains("cabin") || cLp.contains("buongthang")
-                                            || (cLp.contains("trong") && cLp.contains("thang")) || cLp.contains("trongtm")
+                                    matches = cLp.contains("trongthang") || cLp.contains("cabin")
+                                            || cLp.contains("buongthang")
+                                            || (cLp.contains("trong") && cLp.contains("thang"))
+                                            || cLp.contains("trongtm")
                                             || cLp.contains("diemtrong");
                                 } else {
                                     matches = cLp.contains("chothang") || cLp.contains("sanhthang")
@@ -5386,18 +6611,21 @@ public class DeliveryFragment extends Fragment {
                                 p.addProperty("x", Math.round(lp.getX() * 100.0) / 100.0);
                                 p.addProperty("y", Math.round(lp.getY() * 100.0) / 100.0);
                                 p.addProperty("theta", Math.round(lp.getTheta() * 100.0) / 100.0);
-                                Log.i(TAG, "Found target '" + destName + "' from CoreService live poses: " + lp.getName() + " -> (" + lp.getX() + ", " + lp.getY() + ")");
+                                Log.i(TAG, "Found target '" + destName + "' from CoreService live poses: "
+                                        + lp.getName() + " -> (" + lp.getX() + ", " + lp.getY() + ")");
                                 break;
                             }
                         }
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
             }
 
             if (p == null && isCabin) {
                 p = RobotMapManager.getUniversalCabinPoint();
                 if (p != null) {
-                    Log.i(TAG, "navigateToElevatorPoint: Adopted universal cabin point for map '" + activeMap + "': " + p);
+                    Log.i(TAG,
+                            "navigateToElevatorPoint: Adopted universal cabin point for map '" + activeMap + "': " + p);
                 }
             }
 
@@ -5406,13 +6634,18 @@ public class DeliveryFragment extends Fragment {
                 try {
                     JsonObject md = RobotMapManager.buildMapDataJson(activeMap);
                     if (md != null && md.has("places")) {
-                        Log.w(TAG, "Available places on '" + activeMap + "': " + md.getAsJsonArray("places").toString());
+                        Log.w(TAG,
+                                "Available places on '" + activeMap + "': " + md.getAsJsonArray("places").toString());
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                }
                 mHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        Toast.makeText(getContext(), "⚠️ Không tìm thấy điểm '" + destName + "' trên map '" + activeMap + "'. Vui lòng kiểm tra lại điểm hoặc bấm '⏩ BỎ QUA BƯỚC NÀY'.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(getContext(),
+                                "⚠️ Không tìm thấy điểm '" + destName + "' trên map '" + activeMap
+                                        + "'. Vui lòng kiểm tra lại điểm hoặc bấm '⏩ BỎ QUA BƯỚC NÀY'.",
+                                Toast.LENGTH_LONG).show();
                     }
                 });
                 return;
@@ -5423,9 +6656,11 @@ public class DeliveryFragment extends Fragment {
             final Float posY = p.has("y") ? p.get("y").getAsFloat() : null;
             final Float posTheta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
 
-            Log.i(TAG, "navigateToElevatorPoint: Navigating to '" + actualDest + "' on map '" + activeMap + "' -> coords=(" + posX + ", " + posY + "), isCabin=" + isCabin + ", isHall=" + isHall);
+            Log.i(TAG, "navigateToElevatorPoint: Navigating to '" + actualDest + "' on map '" + activeMap
+                    + "' -> coords=(" + posX + ", " + posY + "), isCabin=" + isCabin + ", isHall=" + isHall);
 
-            // 1. Proximity check bằng tọa độ SLAM thực tế thời gian thực (chỉ hợp lệ khi robot ĐANG ĐƯỢC ĐỊNH VỊ)
+            // 1. Proximity check bằng tọa độ SLAM thực tế thời gian thực (chỉ hợp lệ khi
+            // robot ĐANG ĐƯỢC ĐỊNH VỊ)
             try {
                 if (RobotApi.getInstance().isApiConnectedService() && RobotApi.getInstance().isRobotEstimate()) {
                     com.ainirobot.coreservice.client.actionbean.Pose livePose = RobotApi.getInstance().getCurrentPose();
@@ -5435,12 +6670,16 @@ public class DeliveryFragment extends Fragment {
                             double dist = Math.hypot(livePose.getX() - posX, livePose.getY() - posY);
                             double arrivalDist = isCabin ? 0.35 : 0.70;
                             if (dist < arrivalDist) {
-                                Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest + " (dist=" + dist + "m < " + arrivalDist + "m). Hoàn tất bước!");
+                                Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest
+                                        + " (dist=" + dist + "m < " + arrivalDist + "m). Hoàn tất bước!");
                                 mHandler.post(new Runnable() {
                                     @Override
                                     public void run() {
-                                        Toast.makeText(getContext(), "✅ Robot đã ở sát điểm '" + actualDest + "' (" + String.format(Locale.US, "%.2f", dist) + "m). Chuyển bước tiếp!", Toast.LENGTH_SHORT).show();
-                                        if (onArrival != null) onArrival.run();
+                                        Toast.makeText(getContext(), "✅ Robot đã ở sát điểm '" + actualDest + "' ("
+                                                + String.format(Locale.US, "%.2f", dist) + "m). Chuyển bước tiếp!",
+                                                Toast.LENGTH_SHORT).show();
+                                        if (onArrival != null)
+                                            onArrival.run();
                                     }
                                 });
                                 return;
@@ -5448,19 +6687,24 @@ public class DeliveryFragment extends Fragment {
                         }
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
 
-            // 2. Dừng điều hướng cũ và BẢO ĐẢM RADAR LIDAR ĐANG HOẠT ĐỘNG (TUYỆT ĐỐI KHÔNG TẮT RADAR)
+            // 2. Dừng điều hướng cũ và BẢO ĐẢM RADAR LIDAR ĐANG HOẠT ĐỘNG (TUYỆT ĐỐI KHÔNG
+            // TẮT RADAR)
             try {
                 RobotApi.getInstance().stopNavigation(0);
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
             try {
                 RobotApi.getInstance().updateRadarStatus(0, true, null);
-            } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {
+            }
 
             final float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
 
-            // 3. ĐỐI VỚI TRONG BUỒNG THANG (isCabin = true): Dùng Pose Navigation với khe hẹp (obsDist=0.25m, safeDistance=1) để vào lọt cửa thang!
+            // 3. ĐỐI VỚI TRONG BUỒNG THANG (isCabin = true): Dùng Pose Navigation với khe
+            // hẹp (obsDist=0.25m, safeDistance=1) để vào lọt cửa thang!
             if (isCabin && posX != null && posY != null) {
                 mHandler.postDelayed(new Runnable() {
                     @Override
@@ -5471,53 +6715,64 @@ public class DeliveryFragment extends Fragment {
                 return;
             }
 
-            // 4. ĐỐI VỚI ĐIỂM CHỜ SẢNH (ChoThangMay) VÀ BÀN GIAO MÓN: Ưu tiên điều hướng tên điểm chuẩn RobotOS (tránh bẫy khe hẹp)
-            Log.i(TAG, "navigateToElevatorPoint: Using standard station navigation to '" + actualDest + "' (speed=" + spd + ")...");
-            int ret = RobotApi.getInstance().startNavigation(0, actualDest, 1.0, (double) spd, 90 * 1000, new ActionListener() {
-                @Override
-                public void onResult(int status, String responseString) throws RemoteException {
-                    Log.i(TAG, "startNavigation (" + actualDest + ") onResult: " + status + ", " + responseString);
-                    boolean isSuccess = (status == Definition.RESULT_OK && "true".equalsIgnoreCase(responseString)) || "succeed".equalsIgnoreCase(responseString);
-                    if (isSuccess) {
-                        mHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (onArrival != null) onArrival.run();
+            // 4. ĐỐI VỚI ĐIỂM CHỜ SẢNH (ChoThangMay) VÀ BÀN GIAO MÓN: Ưu tiên điều hướng
+            // tên điểm chuẩn RobotOS (tránh bẫy khe hẹp)
+            Log.i(TAG, "navigateToElevatorPoint: Using standard station navigation to '" + actualDest + "' (speed="
+                    + spd + ")...");
+            int ret = RobotApi.getInstance().startNavigation(0, actualDest, 1.0, (double) spd, 90 * 1000,
+                    new ActionListener() {
+                        @Override
+                        public void onResult(int status, String responseString) throws RemoteException {
+                            Log.i(TAG,
+                                    "startNavigation (" + actualDest + ") onResult: " + status + ", " + responseString);
+                            boolean isSuccess = (status == Definition.RESULT_OK
+                                    && "true".equalsIgnoreCase(responseString))
+                                    || "succeed".equalsIgnoreCase(responseString);
+                            if (isSuccess) {
+                                mHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (onArrival != null)
+                                            onArrival.run();
+                                    }
+                                });
+                            } else {
+                                Log.w(TAG, "startNavigation by name to " + actualDest + " failed: status=" + status
+                                        + ", resp=" + responseString + ". Trying pose fallback...");
+                                if (posX != null && posY != null) {
+                                    startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
+                                } else {
+                                    handleNavFailed(actualDest, responseString);
+                                }
                             }
-                        });
-                    } else {
-                        Log.w(TAG, "startNavigation by name to " + actualDest + " failed: status=" + status + ", resp=" + responseString + ". Trying pose fallback...");
-                        if (posX != null && posY != null) {
-                            startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
-                        } else {
-                            handleNavFailed(actualDest, responseString);
                         }
-                    }
-                }
 
-                @Override
-                public void onError(int errorCode, String errorString) throws RemoteException {
-                    Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString + ". Trying pose fallback...");
-                    if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                        Log.i(TAG, "startNavigation already in destination (-113) to " + actualDest);
-                        mHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (onArrival != null) onArrival.run();
+                        @Override
+                        public void onError(int errorCode, String errorString) throws RemoteException {
+                            Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString
+                                    + ". Trying pose fallback...");
+                            if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                Log.i(TAG, "startNavigation already in destination (-113) to " + actualDest);
+                                mHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (onArrival != null)
+                                            onArrival.run();
+                                    }
+                                });
+                                return;
                             }
-                        });
-                        return;
-                    }
-                    if (posX != null && posY != null) {
-                        startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
-                    } else {
-                        handleNavFailed(actualDest, errorString);
-                    }
-                }
+                            if (posX != null && posY != null) {
+                                startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
+                            } else {
+                                handleNavFailed(actualDest, errorString);
+                            }
+                        }
 
-                @Override
-                public void onStatusUpdate(int status, String data) throws RemoteException {}
-            });
+                        @Override
+                        public void onStatusUpdate(int status, String data) throws RemoteException {
+                        }
+                    });
 
             if (ret < 0 && posX != null && posY != null) {
                 startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
@@ -5528,7 +6783,8 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
-    private void startPoseNavigation(final String destName, float posX, float posY, Float posTheta, boolean isCabinTarget, final Runnable onArrival) {
+    private void startPoseNavigation(final String destName, float posX, float posY, Float posTheta,
+            boolean isCabinTarget, final Runnable onArrival) {
         double maxDist = isCabinTarget ? 0.35 : 0.80;
         double obsDist = isCabinTarget ? 0.25 : 0.35; // 25cm door clearance for cabin
         float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
@@ -5541,80 +6797,96 @@ public class DeliveryFragment extends Fragment {
 
         Log.i(TAG, "startPoseNavigation: " + navPose + ", maxDist=" + maxDist + ", obsDist=" + obsDist);
         try {
-            int ret = RobotApi.getInstance().startNavigation(0, navPose, maxDist, obsDist, 0.0, 90 * 1000, new ActionListener() {
-                @Override
-                public void onResult(int status, String responseString) throws RemoteException {
-                    Log.i(TAG, "startPoseNavigation (" + destName + ") onResult: " + status + ", " + responseString);
-                    boolean isSuccess = (status == Definition.RESULT_OK && "true".equalsIgnoreCase(responseString)) || "succeed".equalsIgnoreCase(responseString);
-                    if (isSuccess) {
-                        mHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (onArrival != null) onArrival.run();
+            int ret = RobotApi.getInstance().startNavigation(0, navPose, maxDist, obsDist, 0.0, 90 * 1000,
+                    new ActionListener() {
+                        @Override
+                        public void onResult(int status, String responseString) throws RemoteException {
+                            Log.i(TAG, "startPoseNavigation (" + destName + ") onResult: " + status + ", "
+                                    + responseString);
+                            boolean isSuccess = (status == Definition.RESULT_OK
+                                    && "true".equalsIgnoreCase(responseString))
+                                    || "succeed".equalsIgnoreCase(responseString);
+                            if (isSuccess) {
+                                mHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (onArrival != null)
+                                            onArrival.run();
+                                    }
+                                });
+                            } else {
+                                Log.w(TAG, "startPoseNavigation onResult failed: " + responseString
+                                        + ", fallback to named navigation...");
+                                fallbackNamedNavigation(destName, onArrival);
                             }
-                        });
-                    } else {
-                        Log.w(TAG, "startPoseNavigation onResult failed: " + responseString + ", fallback to named navigation...");
-                        fallbackNamedNavigation(destName, onArrival);
-                    }
-                }
+                        }
 
-                @Override
-                public void onError(int errorCode, String errorString) throws RemoteException {
-                    Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", " + errorString);
-                    if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                        Log.i(TAG, "startPoseNavigation already in destination (-113) to " + destName);
-                        mHandler.post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (onArrival != null) onArrival.run();
+                        @Override
+                        public void onError(int errorCode, String errorString) throws RemoteException {
+                            Log.e(TAG, "startPoseNavigation (" + destName + ") onError: " + errorCode + ", "
+                                    + errorString);
+                            if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                Log.i(TAG, "startPoseNavigation already in destination (-113) to " + destName);
+                                mHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (onArrival != null)
+                                            onArrival.run();
+                                    }
+                                });
+                                return;
                             }
-                        });
-                        return;
-                    }
-                    fallbackNamedNavigation(destName, onArrival);
-                }
+                            fallbackNamedNavigation(destName, onArrival);
+                        }
 
-                @Override
-                public void onStatusUpdate(int status, String data) throws RemoteException {}
-            });
+                        @Override
+                        public void onStatusUpdate(int status, String data) throws RemoteException {
+                        }
+                    });
 
             if (ret < 0) {
                 Log.w(TAG, "startPoseNavigation ret=" + ret + ", fallback to standard pose...");
-                RobotApi.getInstance().startNavigation(0, navPose, maxDist, (double) spd, 90 * 1000, new ActionListener() {
-                    @Override
-                    public void onResult(int status, String responseString) throws RemoteException {
-                        boolean isSuccess = (status == Definition.RESULT_OK && "true".equalsIgnoreCase(responseString)) || "succeed".equalsIgnoreCase(responseString);
-                        if (isSuccess) {
-                            mHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (onArrival != null) onArrival.run();
+                RobotApi.getInstance().startNavigation(0, navPose, maxDist, (double) spd, 90 * 1000,
+                        new ActionListener() {
+                            @Override
+                            public void onResult(int status, String responseString) throws RemoteException {
+                                boolean isSuccess = (status == Definition.RESULT_OK
+                                        && "true".equalsIgnoreCase(responseString))
+                                        || "succeed".equalsIgnoreCase(responseString);
+                                if (isSuccess) {
+                                    mHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (onArrival != null)
+                                                onArrival.run();
+                                        }
+                                    });
+                                } else {
+                                    fallbackNamedNavigation(destName, onArrival);
                                 }
-                            });
-                        } else {
-                            fallbackNamedNavigation(destName, onArrival);
-                        }
-                    }
+                            }
 
-                    @Override
-                    public void onError(int errorCode, String errorString) throws RemoteException {
-                        if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                            Log.i(TAG, "startNavigation standard pose already in destination (-113) to " + destName);
-                            mHandler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (onArrival != null) onArrival.run();
+                            @Override
+                            public void onError(int errorCode, String errorString) throws RemoteException {
+                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
+                                    Log.i(TAG, "startNavigation standard pose already in destination (-113) to "
+                                            + destName);
+                                    mHandler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (onArrival != null)
+                                                onArrival.run();
+                                        }
+                                    });
+                                    return;
                                 }
-                            });
-                            return;
-                        }
-                        fallbackNamedNavigation(destName, errorString != null ? onArrival : null);
-                    }
+                                fallbackNamedNavigation(destName, errorString != null ? onArrival : null);
+                            }
 
-                    @Override
-                    public void onStatusUpdate(int status, String data) throws RemoteException {}
-                });
+                            @Override
+                            public void onStatusUpdate(int status, String data) throws RemoteException {
+                            }
+                        });
             }
         } catch (Throwable t) {
             Log.e(TAG, "startPoseNavigation exception: " + t.getMessage(), t);
@@ -5626,7 +6898,9 @@ public class DeliveryFragment extends Fragment {
         mHandler.post(new Runnable() {
             @Override
             public void run() {
-                Toast.makeText(getContext(), "⚠️ Không thể tới điểm '" + destName + "'. Vui lòng kiểm tra lại vị trí và vật cản.", Toast.LENGTH_LONG).show();
+                Toast.makeText(getContext(),
+                        "⚠️ Không thể tới điểm '" + destName + "'. Vui lòng kiểm tra lại vị trí và vật cản.",
+                        Toast.LENGTH_LONG).show();
                 TTSPlayer.playVietnameseText("Không thể tới điểm " + destName + ", chú ý vật cản xung quanh.", null);
             }
         });
@@ -5638,12 +6912,14 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onResult(int status, String responseString) throws RemoteException {
                 Log.i(TAG, "fallbackNamedNavigation (" + dest + ") onResult: " + status + ", " + responseString);
-                boolean isSuccess = (status == Definition.RESULT_OK && "true".equalsIgnoreCase(responseString)) || "succeed".equalsIgnoreCase(responseString);
+                boolean isSuccess = (status == Definition.RESULT_OK && "true".equalsIgnoreCase(responseString))
+                        || "succeed".equalsIgnoreCase(responseString);
                 if (isSuccess) {
                     mHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (onArrival != null) onArrival.run();
+                            if (onArrival != null)
+                                onArrival.run();
                         }
                     });
                 } else {
@@ -5659,7 +6935,8 @@ public class DeliveryFragment extends Fragment {
                     mHandler.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (onArrival != null) onArrival.run();
+                            if (onArrival != null)
+                                onArrival.run();
                         }
                     });
                     return;
@@ -5668,7 +6945,8 @@ public class DeliveryFragment extends Fragment {
             }
 
             @Override
-            public void onStatusUpdate(int status, String data) throws RemoteException {}
+            public void onStatusUpdate(int status, String data) throws RemoteException {
+            }
         });
     }
 
@@ -5680,7 +6958,10 @@ public class DeliveryFragment extends Fragment {
             mCloudStatusListener = null;
         }
         if (mElevatorMissionDialog != null) {
-            try { mElevatorMissionDialog.dismiss(); } catch (Throwable ignored) {}
+            try {
+                mElevatorMissionDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
             mElevatorMissionDialog = null;
         }
         RobotMapManager.removeOnMapPlacesChangedListener(mMapPlacesListener);
@@ -5715,6 +6996,7 @@ public class DeliveryFragment extends Fragment {
             if (mEmergencyListener != null && RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().unregisterStatusListener(mEmergencyListener);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        }
     }
 }

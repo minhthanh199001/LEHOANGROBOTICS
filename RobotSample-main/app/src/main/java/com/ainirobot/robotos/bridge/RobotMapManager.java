@@ -315,29 +315,28 @@ public class RobotMapManager {
     public static List<String> getAvailableMapList() {
         List<String> list = new ArrayList<>();
         try {
-            File dir = new File(MAP_BASE_PATH);
-            if (dir.exists() && dir.isDirectory()) {
-                File[] files = dir.listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (f.isDirectory() && !f.getName().startsWith(".")) {
-                            String name = f.getName().trim();
-                            String lower = name.toLowerCase();
-                            // Loại bỏ hoàn toàn các thư mục rác / tạm thời / timeout
-                            if (lower.contains("timeout") || lower.equals("temp") || lower.equals("tmp")
-                                    || lower.equals("null") || lower.contains("cache") || lower.contains("log")
-                                    || lower.contains("lost+found")) {
-                                continue;
-                            }
-                            // Thư mục map hợp lệ phải chứa ít nhất 1 file dữ liệu map thực tế
-                            boolean hasMapData = new File(f, "place.json").exists()
-                                    || new File(f, "map.pgm").exists()
-                                    || new File(f, "pgm.zip").exists()
-                                    || new File(f, "map.jpeg").exists()
-                                    || new File(MAP_BASE_PATH, name + ".jpeg").exists()
-                                    || new File(f, "navi_data").exists();
-                            if (hasMapData) {
-                                if (!list.contains(name)) {
+            File[] candidateDirs = new File[]{
+                    new File(MAP_BASE_PATH),
+                    new File(Environment.getExternalStorageDirectory(), "robot/map")
+            };
+            for (File dir : candidateDirs) {
+                if (dir.exists() && dir.isDirectory()) {
+                    File[] files = dir.listFiles();
+                    if (files != null) {
+                        for (File f : files) {
+                            if (f.isDirectory() && !f.getName().startsWith(".")) {
+                                String name = f.getName().trim();
+                                String lower = name.toLowerCase();
+                                // Loại bỏ hoàn toàn các thư mục rác / tạm thời / timeout
+                                if (lower.contains("timeout") || lower.equals("temp") || lower.equals("tmp")
+                                        || lower.equals("null") || lower.contains("cache") || lower.contains("log")
+                                        || lower.contains("lost+found")) {
+                                    continue;
+                                }
+                                File[] children = f.listFiles();
+                                boolean hasMapData = (children != null && children.length > 0)
+                                        || new File(dir, name + ".jpeg").exists();
+                                if (hasMapData && !list.contains(name)) {
                                     list.add(name);
                                 }
                             }
@@ -357,7 +356,46 @@ public class RobotMapManager {
         return list;
     }
 
+    private static String sCurrentMapName = null;
+
+    public static synchronized void setCurrentMapName(String name) {
+        if (!TextUtils.isEmpty(name)) {
+            sCurrentMapName = name.trim();
+        }
+    }
+
+    public static void queryCurrentMapFromCoreService() {
+        try {
+            if (RobotApi.getInstance().isApiConnectedService()) {
+                RobotApi.getInstance().getCurrentMapName(0, new CommandListener() {
+                    @Override
+                    public void onResult(int status, String responseString) {
+                        if (!TextUtils.isEmpty(responseString)) {
+                            try {
+                                if (responseString.trim().startsWith("{")) {
+                                    JsonObject obj = new com.google.gson.JsonParser().parse(responseString).getAsJsonObject();
+                                    if (obj.has("mapName")) {
+                                        setCurrentMapName(obj.get("mapName").getAsString());
+                                        return;
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                            setCurrentMapName(responseString);
+                        }
+                    }
+                    @Override
+                    public void onError(int errorCode, String errorString) {}
+                    @Override
+                    public void onStatusUpdate(int status, String data) {}
+                });
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public static String getCurrentMapName() {
+        if (!TextUtils.isEmpty(sCurrentMapName)) {
+            return sCurrentMapName;
+        }
         try {
             if (GlobalData.getInstance() != null) {
                 String m = GlobalData.getInstance().getCurrentMapName();

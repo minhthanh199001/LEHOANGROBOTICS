@@ -25,6 +25,7 @@ public class CloudRobotItem
     public double PoseY { get; set; } = 0.0;
     public double PoseAngle { get; set; } = 0.0;
     public string ActiveMode { get; set; } = "Standby";
+    public string AppVersion { get; set; } = string.Empty;
     public DateTime LastSeen { get; set; } = DateTime.UtcNow;
 }
 
@@ -71,6 +72,7 @@ public class RobotTelemetryPacket
     public double PoseY { get; set; }
     public double PoseAngle { get; set; }
     public string ActiveMode { get; set; } = "Standby";
+    public string AppVersion { get; set; } = string.Empty;
     public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 }
 
@@ -178,6 +180,12 @@ public class GeneratePairingResponse
     public string Message { get; set; } = string.Empty;
 }
 
+public class SaveStationsRequest
+{
+    public string MapName { get; set; } = string.Empty;
+    public List<MapStationItem> Stations { get; set; } = new();
+}
+
 public class RobotInboundMessage
 {
     public string Type { get; set; } = string.Empty;
@@ -199,6 +207,14 @@ public class RobotInboundMessage
     public bool EmergencyStop { get; set; }
     public string? AlertType { get; set; }
     public string? Message { get; set; }
+    public string? AppVersion { get; set; }
+    public string? TaskType { get; set; }
+    public string? Notes { get; set; }
+    public string? HealthJson { get; set; }
+    public string? FrameBase64 { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public string? CameraId { get; set; }
 }
 
 public class RobotOutboundMessage
@@ -216,6 +232,232 @@ public class RobotOutboundMessage
     public string? Parameter { get; set; }
     public string? Issuer { get; set; }
     public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+}
+
+public class AdMediaItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string Url { get; set; } = string.Empty;
+    public string TargetRobotId { get; set; } = string.Empty;
+    public bool IsEnabled { get; set; } = true;
+    public string CreatedAt { get; set; } = string.Empty;
+}
+
+public class AdConfigDto
+{
+    public string TargetRobotId { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public int IntervalSec { get; set; } = 5;
+    public List<AdMediaItem> Ads { get; set; } = new();
+}
+
+public class AdConfigUpdateRequest
+{
+    public string? TargetRobotId { get; set; }
+    public bool Enabled { get; set; } = true;
+    public int IntervalSec { get; set; } = 5;
+}
+
+public class PushAdsRequest
+{
+    public string? TargetRobotId { get; set; }
+    public string? ContextId { get; set; }
+}
+
+public class AdContextItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string TargetRobotId { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public int IntervalSec { get; set; } = 5;
+    public List<AdMediaItem> Ads { get; set; } = new();
+    public string CreatedAt { get; set; } = string.Empty;
+    public string UpdatedAt { get; set; } = string.Empty;
+}
+
+public class PatrolRouteItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string RobotId { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public string MapName { get; set; } = string.Empty;
+    public List<string> Points { get; set; } = new();
+    public int Loops { get; set; } = 1; // 1, 3, or -1 (infinite)
+    public int DwellSeconds { get; set; } = 3;
+    public double Speed { get; set; } = 0.6; // m/s (0.2 - 1.2)
+    public string CreatedAt { get; set; } = string.Empty;
+    public string UpdatedAt { get; set; } = string.Empty;
+}
+
+public class PatrolControlRequest
+{
+    public string? RobotId { get; set; }
+}
+
+public class FleetScheduleItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string TimeOfDay { get; set; } = "08:30"; // HH:mm
+    public string DaysOfWeek { get; set; } = "ALL";  // "ALL" or comma-separated 0..6 (0=Sun..6=Sat)
+    public string RobotId { get; set; } = string.Empty;
+    public string ActionType { get; set; } = "START_CRUISE"; // START_CRUISE, STOP_CRUISE, RETURN_HOME, SWITCH_ADS, NAVIGATE, SPEAK
+    public string TargetRefId { get; set; } = string.Empty;  // PatrolRouteId or AdContextId
+    public string TargetParam { get; set; } = string.Empty;  // Station name or TTS text
+    public bool Enabled { get; set; } = true;
+    public string LastRunDate { get; set; } = string.Empty;  // yyyy-MM-dd
+    public string LastRunStatus { get; set; } = string.Empty;
+    public string CreatedAt { get; set; } = string.Empty;
+}
+
+public class TaskHistoryItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string RobotId { get; set; } = string.Empty;
+    public string RobotName { get; set; } = string.Empty;
+    public string SiteId { get; set; } = string.Empty;
+    public string TaskType { get; set; } = string.Empty; // CRUISE, NAVIGATE, CHARGE, STOP_CRUISE, ESTOP
+    public string TaskName { get; set; } = string.Empty;
+    public string PointsSummary { get; set; } = string.Empty;
+    public int Loops { get; set; } = 0;
+    public string StartTime { get; set; } = string.Empty; // yyyy-MM-dd HH:mm:ss
+    public string EndTime { get; set; } = string.Empty;   // yyyy-MM-dd HH:mm:ss
+    public int DurationSeconds { get; set; } = 0;
+    public string Status { get; set; } = "COMPLETED";     // RUNNING, COMPLETED, STOPPED, FAILED
+    public string Issuer { get; set; } = "CloudAdmin";
+    public string Notes { get; set; } = string.Empty;
+}
+
+public class TaskHistorySummary
+{
+    public int TotalTasks { get; set; }
+    public int CruiseTasks { get; set; }
+    public int TotalCruiseLoops { get; set; }
+    public int NavigateTasks { get; set; }
+    public int ChargeCount { get; set; }
+    public int CompletedTasks { get; set; }
+    public int TotalActiveSeconds { get; set; }
+}
+
+public class TtsPresetItem
+{
+    public string Id { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+    public string Text { get; set; } = string.Empty;
+    public string CreatedAt { get; set; } = string.Empty;
+}
+
+public class MultiDeliveryRequest
+{
+    public string RobotId { get; set; } = string.Empty;
+    public List<string> Stops { get; set; } = new();
+    public bool ReturnStandby { get; set; } = true;
+    public int DwellSeconds { get; set; } = 8;
+}
+
+public class OtaPushRequest
+{
+    public string? RobotId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string Version { get; set; } = string.Empty;
+    public string Notes { get; set; } = string.Empty;
+}
+
+public class QrCallRequest
+{
+    public string Station { get; set; } = string.Empty;
+    public string? SiteId { get; set; }
+    public string? RobotId { get; set; }
+    public string Action { get; set; } = "CALL"; // CALL, CLEAR_TABLE, ASSIST
+    public string? Note { get; set; }
+}
+
+public class BlackboxTrailPoint
+{
+    public long Id { get; set; }
+    public string RobotId { get; set; } = string.Empty;
+    public string Timestamp { get; set; } = string.Empty;
+    public long EpochMs { get; set; }
+    public double PoseX { get; set; }
+    public double PoseY { get; set; }
+    public double PoseAngle { get; set; }
+    public int Battery { get; set; }
+    public bool IsCharging { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public string ActiveMode { get; set; } = string.Empty;
+    public string MapName { get; set; } = string.Empty;
+}
+
+public class RobotHealthSnapshot
+{
+    public bool LidarOk { get; set; } = true;
+    public string LidarStatus { get; set; } = "Chưa có dữ liệu";
+    public bool SlamOk { get; set; } = true;
+    public bool SlamPoseValid { get; set; }
+    public string SlamMapName { get; set; } = string.Empty;
+    public int SlamStationCount { get; set; }
+    public bool CameraOk { get; set; } = true;
+    public int CameraCount { get; set; }
+    public int BatteryPercent { get; set; }
+    public double BatteryTempC { get; set; }
+    public int BatteryVoltageMv { get; set; }
+    public string BatteryHealth { get; set; } = "Unknown";
+    public bool IsCharging { get; set; }
+    public bool EmergencyStop { get; set; }
+    public bool CoreServiceConnected { get; set; }
+    public long RamFreeMb { get; set; }
+    public long RamTotalMb { get; set; }
+    public double StorageFreeGb { get; set; }
+    public double StorageTotalGb { get; set; }
+    public int WifiRssiDbm { get; set; }
+    public int WifiLinkMbps { get; set; }
+    public string AndroidVersion { get; set; } = string.Empty;
+    public string HardwareModel { get; set; } = string.Empty;
+    public string AppVersion { get; set; } = string.Empty;
+    public int SessionNavErrors { get; set; }
+    public int SessionObstacleJams { get; set; }
+    public string UpdatedAt { get; set; } = string.Empty;
+}
+
+public class RobotMaintenanceSummary
+{
+    public string RobotId { get; set; } = string.Empty;
+    public string RobotName { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
+    public string Status { get; set; } = "Offline";
+    public double TotalOperatingHours { get; set; }
+    public double TotalDistanceMeters { get; set; }
+    public int WeeklyNavErrors { get; set; }
+    public int WeeklyObstacleJams { get; set; }
+    public double? BatteryDrainRatePerHour { get; set; }
+    public int HealthScore { get; set; } = 100;
+    public string HealthGrade { get; set; } = "Tốt";
+    public double HoursSinceLastMaintenance { get; set; }
+    public double MaintenanceIntervalHours { get; set; } = 120.0;
+    public string LastMaintenanceAt { get; set; } = string.Empty;
+    public string LastMaintenanceNote { get; set; } = string.Empty;
+    public List<string> Warnings { get; set; } = new();
+    public RobotHealthSnapshot? Subsystems { get; set; }
+}
+
+public class PredictiveMaintenanceReport
+{
+    public int TotalRobots { get; set; }
+    public double AverageHealthScore { get; set; }
+    public int RobotsNeedingMaintenance { get; set; }
+    public int TotalWeeklyObstacles { get; set; }
+    public List<RobotMaintenanceSummary> Robots { get; set; } = new();
+}
+
+public class MaintenanceCompleteRequest
+{
+    public string? Note { get; set; }
 }
 
 

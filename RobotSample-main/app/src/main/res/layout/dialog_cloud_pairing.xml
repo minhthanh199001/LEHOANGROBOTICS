@@ -58,12 +58,49 @@
         android:layout_height="42dp"
         android:background="@drawable/bg_settings_row"
         android:paddingHorizontal="12dp"
-        android:text="ws://192.168.0.123:5050/ws/robot"
+        android:text="ws://171.224.241.25:5050/ws/robot"
         android:textColor="#FFFFFF"
         android:textSize="13sp"
         android:singleLine="true"
         android:inputType="textUri"
-        android:layout_marginBottom="14dp" />
+        android:layout_marginBottom="6dp" />
+
+    <!-- Quick Server Address Selectors -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="14dp">
+
+        <TextView
+            android:id="@+id/chip_ws_public"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_settings_row"
+            android:gravity="center"
+            android:text="🌐 Internet (171.224.241.25)"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:clickable="true"
+            android:focusable="true" />
+
+        <TextView
+            android:id="@+id/chip_ws_local"
+            android:layout_width="0dp"
+            android:layout_height="32dp"
+            android:layout_weight="1"
+            android:layout_marginStart="5dp"
+            android:background="@drawable/bg_settings_row"
+            android:gravity="center"
+            android:text="🏠 LAN (192.168.0.123)"
+            android:textColor="#94A3B8"
+            android:textSize="11sp"
+            android:clickable="true"
+            android:focusable="true" />
+    </LinearLayout>
 
     <!-- 6-digit Code Input -->
     <TextView
@@ -90,7 +127,41 @@
         android:singleLine="true"
         android:maxLength="6"
         android:inputType="number"
-        android:layout_marginBottom="12dp" />
+        android:layout_marginBottom="8dp" />
+
+    <!-- Direct Code Fetch & Quick Connect Options -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:layout_marginBottom="12dp">
+
+        <Button
+            android:id="@+id/btn_auto_get_code"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_settings_row"
+            android:text="🎲 TỰ LẤY MÃ 6 SỐ"
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:minHeight="0dp" />
+
+        <Button
+            android:id="@+id/btn_quick_connect"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_settings_row"
+            android:text="⚡ KẾT NỐI NHANH LAN"
+            android:textColor="#10B981"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:minHeight="0dp" />
+    </LinearLayout>
 
     <!-- Feedback Message & Loading Indicator -->
     <ProgressBar

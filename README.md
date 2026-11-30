@@ -29,7 +29,7 @@ Dự án bao gồm 2 phân hệ chính hoạt động kết hợp qua giao thứ
     3. Tọa độ lưu gần nhất trước khi tắt nguồn
     4. Bất kỳ điểm Station nào trên bản đồ tầng hiện tại
     5. Kích hoạt quét Laser xoay 360° tự động tìm vị trí.
-- **Menu trượt thông minh (Slide-in Drawer HUD):** Gửi robot về trạm sạc/trạm chờ (*Stand-by Point*), chuyển đổi 4 chế độ hoạt động (*Vận chuyển, Khuyến mãi, Du thuyền, Thu hồi dĩa*), cài đặt tốc độ chi tiết.
+- **Menu trượt thông minh (Slide-in Drawer HUD):** Gửi robot về trạm sạc/trạm chờ (*Stand-by Point*), chuyển đổi 4 chế độ hoạt động (*Vận chuyển, Khuyến mãi, Tuần Tra, Thu hồi dĩa*), cài đặt tốc độ chi tiết.
 - **Tích hợp giọng nói tiếng Việt (TTS):** Phát âm thanh thông báo tên bàn, lời chào khi đến nơi và hướng dẫn khách lấy món tại từng tầng.
 
 ---

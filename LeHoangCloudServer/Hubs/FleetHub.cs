@@ -2,19 +2,23 @@ using System;
 using System.Threading.Tasks;
 using LeHoangCloudServer.Models;
 using LeHoangCloudServer.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Logging;
 
 namespace LeHoangCloudServer.Hubs;
 
+[Authorize]
 public class FleetHub : Hub
 {
     private readonly CloudDatabaseService _db;
+    private readonly RobotWebSocketService _wsService;
     private readonly ILogger<FleetHub> _logger;
 
-    public FleetHub(CloudDatabaseService db, ILogger<FleetHub> logger)
+    public FleetHub(CloudDatabaseService db, RobotWebSocketService wsService, ILogger<FleetHub> logger)
     {
         _db = db;
+        _wsService = wsService;
         _logger = logger;
     }
 
@@ -134,7 +138,10 @@ public class FleetHub : Hub
     {
         _logger.LogInformation("Cloud command issued: {CommandType} to {RobotId}", command.CommandType, command.TargetRobotId);
         
-        // Broadcast command to edge nodes managing this robot
+        // 1. Send via direct Robot WebSocket if connected
+        bool deliveredViaWs = await _wsService.SendCommandToRobotAsync(command.TargetRobotId, command);
+
+        // 2. Broadcast command to edge nodes managing this robot
         await Clients.Group("EdgeNodes").SendAsync("OnCloudCommandReceived", command);
         
         // Also record an alert
@@ -142,7 +149,7 @@ public class FleetHub : Hub
         {
             RobotId = command.TargetRobotId,
             AlertType = "WARNING",
-            Message = $"Lệnh từ Cloud [{command.CommandType}] đã gửi tới robot {command.TargetRobotId}",
+            Message = $"Lệnh từ Cloud [{command.CommandType}] đã gửi tới robot {command.TargetRobotId}" + (deliveredViaWs ? " (qua Cloud WebSocket)" : ""),
             Timestamp = DateTime.UtcNow
         };
         _db.AddAlert(alert);

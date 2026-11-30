@@ -243,6 +243,27 @@ public class RobotCommandHandler {
 
         if (!isCharging) {
             try {
+                if (RobotApi.getInstance().isApiConnectedService()) {
+                    com.ainirobot.coreservice.client.actionbean.Pose p = RobotApi.getInstance().getCurrentPose();
+                    if (p != null) {
+                        String curMap = RobotMapManager.getCurrentMapName();
+                        JsonObject cp = RobotMapManager.getPlaceByName(curMap, "Charging Point");
+                        if (cp == null) cp = RobotMapManager.getPlaceByName(curMap, "Charging Pole");
+                        if (cp != null && cp.has("x") && cp.has("y")) {
+                            double dx = p.getX() - cp.get("x").getAsDouble();
+                            double dy = p.getY() - cp.get("y").getAsDouble();
+                            if (Math.hypot(dx, dy) < 0.85) {
+                                isCharging = true;
+                                Log.i(TAG, "⚡ Robot is within 0.85m of Charging Point/Pole, treating as docked.");
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        if (!isCharging) {
+            try {
                 RobotApi.getInstance().stopNavigation(0);
                 RobotApi.getInstance().stopAutoChargeAction(0, true);
             } catch (Throwable ignored) {}
@@ -253,7 +274,8 @@ public class RobotCommandHandler {
         Log.i(TAG, "⚡ Robot is currently in charging contacts. Initiating auto-undock...");
         try {
             RobotApi.getInstance().stopAutoChargeAction(0, true);
-            RobotApi.getInstance().stopNavigation(0);
+            RobotApi.getInstance().stopChargingByApp();
+            RobotApi.getInstance().stopCharge(0);
         } catch (Throwable t) {
             Log.w(TAG, "stopAutoChargeAction error: " + t.getMessage());
         }
@@ -261,51 +283,61 @@ public class RobotCommandHandler {
         final AtomicBoolean executed = new AtomicBoolean(false);
         final Handler handler = new Handler(Looper.getMainLooper());
 
-        final Runnable timeoutRunnable = new Runnable() {
+        final Runnable finishUndock = new Runnable() {
             @Override
             public void run() {
                 if (executed.compareAndSet(false, true)) {
-                    Log.i(TAG, "leaveChargingPile completed or timed out. Proceeding to navigation target.");
-                    try {
-                        RobotApi.getInstance().stopNavigation(0);
-                    } catch (Throwable ignored) {}
                     onReady.run();
                 }
             }
         };
 
-        // Safety fallback: if leaveChargingPile doesn't return in 2.2s, proceed anyway
-        handler.postDelayed(timeoutRunnable, 2200);
+        final Runnable timeoutRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (executed.get()) return;
+                Log.w(TAG, "leaveChargingPile timed out (4.5s). Proceeding...");
+                finishUndock.run();
+            }
+        };
 
-        try {
-            RobotApi.getInstance().leaveChargingPile(0, 0.6f, 0.5f, new CommandListener() {
-                @Override
-                public void onResult(int result, String message) {
-                    Log.i(TAG, "leaveChargingPile onResult: " + result + ", msg=" + message);
-                    handler.removeCallbacks(timeoutRunnable);
-                    handler.postDelayed(new Runnable() {
+        handler.postDelayed(timeoutRunnable, 4500);
+
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (executed.get()) return;
+                try {
+                    RobotApi.getInstance().leaveChargingPile(0, 0.5f, 0.5f, new CommandListener() {
                         @Override
-                        public void run() {
-                            if (executed.compareAndSet(false, true)) {
+                        public void onResult(int result, String message) {
+                            Log.i(TAG, "leaveChargingPile onResult: " + result + ", msg=" + message);
+                            handler.removeCallbacks(timeoutRunnable);
+                            boolean failed = result < 0 || (message != null &&
+                                    (message.toLowerCase().contains("fail") || message.toLowerCase().contains("error")));
+                            if (failed) {
                                 try {
-                                    RobotApi.getInstance().stopNavigation(0);
+                                    RobotApi.getInstance().goForward(0, 0.4f, null);
                                 } catch (Throwable ignored) {}
-                                onReady.run();
+                                handler.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        try { RobotApi.getInstance().stopMove(0, null); } catch (Throwable ignored) {}
+                                        finishUndock.run();
+                                    }
+                                }, 1500);
+                            } else {
+                                handler.postDelayed(finishUndock, 2500);
                             }
                         }
-                    }, 400);
+                    });
+                } catch (Throwable t) {
+                    Log.e(TAG, "leaveChargingPile exception: " + t.getMessage());
+                    handler.removeCallbacks(timeoutRunnable);
+                    finishUndock.run();
                 }
-            });
-        } catch (Throwable t) {
-            Log.e(TAG, "leaveChargingPile exception: " + t.getMessage());
-            handler.removeCallbacks(timeoutRunnable);
-            if (executed.compareAndSet(false, true)) {
-                try {
-                    RobotApi.getInstance().stopNavigation(0);
-                } catch (Throwable ignored) {}
-                onReady.run();
             }
-        }
+        }, 300);
     }
 
     private boolean isElevatorCabin(String destination) {
@@ -1429,6 +1461,10 @@ public class RobotCommandHandler {
     }
 
     private void sendResult(WebSocket client, String msgId, String command, boolean success, int resultCode, String message) {
+        if ("CMD_NAVIGATE".equals(command)) {
+            com.ainirobot.robotos.cloud.CloudRobotManager.getInstance()
+                    .sendTaskCompleted("NAVIGATE", success ? "COMPLETED" : "FAILED", message);
+        }
         if (client == null || !client.isOpen()) return;
 
         JsonObject res = new JsonObject();

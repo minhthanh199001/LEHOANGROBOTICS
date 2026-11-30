@@ -39,6 +39,7 @@ public class RobotTelemetryReporter {
     private String mDoorStatus = "CLOSED";
     private String mCurrentMapName = "";
     private long mLastSlowQueryTime = 0;
+    private long mLastCloudReportMs = 0;
     private boolean mIsEstimated = true;
 
     private final Runnable mReportRunnable = new Runnable() {
@@ -165,7 +166,7 @@ public class RobotTelemetryReporter {
             Log.w(TAG, "queryBattery BatteryManager error: " + t.getMessage());
         }
 
-        // Method 2: OrionStar Setting Provider
+        // Method 2: OrionStar Setting Provider & Hardware Dock Charge Status
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 String batteryStr = RobotSettingApi.getInstance().getRobotString(Definition.ROBOT_SETTINGS_BATTERY_INFO);
@@ -174,6 +175,9 @@ public class RobotTelemetryReporter {
                     if (!digits.isEmpty()) {
                         mBatteryLevel = Integer.parseInt(digits);
                     }
+                }
+                if (RobotApi.getInstance().getChargeStatus()) {
+                    mIsCharging = true;
                 }
             }
         } catch (Throwable ignored) {
@@ -323,13 +327,17 @@ public class RobotTelemetryReporter {
             // Status
             JsonObject status = new JsonObject();
             status.addProperty("state", mRobotState);
-            String currentMap = !TextUtils.isEmpty(mCurrentMapName) ? mCurrentMapName : "Bản đồ Mặc định";
+            String currentMap = !TextUtils.isEmpty(mCurrentMapName) ? mCurrentMapName : "";
             try {
                 if (GlobalData.getInstance() != null) {
                     String map = GlobalData.getInstance().getCurrentMapName();
                     if (!TextUtils.isEmpty(map)) currentMap = map;
                 }
             } catch (Throwable ignored) {
+            }
+            if (TextUtils.isEmpty(currentMap) || currentMap.contains("Mặc định") || currentMap.contains("default")) {
+                RobotMapManager.queryCurrentMapFromCoreService();
+                currentMap = RobotMapManager.getCurrentMapName();
             }
             status.addProperty("currentMap", currentMap);
             status.addProperty("emergencyStop", mEmergencyStop);
@@ -343,19 +351,24 @@ public class RobotTelemetryReporter {
 
             mServer.broadcastTelemetry(root.toString());
 
-            // Send to LeHoang Cloud Server via persistent WebSocket
-            try {
-                com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().sendTelemetry(
-                        mBatteryLevel,
-                        mIsCharging,
-                        mCurrentPose != null ? mCurrentPose.x : 0.0,
-                        mCurrentPose != null ? mCurrentPose.y : 0.0,
-                        mCurrentPose != null ? mCurrentPose.t : 0.0,
-                        currentMap,
-                        mRobotState,
-                        mEmergencyStop
-                );
-            } catch (Throwable ignored) {}
+            // Send to LeHoang Cloud Server via persistent WebSocket (~450ms / 2.2Hz)
+            long now = System.currentTimeMillis();
+            if (now - mLastCloudReportMs >= 450) {
+                mLastCloudReportMs = now;
+                try {
+                    double headingDeg = mCurrentPose != null ? Math.toDegrees(mCurrentPose.t) : 0.0;
+                    com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().sendTelemetry(
+                            mBatteryLevel,
+                            mIsCharging,
+                            mCurrentPose != null ? mCurrentPose.x : 0.0,
+                            mCurrentPose != null ? mCurrentPose.y : 0.0,
+                            headingDeg,
+                            currentMap,
+                            mEmergencyStop ? "EmergencyStop" : (mIsCharging ? "Charging" : "Online"),
+                            mEmergencyStop
+                    );
+                } catch (Throwable ignored) {}
+            }
         } catch (Throwable t) {
             Log.e(TAG, "sendTelemetry exception: " + t.getMessage());
         }

@@ -42,6 +42,37 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
+                <!-- Cloud Connection Quick Button / Pill on Top Bar -->
+                <LinearLayout
+                    android:id="@+id/btn_top_bar_cloud"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/bg_drawer_item"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <TextView
+                        android:id="@+id/tv_top_bar_cloud_icon"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="4dp"
+                        android:text="☁️"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tv_top_bar_cloud_status"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Ghép nối Cloud"
+                        android:textColor="#38BDF8"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <TextView
                     android:id="@+id/tv_clock_time"
                     android:layout_width="wrap_content"
@@ -561,7 +592,7 @@
             android:orientation="horizontal"
             android:gravity="center">
 
-            <!-- Mode 3: Du thuyền (Cruise/Patrol) -->
+            <!-- Mode 3: Tuần Tra (Cruise/Patrol) -->
             <LinearLayout
                 android:id="@+id/mode_btn_cruise"
                 android:layout_width="0dp"
@@ -605,7 +636,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Du thuyền"
+                    android:text="Tuần Tra"
                     android:textColor="#FFFFFF"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -1145,6 +1176,15 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <ImageView
+            android:id="@+id/iv_delivery_ad_banner"
+            android:layout_width="match_parent"
+            android:layout_height="260dp"
+            android:layout_marginBottom="20dp"
+            android:scaleType="fitCenter"
+            android:visibility="gone"
+            android:contentDescription="Quảng cáo" />
+
         <TextView
             android:id="@+id/tv_delivery_title"
             android:layout_width="wrap_content"
@@ -1209,7 +1249,7 @@
     </LinearLayout>
 
 
-    <!-- 6. MINIMALIST CRUISE CONFIGURATION (GIAO DIỆN DU THUYỀN ĐƠN GIẢN, ĐẸP) -->
+    <!-- 6. MINIMALIST CRUISE CONFIGURATION (GIAO DIỆN Tuần Tra ĐƠN GIẢN, ĐẸP) -->
     <LinearLayout
         android:id="@+id/panel_cruise_config"
         android:layout_width="match_parent"
@@ -1266,7 +1306,7 @@
                 android:layout_marginStart="8dp"
                 android:layout_marginEnd="8dp"
                 android:gravity="center"
-                android:text="CHẾ ĐỘ DU THUYỀN"
+                android:text="CHẾ ĐỘ Tuần Tra"
                 android:textColor="#FFFFFF"
                 android:textSize="17sp"
                 android:textStyle="bold"
@@ -1510,13 +1550,13 @@
             android:layout_width="match_parent"
             android:layout_height="52dp"
             android:background="@drawable/bg_btn_delivery_fast"
-            android:text="BẮT ĐẦU DU THUYỀN TUẦN TRA"
+            android:text="BẮT ĐẦU Tuần Tra TUẦN TRA"
             android:textColor="#FFFFFF"
             android:textSize="16sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- 7. MINIMALIST ACTIVE CRUISE OVERLAY (MÀN HÌNH ĐANG DU THUYỀN) -->
+    <!-- 7. MINIMALIST ACTIVE CRUISE OVERLAY (MÀN HÌNH ĐANG Tuần Tra) -->
     <LinearLayout
         android:id="@+id/overlay_cruising"
         android:layout_width="match_parent"
@@ -1557,6 +1597,15 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <ImageView
+            android:id="@+id/iv_cruising_ad_banner"
+            android:layout_width="match_parent"
+            android:layout_height="240dp"
+            android:layout_marginBottom="18dp"
+            android:scaleType="fitCenter"
+            android:visibility="gone"
+            android:contentDescription="Quảng cáo" />
+
         <!-- Status Badge -->
         <TextView
             android:id="@+id/tv_cruise_active_title"
@@ -1565,7 +1614,7 @@
             android:background="@drawable/bg_pill_power"
             android:paddingHorizontal="16dp"
             android:paddingVertical="5dp"
-            android:text="ĐANG DU THUYỀN TUẦN TRA"
+            android:text="ĐANG Tuần Tra TUẦN TRA"
             android:textColor="#38BDF8"
             android:textSize="12sp"
             android:textStyle="bold"
@@ -2380,7 +2429,60 @@
                     android:textStyle="bold" />
             </RelativeLayout>
 
-            <!-- Menu Item 4: Cài đặt thang máy -->
+            <!-- Menu Item 4: Kết nối Cloud Server -->
+            <RelativeLayout
+                android:id="@+id/btn_menu_cloud_connect"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_drawer_item"
+                android:paddingHorizontal="12dp"
+                android:clickable="true"
+                android:focusable="true">
+
+                <TextView
+                    android:id="@+id/ic_cloud_menu"
+                    android:layout_width="28dp"
+                    android:layout_height="wrap_content"
+                    android:layout_centerVertical="true"
+                    android:text="☁️"
+                    android:textColor="#38BDF8"
+                    android:textSize="18sp" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_toEndOf="@id/ic_cloud_menu"
+                    android:layout_centerVertical="true"
+                    android:text="Kết nối Cloud Server"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_menu_cloud_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_toStartOf="@id/arrow_cloud_menu"
+                    android:layout_centerVertical="true"
+                    android:layout_marginEnd="6dp"
+                    android:text="Chưa kết nối"
+                    android:textColor="#F87171"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/arrow_cloud_menu"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_alignParentEnd="true"
+                    android:layout_centerVertical="true"
+                    android:text="›"
+                    android:textColor="#94A3B8"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+            </RelativeLayout>
+
+            <!-- Menu Item 5: Cài đặt thang máy -->
             <RelativeLayout
                 android:id="@+id/btn_menu_elevator_config"
                 android:layout_width="match_parent"

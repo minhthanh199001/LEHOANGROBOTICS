@@ -1,16 +1,33 @@
 using LeHoangCloudServer.Hubs;
 using LeHoangCloudServer.Services;
+using Microsoft.AspNetCore.Authentication;
 
-var builder = WebApplication.CreateBuilder(args);
+string resolvedWebRoot = Directory.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot"))
+    ? Path.Combine(AppContext.BaseDirectory, "wwwroot")
+    : (Directory.Exists(Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"))
+        ? Path.Combine(Directory.GetCurrentDirectory(), "wwwroot")
+        : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "wwwroot")));
+
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    WebRootPath = Directory.Exists(resolvedWebRoot) ? resolvedWebRoot : null
+});
 
 // Configure listening URLs (supports dynamic Cloud environment variables like PORT or ASPNETCORE_URLS)
 var port = Environment.GetEnvironmentVariable("PORT") ?? "5050";
 var defaultUrl = Environment.GetEnvironmentVariable("ASPNETCORE_URLS") ?? $"http://0.0.0.0:{port}";
 builder.WebHost.UseUrls(defaultUrl);
 
-// 1. Core Services
+// 1. Core Services & Security (JWT)
 builder.Services.AddSingleton<CloudDatabaseService>();
+builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddSingleton<RobotWebSocketService>();
+builder.Services.AddSingleton<FleetSchedulerService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<FleetSchedulerService>());
+builder.Services.AddAuthentication("Bearer")
+    .AddScheme<AuthenticationSchemeOptions, JwtBearerAuthHandler>("Bearer", _ => { });
+builder.Services.AddAuthorization();
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
 
@@ -30,9 +47,13 @@ var app = builder.Build();
 
 app.UseCors("AllowAll");
 app.UseDefaultFiles();
-app.UseStaticFiles();
+var staticContentTypes = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+staticContentTypes.Mappings[".apk"] = "application/vnd.android.package-archive";
+app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = staticContentTypes });
 
 app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
 
 // 3. WebSockets for Android Robots
 app.UseWebSockets(new WebSocketOptions

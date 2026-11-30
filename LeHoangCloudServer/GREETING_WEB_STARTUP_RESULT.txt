@@ -1,0 +1,3 @@
+﻿Repair failed: There is not enough space on the disk.
+
+LastTaskResult: 267009

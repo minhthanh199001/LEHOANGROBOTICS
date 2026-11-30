@@ -9,7 +9,11 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 
+import com.ainirobot.coreservice.client.RobotApi;
+import com.ainirobot.robotos.bridge.RobotMapManager;
+import com.ainirobot.robotos.maputils.GlobalData;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -83,6 +87,7 @@ public class CloudRobotManager {
         if (mContext != null) return;
         mContext = context.getApplicationContext();
         mPrefs = mContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        AdMediaManager.getInstance().init(mContext);
 
         // Auto-generate fallback Robot ID if none exists
         if (TextUtils.isEmpty(getRobotId())) {
@@ -96,7 +101,7 @@ public class CloudRobotManager {
             if (androidId.length() > 8) {
                 androidId = androidId.substring(androidId.length() - 8);
             }
-            saveRobotId("LH-ROBOT-" + androidId.toUpperCase());
+            saveRobotId("LH-LUCKI-" + androidId.toUpperCase());
         }
 
         Log.i(TAG, "CloudRobotManager initialized. RobotId: " + getRobotId() + ", IsPaired: " + isPaired());
@@ -147,7 +152,7 @@ public class CloudRobotManager {
                     // If we have a pending pairing request, send PAIR message
                     if (!TextUtils.isEmpty(mPendingPairCode)) {
                         sendPairMessage(mPendingPairCode);
-                    } else if (isPaired()) {
+                    } else {
                         // Otherwise register session
                         sendRegisterMessage();
                     }
@@ -166,6 +171,10 @@ public class CloudRobotManager {
                     mIsConnected = false;
                     Log.w(TAG, "WebSocket closed by " + (remote ? "server" : "client") + ". Code: " + code + ", Reason: " + reason);
                     postConnectionState(false, "Mất kết nối Cloud: " + reason);
+                    if (mPendingPairCallback != null) {
+                        mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+                        postPairingResult(false, "Không thể kết nối máy chủ (" + code + "). Vui lòng kiểm tra địa chỉ LAN/Internet.");
+                    }
                     scheduleReconnect();
                 }
 
@@ -173,8 +182,14 @@ public class CloudRobotManager {
                 public void onError(Exception ex) {
                     mIsConnecting.set(false);
                     mIsConnected = false;
-                    Log.e(TAG, "WebSocket error: " + (ex != null ? ex.getMessage() : "unknown"));
-                    postConnectionState(false, "Lỗi kết nối Cloud: " + (ex != null ? ex.getMessage() : ""));
+                    String err = ex != null && ex.getMessage() != null ? ex.getMessage() : "Lỗi mạng";
+                    Log.e(TAG, "WebSocket error: " + err);
+                    postConnectionState(false, "Lỗi kết nối Cloud: " + err);
+                    if (mPendingPairCallback != null) {
+                        mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+                        postPairingResult(false, "Không thể kết nối máy chủ: " + err + ". Nếu dùng Wi-Fi nội bộ, hãy chọn [🏠 LAN (192.168.0.123)]");
+                    }
+                    scheduleReconnect();
                 }
             };
 
@@ -211,11 +226,124 @@ public class CloudRobotManager {
         }
     };
 
+    private final Runnable mPairTimeoutRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mPendingPairCallback != null) {
+                Log.w(TAG, "Pairing timed out after 12 seconds");
+                disconnect();
+                postPairingResult(false, "Quá thời gian chờ phản hồi (Timeout). Nếu robot đang dùng Wi-Fi nội bộ, hãy chọn [🏠 LAN (192.168.0.123)] thay vì Internet.");
+            }
+        }
+    };
+
     private void scheduleReconnect() {
         mMainHandler.removeCallbacks(mReconnectRunnable);
         if (isCloudEnabled() && isPaired()) {
             mMainHandler.postDelayed(mReconnectRunnable, 5000); // Retry every 5 seconds
         }
+    }
+
+    public interface GetCodeCallback {
+        void onSuccess(String pairCode, String serverWsUrl);
+        void onError(String error);
+    }
+
+    /**
+     * Request a new 6-digit code directly from Cloud Server via HTTP API
+     */
+    public void requestPairCodeFromCloud(final String serverWsOrHttpUrl, final GetCodeCallback callback) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String httpUrl = serverWsOrHttpUrl;
+                    if (TextUtils.isEmpty(httpUrl)) {
+                        httpUrl = DEFAULT_SERVER_WS;
+                    }
+                    if (httpUrl.startsWith("ws://")) {
+                        httpUrl = "http://" + httpUrl.substring(5);
+                    } else if (httpUrl.startsWith("wss://")) {
+                        httpUrl = "https://" + httpUrl.substring(6);
+                    }
+                    if (httpUrl.contains("/ws/robot")) {
+                        httpUrl = httpUrl.replace("/ws/robot", "/api/fleet/pairing/generate");
+                    } else if (!httpUrl.endsWith("/api/fleet/pairing/generate")) {
+                        if (!httpUrl.endsWith("/")) httpUrl += "/";
+                        httpUrl += "api/fleet/pairing/generate";
+                    }
+
+                    Log.i(TAG, "Requesting pair code from: " + httpUrl);
+                    java.net.URL url = new java.net.URL(httpUrl);
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                    conn.setConnectTimeout(8000);
+                    conn.setReadTimeout(8000);
+                    conn.setDoOutput(true);
+
+                    JsonObject body = new JsonObject();
+                    body.addProperty("robotName", getRobotName());
+                    body.addProperty("model", "OrionStar Lucki");
+
+                    byte[] postBytes = body.toString().getBytes("UTF-8");
+                    conn.getOutputStream().write(postBytes);
+                    conn.getOutputStream().flush();
+
+                    int respCode = conn.getResponseCode();
+                    if (respCode == 200) {
+                        java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(conn.getInputStream()));
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = reader.readLine()) != null) sb.append(line);
+                        reader.close();
+
+                        JsonObject resJson = new JsonParser().parse(sb.toString()).getAsJsonObject();
+                        final String pairCode = resJson.has("pairCode") ? resJson.get("pairCode").getAsString() : "";
+                        final String serverWsUrl = resJson.has("serverWsUrl") ? resJson.get("serverWsUrl").getAsString() : "";
+
+                        mMainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (callback != null) callback.onSuccess(pairCode, serverWsUrl);
+                            }
+                        });
+                    } else {
+                        final String err = "HTTP " + respCode + ": Máy chủ phản hồi lỗi";
+                        mMainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (callback != null) callback.onError(err);
+                            }
+                        });
+                    }
+                } catch (final Throwable t) {
+                    mMainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (callback != null) callback.onError("Lỗi kết nối: " + t.getMessage());
+                        }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    /**
+     * Direct LAN connection without needing 6-digit code
+     */
+    public synchronized void quickConnectToCloud(String serverWsUrl, PairingCallback callback) {
+        if (!TextUtils.isEmpty(serverWsUrl)) {
+            saveServerWsUrl(serverWsUrl.trim());
+        }
+        setCloudEnabled(true);
+        savePairingInfo(getRobotId(), "TK_DIRECT_" + Build.SERIAL, "ORG_DEFAULT", "Lê Hoàng Robotics", "SITE_DEFAULT", "Trụ Sở Chính");
+        mPendingPairCode = null;
+        mPendingPairCallback = callback;
+        mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+        mMainHandler.postDelayed(mPairTimeoutRunnable, 12000);
+        disconnect();
+        connect();
     }
 
     /**
@@ -227,6 +355,9 @@ public class CloudRobotManager {
         }
         mPendingPairCode = pairCode != null ? pairCode.trim() : "";
         mPendingPairCallback = callback;
+
+        mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+        mMainHandler.postDelayed(mPairTimeoutRunnable, 12000);
 
         if (mWebSocketClient != null && mWebSocketClient.isOpen()) {
             sendPairMessage(mPendingPairCode);
@@ -243,7 +374,7 @@ public class CloudRobotManager {
             json.addProperty("pairCode", pairCode);
             json.addProperty("robotId", getRobotId());
             json.addProperty("name", getRobotName());
-            json.addProperty("model", "OrionStar Mini");
+            json.addProperty("model", "OrionStar Lucki");
             json.addProperty("sn", Build.SERIAL);
             json.addProperty("battery", 100);
 
@@ -255,6 +386,15 @@ public class CloudRobotManager {
         }
     }
 
+    private String getAppVersionName() {
+        try {
+            if (mContext != null) {
+                return mContext.getPackageManager().getPackageInfo(mContext.getPackageName(), 0).versionName;
+            }
+        } catch (Throwable ignored) {}
+        return "1.0";
+    }
+
     private void sendRegisterMessage() {
         try {
             JsonObject json = new JsonObject();
@@ -262,8 +402,9 @@ public class CloudRobotManager {
             json.addProperty("robotId", getRobotId());
             json.addProperty("deviceToken", getDeviceToken());
             json.addProperty("name", getRobotName());
-            json.addProperty("model", "OrionStar Mini");
+            json.addProperty("model", "OrionStar Lucki");
             json.addProperty("battery", 100);
+            json.addProperty("appVersion", getAppVersionName());
 
             sendJson(json.toString());
             Log.i(TAG, "Sent REGISTER request for RobotId: " + getRobotId());
@@ -295,7 +436,153 @@ public class CloudRobotManager {
             json.addProperty("mapName", !TextUtils.isEmpty(mapName) ? mapName : "");
             json.addProperty("status", !TextUtils.isEmpty(status) ? status : "Online");
             json.addProperty("emergencyStop", emergencyStop);
+            json.addProperty("appVersion", getAppVersionName());
 
+            sendJson(json.toString());
+            sendHealthDiagnosticsIfDue(battery, isCharging, mapName, emergencyStop, false);
+        } catch (Throwable ignored) {}
+    }
+
+    private long mLastHealthSentTime = 0;
+    private static final long HEALTH_REPORT_INTERVAL_MS = 30000;
+    private int mLastHealthBattery = 100;
+    private boolean mLastHealthCharging = false;
+    private String mLastHealthMap = "";
+    private boolean mLastHealthEstop = false;
+
+    public void sendHealthDiagnosticsIfDue(int battery, boolean isCharging, String mapName, boolean emergencyStop, boolean force) {
+        mLastHealthBattery = battery;
+        mLastHealthCharging = isCharging;
+        if (!TextUtils.isEmpty(mapName)) mLastHealthMap = mapName;
+        mLastHealthEstop = emergencyStop;
+
+        long now = System.currentTimeMillis();
+        if (!force && (now - mLastHealthSentTime < HEALTH_REPORT_INTERVAL_MS)) {
+            return;
+        }
+        mLastHealthSentTime = now;
+
+        new Thread(() -> {
+            try {
+                if (mContext == null || !mIsConnected || mWebSocketClient == null || !mWebSocketClient.isOpen()) return;
+                JsonObject h = new JsonObject();
+
+                boolean coreConnected = false;
+                boolean poseValid = false;
+                int stationCount = 0;
+                String currentMap = !TextUtils.isEmpty(mLastHealthMap) ? mLastHealthMap : RobotMapManager.getCurrentMapName();
+                try {
+                    coreConnected = RobotApi.getInstance().isApiConnectedService();
+                    if (coreConnected) {
+                        com.ainirobot.coreservice.client.actionbean.Pose p = RobotApi.getInstance().getCurrentPose();
+                        poseValid = (p != null);
+                        java.util.List<com.ainirobot.coreservice.client.actionbean.Pose> places = RobotApi.getInstance().getPlaceList();
+                        if (places != null) stationCount = places.size();
+                    }
+                } catch (Throwable ignored) {}
+
+                h.addProperty("lidarOk", coreConnected);
+                h.addProperty("lidarStatus", coreConnected ? "Radar/LiDAR trực tuyến" : "Chưa kết nối CoreService");
+                h.addProperty("slamOk", coreConnected);
+                h.addProperty("slamPoseValid", poseValid);
+                h.addProperty("slamMapName", currentMap != null ? currentMap : "");
+                h.addProperty("slamStationCount", stationCount);
+                h.addProperty("coreServiceConnected", coreConnected);
+
+                int camCount = 0;
+                boolean camOk = false;
+                try {
+                    android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) mContext.getSystemService(Context.CAMERA_SERVICE);
+                    if (cm != null) {
+                        String[] ids = cm.getCameraIdList();
+                        camCount = ids != null ? ids.length : 0;
+                    }
+                    camOk = camCount > 0 || mContext.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_ANY);
+                } catch (Throwable ignored) {}
+                h.addProperty("cameraOk", camOk);
+                h.addProperty("cameraCount", camCount);
+
+                double tempC = 0;
+                int voltageMv = 0;
+                String batHealth = "Good";
+                try {
+                    android.content.Intent bs = mContext.registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+                    if (bs != null) {
+                        tempC = bs.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0;
+                        voltageMv = bs.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, 0);
+                        int bh = bs.getIntExtra(android.os.BatteryManager.EXTRA_HEALTH, android.os.BatteryManager.BATTERY_HEALTH_GOOD);
+                        switch (bh) {
+                            case android.os.BatteryManager.BATTERY_HEALTH_OVERHEAT: batHealth = "Overheat"; break;
+                            case android.os.BatteryManager.BATTERY_HEALTH_DEAD: batHealth = "Dead"; break;
+                            case android.os.BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: batHealth = "OverVoltage"; break;
+                            case android.os.BatteryManager.BATTERY_HEALTH_COLD: batHealth = "Cold"; break;
+                            default: batHealth = "Good"; break;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                h.addProperty("batteryPercent", mLastHealthBattery);
+                h.addProperty("batteryTempC", tempC);
+                h.addProperty("batteryVoltageMv", voltageMv);
+                h.addProperty("batteryHealth", batHealth);
+                h.addProperty("isCharging", mLastHealthCharging);
+                h.addProperty("emergencyStop", mLastHealthEstop);
+
+                long ramFreeMb = 0, ramTotalMb = 0;
+                try {
+                    android.app.ActivityManager am = (android.app.ActivityManager) mContext.getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                        am.getMemoryInfo(mi);
+                        ramFreeMb = mi.availMem / (1024 * 1024);
+                        ramTotalMb = mi.totalMem / (1024 * 1024);
+                    }
+                } catch (Throwable ignored) {}
+                h.addProperty("ramFreeMb", ramFreeMb);
+                h.addProperty("ramTotalMb", ramTotalMb);
+
+                double diskFreeGb = 0, diskTotalGb = 0;
+                try {
+                    android.os.StatFs stat = new android.os.StatFs(android.os.Environment.getDataDirectory().getPath());
+                    diskFreeGb = Math.round((stat.getAvailableBytes() / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                    diskTotalGb = Math.round((stat.getTotalBytes() / (1024.0 * 1024.0 * 1024.0)) * 100.0) / 100.0;
+                } catch (Throwable ignored) {}
+                h.addProperty("storageFreeGb", diskFreeGb);
+                h.addProperty("storageTotalGb", diskTotalGb);
+
+                int rssi = 0, linkMbps = 0;
+                try {
+                    android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) mContext.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null && wm.getConnectionInfo() != null) {
+                        rssi = wm.getConnectionInfo().getRssi();
+                        linkMbps = wm.getConnectionInfo().getLinkSpeed();
+                    }
+                } catch (Throwable ignored) {}
+                h.addProperty("wifiRssiDbm", rssi);
+                h.addProperty("wifiLinkMbps", linkMbps);
+                h.addProperty("androidVersion", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
+                h.addProperty("hardwareModel", Build.MODEL != null ? Build.MODEL : "");
+                h.addProperty("appVersion", getAppVersionName());
+
+                JsonObject envelope = new JsonObject();
+                envelope.addProperty("type", "HEALTH_REPORT");
+                envelope.addProperty("robotId", getRobotId());
+                envelope.addProperty("healthJson", h.toString());
+                sendJson(envelope.toString());
+            } catch (Throwable ignored) {}
+        }).start();
+    }
+
+    public synchronized void sendTaskCompleted(String taskType, String status, String notes) {
+        if (!mIsConnected || mWebSocketClient == null || !mWebSocketClient.isOpen()) {
+            return;
+        }
+        try {
+            JsonObject json = new JsonObject();
+            json.addProperty("type", "TASK_COMPLETED");
+            json.addProperty("robotId", getRobotId());
+            json.addProperty("taskType", !TextUtils.isEmpty(taskType) ? taskType : "");
+            json.addProperty("status", !TextUtils.isEmpty(status) ? status : "COMPLETED");
+            json.addProperty("notes", !TextUtils.isEmpty(notes) ? notes : "");
             sendJson(json.toString());
         } catch (Throwable ignored) {}
     }
@@ -320,6 +607,113 @@ public class CloudRobotManager {
         }
     }
 
+    /**
+     * Upload real SLAM stations/places from robot CoreService & disk to Cloud Server
+     */
+    public void uploadStationsToCloud(final String targetMapName) {
+        if (!mIsConnected || mWebSocketClient == null || !mWebSocketClient.isOpen()) {
+            return;
+        }
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String mapName = targetMapName;
+                    if (TextUtils.isEmpty(mapName)) {
+                        mapName = RobotMapManager.getCurrentMapName();
+                    }
+                    if (TextUtils.isEmpty(mapName) && GlobalData.getInstance() != null) {
+                        mapName = GlobalData.getInstance().getCurrentMapName();
+                    }
+                    if (TextUtils.isEmpty(mapName)) {
+                        mapName = "tăng 2-1110154527";
+                    }
+
+                    JsonObject root = new JsonObject();
+                    root.addProperty("type", "STATIONS_UPDATE");
+                    root.addProperty("robotId", getRobotId());
+                    root.addProperty("mapName", mapName);
+
+                    JsonArray placesArray = new JsonArray();
+                    try {
+                        if (RobotApi.getInstance().isApiConnectedService()) {
+                            java.util.List<com.ainirobot.coreservice.client.actionbean.Pose> placeList = RobotApi.getInstance().getPlaceList();
+                            if (placeList != null && !placeList.isEmpty()) {
+                                for (com.ainirobot.coreservice.client.actionbean.Pose p : placeList) {
+                                    if (p == null || TextUtils.isEmpty(p.getName())) continue;
+                                    JsonObject item = new JsonObject();
+                                    item.addProperty("name", p.getName());
+                                    item.addProperty("x", Math.round(p.getX() * 100.0) / 100.0);
+                                    item.addProperty("y", Math.round(p.getY() * 100.0) / 100.0);
+                                    item.addProperty("theta", Math.round(p.getTheta() * 100.0) / 100.0);
+                                    placesArray.add(item);
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+
+                    if (placesArray.size() == 0) {
+                        JsonObject mapJson = RobotMapManager.buildMapDataJson(mapName);
+                        if (mapJson != null && mapJson.has("places")) {
+                            placesArray = mapJson.getAsJsonArray("places");
+                        }
+                    }
+
+                    root.add("places", placesArray);
+                    String payload = root.toString();
+                    sendJson(payload);
+                    Log.i(TAG, "Sent STATIONS_UPDATE with " + placesArray.size() + " stations for map: " + mapName);
+                    sendAlert("INFO", "Robot đã tải lên " + placesArray.size() + " điểm trạm cho bản đồ " + mapName);
+                } catch (Throwable t) {
+                    Log.e(TAG, "uploadStationsToCloud error: " + t.getMessage(), t);
+                }
+            }
+        }).start();
+    }
+
+    /**
+     * Upload real SLAM map image & stations from robot disk to Cloud Server
+     */
+    public void uploadCurrentMapToCloud(final String targetMapName) {
+        if (!mIsConnected || mWebSocketClient == null || !mWebSocketClient.isOpen()) {
+            Log.w(TAG, "Cannot upload map: WebSocket not open");
+            return;
+        }
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String mapName = targetMapName;
+                    if (TextUtils.isEmpty(mapName)) {
+                        mapName = RobotMapManager.getCurrentMapName();
+                    }
+                    if (TextUtils.isEmpty(mapName) && GlobalData.getInstance() != null) {
+                        mapName = GlobalData.getInstance().getCurrentMapName();
+                    }
+                    if (TextUtils.isEmpty(mapName)) {
+                        mapName = "tăng 2-1110154527";
+                    }
+
+                    Log.i(TAG, "Building map data for Cloud upload: " + mapName);
+                    JsonObject mapJson = RobotMapManager.buildMapDataJson(mapName);
+                    if (mapJson != null) {
+                        mapJson.addProperty("type", "MAP_DATA");
+                        mapJson.addProperty("robotId", getRobotId());
+                        mapJson.addProperty("mapName", mapName);
+
+                        String payload = mapJson.toString();
+                        sendJson(payload);
+                        Log.i(TAG, "Successfully streamed MAP_DATA to Cloud Server for map: " + mapName + " (" + payload.length() + " bytes)");
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "Error in uploadCurrentMapToCloud: " + t.getMessage(), t);
+                }
+            }
+        }).start();
+    }
+
     private void handleIncomingCloudMessage(String jsonString) {
         try {
             JsonObject json = new JsonParser().parse(jsonString).getAsJsonObject();
@@ -330,6 +724,7 @@ public class CloudRobotManager {
 
             switch (type) {
                 case "PAIR_SUCCESS": {
+                    mMainHandler.removeCallbacks(mPairTimeoutRunnable);
                     mPendingPairCode = null;
                     String deviceToken = json.has("deviceToken") ? json.get("deviceToken").getAsString() : "";
                     String robotId = json.has("robotId") ? json.get("robotId").getAsString() : getRobotId();
@@ -342,10 +737,15 @@ public class CloudRobotManager {
                     savePairingInfo(robotId, deviceToken, orgId, orgName, siteId, siteName);
                     postPairingResult(true, message);
                     postConnectionState(true, "Đã ghép nối & kết nối Cloud thành công");
+                    mMainHandler.postDelayed(() -> {
+                        uploadStationsToCloud(null);
+                        uploadCurrentMapToCloud(null);
+                    }, 1500);
                     break;
                 }
 
                 case "PAIR_FAILED": {
+                    mMainHandler.removeCallbacks(mPairTimeoutRunnable);
                     mPendingPairCode = null;
                     String message = json.has("message") ? json.get("message").getAsString() : "Ghép nối thất bại";
                     postPairingResult(false, message);
@@ -353,20 +753,79 @@ public class CloudRobotManager {
                 }
 
                 case "REGISTER_SUCCESS": {
+                    mMainHandler.removeCallbacks(mPairTimeoutRunnable);
                     String message = json.has("message") ? json.get("message").getAsString() : "Xác thực phiên thành công";
                     postConnectionState(true, message);
+                    if (mPendingPairCallback != null) {
+                        postPairingResult(true, "Kết nối thành công tới Cloud Server!");
+                    }
+                    mMainHandler.postDelayed(() -> {
+                        uploadStationsToCloud(null);
+                        uploadCurrentMapToCloud(null);
+                    }, 1500);
                     break;
                 }
 
                 case "REGISTER_FAILED": {
+                    mMainHandler.removeCallbacks(mPairTimeoutRunnable);
                     Log.w(TAG, "Cloud session registration failed. Device token may be invalid.");
                     postConnectionState(false, "Phiên đăng ký bị từ chối");
+                    if (mPendingPairCallback != null) {
+                        postPairingResult(false, "Phiên đăng ký bị từ chối bởi Server");
+                    }
                     break;
                 }
 
                 case "COMMAND": {
                     String command = json.has("command") ? json.get("command").getAsString() : "";
                     String parameter = json.has("parameter") ? json.get("parameter").getAsString() : "";
+                    if (!TextUtils.isEmpty(command)) {
+                        String cUpper = command.trim().toUpperCase();
+                        if (cUpper.equals("GET_MAP") || cUpper.equals("REQUEST_MAP") || cUpper.equals("SYNC_MAP") || cUpper.equals("CMD_GET_MAP_DATA")) {
+                            uploadStationsToCloud(parameter);
+                            uploadCurrentMapToCloud(parameter);
+                        } else if (cUpper.equals("GET_STATIONS") || cUpper.equals("SYNC_STATIONS")) {
+                            uploadStationsToCloud(parameter);
+                        } else if (cUpper.equals("SYNC_ADS")) {
+                            AdMediaManager.getInstance().syncFromCloudJson(mContext, parameter, new Runnable() {
+                                @Override
+                                public void run() {
+                                    sendAlert("INFO", "Robot đã đồng bộ xong " + AdMediaManager.getInstance().getCachedAdFiles().size() + " ảnh quảng cáo từ Cloud");
+                                }
+                            });
+                        } else if (cUpper.equals("OTA_UPDATE")) {
+                            handleOtaUpdate(parameter);
+                        } else if (cUpper.equals("REQUEST_HEALTH")) {
+                            sendHealthDiagnosticsIfDue(mLastHealthBattery, mLastHealthCharging, mLastHealthMap, mLastHealthEstop, true);
+                        } else if (cUpper.equals("START_LIVE_CAMERA")) {
+                            int camIdx = -1;
+                            try {
+                                if (!TextUtils.isEmpty(parameter)) camIdx = Integer.parseInt(parameter.trim());
+                            } catch (Throwable ignored) {}
+                            LiveCameraStreamer.getInstance().start(mContext, camIdx, new LiveCameraStreamer.FrameCallback() {
+                                @Override
+                                public void onFrame(String base64Jpeg, int width, int height, String cameraId) {
+                                    try {
+                                        JsonObject frame = new JsonObject();
+                                        frame.addProperty("type", "CAMERA_FRAME");
+                                        frame.addProperty("robotId", getRobotId());
+                                        frame.addProperty("frameBase64", base64Jpeg);
+                                        frame.addProperty("width", width);
+                                        frame.addProperty("height", height);
+                                        frame.addProperty("cameraId", cameraId);
+                                        sendJson(frame.toString());
+                                    } catch (Throwable ignored) {}
+                                }
+
+                                @Override
+                                public void onError(String message) {
+                                    sendAlert("WARNING", "📹 Live Camera: " + message);
+                                }
+                            });
+                        } else if (cUpper.equals("STOP_LIVE_CAMERA")) {
+                            LiveCameraStreamer.getInstance().stop();
+                        }
+                    }
                     postCommandReceived(command, parameter);
                     break;
                 }
@@ -379,6 +838,69 @@ public class CloudRobotManager {
         } catch (Throwable t) {
             Log.e(TAG, "Error processing incoming cloud message: " + t.getMessage());
         }
+    }
+
+    private void handleOtaUpdate(final String parameter) {
+        if (mContext == null || TextUtils.isEmpty(parameter)) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    JsonObject obj = new JsonParser().parse(parameter).getAsJsonObject();
+                    String url = obj.has("url") ? obj.get("url").getAsString() : "";
+                    String fileName = obj.has("fileName") ? obj.get("fileName").getAsString() : "update.apk";
+                    if (TextUtils.isEmpty(url)) return;
+
+                    sendAlert("INFO", "Đang tải bản cập nhật OTA: " + fileName);
+                    java.io.File dir = mContext.getExternalCacheDir();
+                    if (dir == null) dir = mContext.getCacheDir();
+                    java.io.File outFile = new java.io.File(dir, fileName);
+
+                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(60000);
+                    conn.connect();
+                    if (conn.getResponseCode() != 200) {
+                        sendAlert("WARNING", "Tải OTA thất bại: HTTP " + conn.getResponseCode());
+                        return;
+                    }
+                    try (java.io.InputStream is = conn.getInputStream();
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(outFile)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+
+                    final java.io.File apkFile = outFile;
+                    mMainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                                android.net.Uri uri;
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                                    uri = androidx.core.content.FileProvider.getUriForFile(
+                                            mContext, mContext.getPackageName() + ".fileprovider", apkFile);
+                                    intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                } else {
+                                    uri = android.net.Uri.fromFile(apkFile);
+                                }
+                                intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                                mContext.startActivity(intent);
+                                sendAlert("INFO", "Đã tải xong " + apkFile.getName() + ", đang mở trình cài đặt.");
+                            } catch (Throwable t) {
+                                Log.e(TAG, "OTA install intent error: " + t.getMessage());
+                                sendAlert("WARNING", "Lỗi mở cài đặt OTA: " + t.getMessage());
+                            }
+                        }
+                    });
+                } catch (Throwable t) {
+                    Log.e(TAG, "handleOtaUpdate error: " + t.getMessage());
+                    sendAlert("WARNING", "Lỗi tải OTA: " + t.getMessage());
+                }
+            }
+        }).start();
     }
 
     private void postConnectionState(final boolean isConnected, final String message) {
@@ -475,16 +997,16 @@ public class CloudRobotManager {
 
     public String getRobotId() {
         if (mPrefs != null) {
-            return mPrefs.getString(KEY_ROBOT_ID, "LH-ROBOT-01");
+            return mPrefs.getString(KEY_ROBOT_ID, "LH-LUCKI-01");
         }
-        return "LH-ROBOT-01";
+        return "LH-LUCKI-01";
     }
 
     public String getRobotName() {
         if (mPrefs != null) {
-            return mPrefs.getString(KEY_ROBOT_NAME, "Lê Hoàng Robot 01");
+            return mPrefs.getString(KEY_ROBOT_NAME, "Lucki Giao Hàng");
         }
-        return "Lê Hoàng Robot 01";
+        return "Lucki Giao Hàng";
     }
 
     public String getDeviceToken() {

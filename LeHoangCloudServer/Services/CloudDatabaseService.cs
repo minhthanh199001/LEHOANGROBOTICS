@@ -65,8 +65,16 @@ public class CloudDatabaseService
                 PoseX REAL DEFAULT 0,
                 PoseY REAL DEFAULT 0,
                 PoseAngle REAL DEFAULT 0,
+                AppVersion TEXT DEFAULT '',
                 LastSeen TEXT,
                 FOREIGN KEY (SiteId) REFERENCES Sites(Id)
+            );
+
+            CREATE TABLE IF NOT EXISTS TtsPresets (
+                Id TEXT PRIMARY KEY,
+                Label TEXT NOT NULL,
+                Text TEXT NOT NULL,
+                CreatedAt TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS FleetAlerts (
@@ -89,26 +97,143 @@ public class CloudDatabaseService
                 IsActive INTEGER NOT NULL DEFAULT 1,
                 CreatedAt TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS AdMedia (
+                Id TEXT PRIMARY KEY,
+                Title TEXT NOT NULL,
+                FileName TEXT NOT NULL,
+                Url TEXT NOT NULL,
+                TargetRobotId TEXT NOT NULL DEFAULT '',
+                IsEnabled INTEGER NOT NULL DEFAULT 1,
+                CreatedAt TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS AdSettings (
+                Key TEXT PRIMARY KEY,
+                Value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS AdContexts (
+                Id TEXT PRIMARY KEY,
+                Name TEXT NOT NULL,
+                TargetRobotId TEXT NOT NULL DEFAULT '',
+                Enabled INTEGER NOT NULL DEFAULT 1,
+                IntervalSec INTEGER NOT NULL DEFAULT 5,
+                AdsJson TEXT NOT NULL DEFAULT '[]',
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS PatrolRoutes (
+                Id TEXT PRIMARY KEY,
+                Name TEXT NOT NULL,
+                RobotId TEXT NOT NULL DEFAULT '',
+                MapName TEXT NOT NULL DEFAULT '',
+                PointsJson TEXT NOT NULL DEFAULT '[]',
+                Loops INTEGER NOT NULL DEFAULT 1,
+                DwellSeconds INTEGER NOT NULL DEFAULT 3,
+                Speed REAL NOT NULL DEFAULT 0.6,
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS FleetSchedules (
+                Id TEXT PRIMARY KEY,
+                Name TEXT NOT NULL,
+                TimeOfDay TEXT NOT NULL,
+                DaysOfWeek TEXT NOT NULL DEFAULT 'ALL',
+                RobotId TEXT NOT NULL DEFAULT '',
+                ActionType TEXT NOT NULL,
+                TargetRefId TEXT NOT NULL DEFAULT '',
+                TargetParam TEXT NOT NULL DEFAULT '',
+                Enabled INTEGER NOT NULL DEFAULT 1,
+                LastRunDate TEXT NOT NULL DEFAULT '',
+                LastRunStatus TEXT NOT NULL DEFAULT '',
+                CreatedAt TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS TaskHistory (
+                Id TEXT PRIMARY KEY,
+                RobotId TEXT NOT NULL DEFAULT '',
+                RobotName TEXT NOT NULL DEFAULT '',
+                SiteId TEXT NOT NULL DEFAULT '',
+                TaskType TEXT NOT NULL DEFAULT '',
+                TaskName TEXT NOT NULL DEFAULT '',
+                PointsSummary TEXT NOT NULL DEFAULT '',
+                Loops INTEGER NOT NULL DEFAULT 0,
+                StartTime TEXT NOT NULL,
+                EndTime TEXT NOT NULL DEFAULT '',
+                DurationSeconds INTEGER NOT NULL DEFAULT 0,
+                Status TEXT NOT NULL DEFAULT 'COMPLETED',
+                Issuer TEXT NOT NULL DEFAULT 'CloudAdmin',
+                Notes TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_task_history_start ON TaskHistory(StartTime DESC);
+            CREATE INDEX IF NOT EXISTS idx_task_history_robot ON TaskHistory(RobotId);
+
+            CREATE TABLE IF NOT EXISTS RobotBlackboxTrail (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                RobotId TEXT NOT NULL,
+                Timestamp TEXT NOT NULL,
+                EpochMs INTEGER NOT NULL,
+                PoseX REAL NOT NULL,
+                PoseY REAL NOT NULL,
+                PoseAngle REAL NOT NULL,
+                Battery INTEGER NOT NULL,
+                IsCharging INTEGER NOT NULL DEFAULT 0,
+                Status TEXT NOT NULL DEFAULT '',
+                ActiveMode TEXT NOT NULL DEFAULT '',
+                MapName TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_blackbox_robot_time ON RobotBlackboxTrail(RobotId, EpochMs);
+
+            CREATE TABLE IF NOT EXISTS RobotMaintenanceState (
+                RobotId TEXT PRIMARY KEY,
+                OperatingSeconds REAL NOT NULL DEFAULT 0,
+                TotalDistanceMeters REAL NOT NULL DEFAULT 0,
+                LastMaintenanceHours REAL NOT NULL DEFAULT 0,
+                LastMaintenanceAt TEXT NOT NULL DEFAULT '',
+                LastMaintenanceNote TEXT NOT NULL DEFAULT '',
+                HealthJson TEXT NOT NULL DEFAULT '',
+                HealthUpdatedAt TEXT NOT NULL DEFAULT ''
+            );
         ";
 
         using var cmd = new SqliteCommand(ddl, conn);
         cmd.ExecuteNonQuery();
 
-        // Seed initial enterprise data if empty
-        using var countCmd = new SqliteCommand("SELECT COUNT(*) FROM Organizations;", conn);
-        long count = (long)(countCmd.ExecuteScalar() ?? 0);
-        if (count == 0)
+        // Ensure TargetRobotId column exists on AdMedia for existing databases
+        try
         {
-            SeedInitialData(conn);
+            using var alterCmd = new SqliteCommand("ALTER TABLE AdMedia ADD COLUMN TargetRobotId TEXT NOT NULL DEFAULT '';", conn);
+            alterCmd.ExecuteNonQuery();
         }
+        catch { }
 
-        // Seed users if empty
+        // Seed default admin account if UserAccounts is empty
         using var userCountCmd = new SqliteCommand("SELECT COUNT(*) FROM UserAccounts;", conn);
         long userCount = (long)(userCountCmd.ExecuteScalar() ?? 0);
         if (userCount == 0)
         {
             SeedUsers(conn);
         }
+
+        // Hash any existing plaintext passwords in UserAccounts
+        MigratePlaintextPasswordsToPbkdf2(conn);
+
+        // Migrate existing AdMedia rows into AdContexts once if AdContexts is empty
+        try
+        {
+            using var ctxCountCmd = new SqliteCommand("SELECT COUNT(*) FROM AdContexts;", conn);
+            long ctxCount = (long)(ctxCountCmd.ExecuteScalar() ?? 0);
+            if (ctxCount == 0)
+            {
+                MigrateLegacyAdsToContexts(conn);
+            }
+        }
+        catch { }
     }
 
     private void SeedUsers(SqliteConnection conn)
@@ -143,48 +268,61 @@ public class CloudDatabaseService
             catch { }
         }
 
-        string seedUserSql = @"
-            INSERT OR IGNORE INTO UserAccounts (Id, Username, Password, FullName, Email, Role, OrganizationId, SiteId, IsActive, CreatedAt) VALUES
-            ('USR-01', 'admin', '123456', 'Quản trị viên LH', 'admin@lehoangrobotics.vn', 'SuperAdmin', NULL, NULL, 1, datetime('now')),
-            ('USR-02', 'vinpearl_admin', '123456', 'Ban Quản trị Vinpearl', 'admin@vinpearl.com', 'OrgAdmin', 'VINPEARL', NULL, 1, datetime('now')),
-            ('USR-03', 'vlm81_manager', '123456', 'Quản lý Landmark 81', 'manager.lm81@vinpearl.com', 'SiteManager', 'VINPEARL', 'VIN-LANDMARK', 1, datetime('now')),
-            ('USR-04', 'operator', '123456', 'Vận hành viên Chuỗi', 'operator@lehoangrobotics.vn', 'Operator', NULL, NULL, 1, datetime('now'));
-        ";
-        using var seedCmd = new SqliteCommand(seedUserSql, conn);
+        string defaultHash = PasswordHasher.Hash("123456");
+        using var seedCmd = new SqliteCommand(@"
+            INSERT OR IGNORE INTO UserAccounts (Id, Username, Password, FullName, Email, Role, OrganizationId, SiteId, IsActive, CreatedAt)
+            VALUES ('USR-01', 'admin', @Pwd, 'Quản trị viên LH', 'admin@lehoangrobotics.vn', 'SuperAdmin', NULL, NULL, 1, datetime('now'));", conn);
+        seedCmd.Parameters.AddWithValue("@Pwd", defaultHash);
         seedCmd.ExecuteNonQuery();
     }
 
-    private void SeedInitialData(SqliteConnection conn)
+    private void MigratePlaintextPasswordsToPbkdf2(SqliteConnection conn)
     {
-        string seedSql = @"
-            INSERT INTO Organizations (Id, Name, Code) VALUES 
-            ('LEHOANG', 'Lê Hoàng Robotics Corp', 'LEHOANG'),
-            ('MUONGTHANH', 'Khách sạn Mường Thanh', 'MT-HOSP'),
-            ('VINPEARL', 'Tập đoàn Vinpearl', 'VINPEARL');
+        try
+        {
+            var toUpgrade = new List<(string Id, string Plain)>();
+            using (var cmd = new SqliteCommand("SELECT Id, Password FROM UserAccounts;", conn))
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    string id = reader.GetString(0);
+                    string pwd = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    if (!PasswordHasher.IsHashed(pwd) && !string.IsNullOrEmpty(pwd))
+                    {
+                        toUpgrade.Add((id, pwd));
+                    }
+                }
+            }
+            foreach (var item in toUpgrade)
+            {
+                using var up = new SqliteCommand("UPDATE UserAccounts SET Password = @Hash WHERE Id = @Id;", conn);
+                up.Parameters.AddWithValue("@Hash", PasswordHasher.Hash(item.Plain));
+                up.Parameters.AddWithValue("@Id", item.Id);
+                up.ExecuteNonQuery();
+            }
+        }
+        catch { }
+    }
 
-            INSERT INTO Sites (Id, OrganizationId, Name, Code, Address, Phone) VALUES 
-            ('RND-Q1', 'LEHOANG', 'Trung tâm R&D & Trụ sở chính', 'RND-Q1', 'Số 12 Đường Lê Hoàng, TP. HCM', '0901234567'),
-            ('MT-SG', 'MUONGTHANH', 'Mường Thanh Luxury Sài Gòn', 'MT-SG', '261 Nguyễn Văn Trỗi, Phú Nhuận, TP. HCM', '0987654321'),
-            ('VIN-LANDMARK', 'VINPEARL', 'Vinpearl Landmark 81 Luxury', 'VIN-81', '720A Điện Biên Phủ, Bình Thạnh, TP. HCM', '0912345678');
-
-            INSERT INTO Robots (Id, SiteId, Name, Model, Ip, Port, Status, Battery, IsCharging, AssignedMap, PoseX, PoseY, PoseAngle, LastSeen) VALUES
-            ('ROB-01', 'RND-Q1', 'Lê Hoàng 01 (Trụ Sở)', 'OrionStar Mini', '192.168.0.125', 8899, 'Online', 95, 0, 'tang 2-1110154527', 2.80, 2.86, 1.57, datetime('now')),
-            ('ROB-02', 'MT-SG', 'Mường Thanh Bot Phục Vụ 01', 'OrionStar Mini', '192.168.2.120', 8899, 'Online', 65, 0, 'tang 2-1110154527', 3.50, 4.20, 0.0, datetime('now')),
-            ('ROB-03', 'VIN-LANDMARK', 'Vinpearl Service Bot 01', 'OrionStar Mini', '192.168.10.45', 8899, 'Charging', 88, 1, 'sanh_chinh', 0.0, 0.0, 0.0, datetime('now'));
-
-            INSERT INTO FleetAlerts (Id, RobotId, AlertType, Message, Timestamp) VALUES
-            ('ALT-01', 'ROB-01', 'SUCCESS', 'Robot kết nối thành công vào Cloud Gateway', datetime('now')),
-            ('ALT-02', 'ROB-03', 'INFO', 'Robot đang sạc tại Trạm sạc tự động (Charging Pole)', datetime('now'));
-
-            INSERT OR IGNORE INTO UserAccounts (Id, Username, Password, FullName, Email, Role, OrganizationId, SiteId, IsActive, CreatedAt) VALUES
-            ('USR-01', 'admin', '123456', 'Quản trị viên LH', 'admin@lehoangrobotics.vn', 'SuperAdmin', NULL, NULL, 1, datetime('now')),
-            ('USR-02', 'vinpearl_admin', '123456', 'Ban Quản trị Vinpearl', 'admin@vinpearl.com', 'OrgAdmin', 'VINPEARL', NULL, 1, datetime('now')),
-            ('USR-03', 'vlm81_manager', '123456', 'Quản lý Landmark 81', 'manager.lm81@vinpearl.com', 'SiteManager', 'VINPEARL', 'VIN-LANDMARK', 1, datetime('now')),
-            ('USR-04', 'operator', '123456', 'Vận hành viên Chuỗi', 'operator@lehoangrobotics.vn', 'Operator', NULL, NULL, 1, datetime('now'));
-        ";
-
-        using var seedCmd = new SqliteCommand(seedSql, conn);
-        seedCmd.ExecuteNonQuery();
+    public string GetOrCreateJwtSecret()
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using (var q = new SqliteCommand("SELECT Value FROM AdSettings WHERE Key = 'JwtSecretKey' LIMIT 1;", conn))
+        {
+            var existing = q.ExecuteScalar() as string;
+            if (!string.IsNullOrWhiteSpace(existing)) return existing;
+        }
+        string secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+        using (var ins = new SqliteCommand(@"
+            INSERT INTO AdSettings (Key, Value) VALUES ('JwtSecretKey', @Val)
+            ON CONFLICT(Key) DO UPDATE SET Value = @Val;", conn))
+        {
+            ins.Parameters.AddWithValue("@Val", secret);
+            ins.ExecuteNonQuery();
+        }
+        return secret;
     }
 
     private void LoadInitialCache()
@@ -192,19 +330,42 @@ public class CloudDatabaseService
         var robots = GetAllRobotsFromDb();
         foreach (var r in robots)
         {
+            // Khi server vừa khởi động, chưa có kết nối WebSocket nào -> đặt về Offline và pin 0% cho tới khi robot kết nối lại
+            r.Status = "Offline";
+            r.StatusColor = "#64748B";
+            r.IsCharging = false;
+            r.Battery = 0;
+            r.BatteryText = "🔋 0%";
+            r.BatteryColor = "#EF4444";
             _robotLiveCache[r.Id] = r;
         }
 
-        // Add some default alerts
-        _recentAlerts.Enqueue(new FleetAlertItem { RobotId = "ROB-01", RobotName = "Lê Hoàng 01", SiteName = "Trụ sở R&D", AlertType = "SUCCESS", Message = "Hệ thống Cloud trung tâm khởi động thành công", Timestamp = DateTime.UtcNow });
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            using var cmd = new SqliteCommand("UPDATE Robots SET Status = 'Offline', IsCharging = 0, Battery = 0;", conn);
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+
+        // System startup alert
+        _recentAlerts.Enqueue(new FleetAlertItem { RobotId = "", RobotName = "Hệ thống", SiteName = "Cloud Gateway", AlertType = "SUCCESS", Message = "Hệ thống Cloud trung tâm khởi động thành công", Timestamp = DateTime.UtcNow });
     }
 
-    public List<CloudOrganization> GetOrganizations()
+    public List<CloudOrganization> GetOrganizations(string? orgId = null)
     {
         var list = new List<CloudOrganization>();
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
-        using var cmd = new SqliteCommand("SELECT Id, Name, Code FROM Organizations ORDER BY Name;", conn);
+        string sql = string.IsNullOrWhiteSpace(orgId)
+            ? "SELECT Id, Name, Code FROM Organizations ORDER BY Name;"
+            : "SELECT Id, Name, Code FROM Organizations WHERE Id = @OrgId ORDER BY Name;";
+        using var cmd = new SqliteCommand(sql, conn);
+        if (!string.IsNullOrWhiteSpace(orgId))
+        {
+            cmd.Parameters.AddWithValue("@OrgId", orgId);
+        }
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
@@ -364,16 +525,34 @@ public class CloudDatabaseService
             }
         }
 
-        // Dọn dẹp key trùng tên hoặc trùng IP trong live cache
-        var duplicateKeys = _robotLiveCache.Where(kv => 
-            !string.Equals(kv.Key, robot.Id, StringComparison.OrdinalIgnoreCase) && 
-            (string.Equals(kv.Value.Name, robot.Name, StringComparison.OrdinalIgnoreCase) || 
-             (!string.IsNullOrEmpty(robot.Ip) && string.Equals(kv.Value.Ip, robot.Ip, StringComparison.OrdinalIgnoreCase)))
+        // Chỉ dọn dẹp key trùng khi có cùng IP LAN thực VÀ cùng tên (tránh xóa nhầm các robot CloudClient)
+        bool isRealIp = !string.IsNullOrWhiteSpace(robot.Ip)
+            && !string.Equals(robot.Ip, "CloudClient", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(robot.Ip, "0.0.0.0", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(robot.Ip, "127.0.0.1", StringComparison.OrdinalIgnoreCase);
+
+        var duplicateKeys = _robotLiveCache.Where(kv =>
+            !string.Equals(kv.Key, robot.Id, StringComparison.OrdinalIgnoreCase) &&
+            isRealIp &&
+            string.Equals(kv.Value.Ip, robot.Ip, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(kv.Value.Name, robot.Name, StringComparison.OrdinalIgnoreCase)
         ).Select(kv => kv.Key).ToList();
 
         foreach (var k in duplicateKeys)
         {
             _robotLiveCache.TryRemove(k, out _);
+        }
+
+        bool isOffline = string.Equals(robot.Status, "Offline", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(robot.Status, "Disconnected", StringComparison.OrdinalIgnoreCase);
+        if (isOffline)
+        {
+            robot.Status = "Offline";
+            robot.StatusColor = "#64748B";
+            robot.IsCharging = false;
+            robot.Battery = 0;
+            robot.BatteryText = "🔋 0%";
+            robot.BatteryColor = "#EF4444";
         }
 
         robot.LastSeen = DateTime.UtcNow;
@@ -445,12 +624,16 @@ public class CloudDatabaseService
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
 
+        bool hasNewPassword = !string.IsNullOrWhiteSpace(user.Password);
+        string hashedNew = hasNewPassword ? PasswordHasher.Hash(user.Password!.Trim()) : "";
+        string fallbackDefaultHash = PasswordHasher.Hash("123456");
+
         string sql = @"
             INSERT INTO UserAccounts (Id, Username, Password, FullName, Email, Role, OrganizationId, SiteId, IsActive, CreatedAt)
-            VALUES (@Id, @Username, @Password, @FullName, @Email, @Role, @OrgId, @SiteId, @IsActive, @CreatedAt)
+            VALUES (@Id, @Username, @InsertPwd, @FullName, @Email, @Role, @OrgId, @SiteId, @IsActive, @CreatedAt)
             ON CONFLICT(Id) DO UPDATE SET 
                 Username = @Username,
-                Password = CASE WHEN @Password IS NOT NULL AND @Password != '' THEN @Password ELSE Password END,
+                Password = CASE WHEN @HasNewPwd = 1 THEN @UpdatePwd ELSE Password END,
                 FullName = @FullName,
                 Email = @Email,
                 Role = @Role,
@@ -461,7 +644,9 @@ public class CloudDatabaseService
         using var cmd = new SqliteCommand(sql, conn);
         cmd.Parameters.AddWithValue("@Id", user.Id);
         cmd.Parameters.AddWithValue("@Username", user.Username);
-        cmd.Parameters.AddWithValue("@Password", user.Password ?? "123456");
+        cmd.Parameters.AddWithValue("@InsertPwd", hasNewPassword ? hashedNew : fallbackDefaultHash);
+        cmd.Parameters.AddWithValue("@HasNewPwd", hasNewPassword ? 1 : 0);
+        cmd.Parameters.AddWithValue("@UpdatePwd", hashedNew);
         cmd.Parameters.AddWithValue("@FullName", user.FullName);
         cmd.Parameters.AddWithValue("@Email", user.Email ?? "");
         cmd.Parameters.AddWithValue("@Role", user.Role ?? "Staff");
@@ -483,6 +668,22 @@ public class CloudDatabaseService
 
     public List<CloudRobotItem> GetAllRobots(string? orgId = null, string? siteId = null)
     {
+        var now = DateTime.UtcNow;
+        foreach (var r in _robotLiveCache.Values)
+        {
+            bool currentlyOnline = !string.Equals(r.Status, "Offline", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(r.Status, "Disconnected", StringComparison.OrdinalIgnoreCase);
+            if (currentlyOnline && (now - r.LastSeen).TotalSeconds > 30)
+            {
+                r.Status = "Offline";
+                r.StatusColor = "#64748B";
+                r.IsCharging = false;
+                r.Battery = 0;
+                r.BatteryText = "🔋 0%";
+                r.BatteryColor = "#EF4444";
+            }
+        }
+
         // Chống lặp thẻ: Nhóm theo Name hoặc Id chuẩn để đảm bảo chỉ có duy nhất 1 bản ghi cho mỗi Robot
         var list = _robotLiveCache.Values
             .GroupBy(r => !string.IsNullOrEmpty(r.Name) ? r.Name.Trim().ToUpperInvariant() : r.Id)
@@ -531,12 +732,22 @@ public class CloudDatabaseService
             _robotLiveCache.TryRemove(packet.RobotId, out _);
         }
 
-        existing.Battery = Math.Clamp(packet.Battery, 0, 100);
-        existing.IsCharging = packet.IsCharging;
-        existing.BatteryText = (packet.IsCharging ? "⚡ " : "🔋 ") + existing.Battery + "%";
+        existing.Status = string.IsNullOrEmpty(packet.Status) ? (packet.IsCharging ? "Charging" : "Online") : packet.Status;
+        if (string.Equals(existing.Status, "Offline", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(existing.Status, "Disconnected", StringComparison.OrdinalIgnoreCase))
+        {
+            existing.Status = "Offline";
+            existing.IsCharging = false;
+            existing.Battery = 0;
+        }
+        else
+        {
+            existing.Battery = Math.Clamp(packet.Battery, 0, 100);
+            existing.IsCharging = packet.IsCharging;
+        }
+        existing.BatteryText = (existing.IsCharging ? "⚡ " : "🔋 ") + existing.Battery + "%";
         existing.BatteryColor = existing.Battery > 50 ? "#10B981" : existing.Battery > 20 ? "#F59E0B" : "#EF4444";
 
-        existing.Status = string.IsNullOrEmpty(packet.Status) ? (packet.IsCharging ? "Charging" : "Online") : packet.Status;
         existing.StatusColor = existing.Status switch
         {
             "Online" => "#10B981",
@@ -552,7 +763,11 @@ public class CloudDatabaseService
         if (!string.IsNullOrEmpty(packet.ActiveMode)) existing.ActiveMode = packet.ActiveMode;
         if (!string.IsNullOrEmpty(packet.OrgId)) existing.OrgId = packet.OrgId;
         if (!string.IsNullOrEmpty(packet.SiteId)) existing.SiteId = packet.SiteId;
+        if (!string.IsNullOrEmpty(packet.AppVersion)) existing.AppVersion = packet.AppVersion;
         existing.LastSeen = DateTime.UtcNow;
+
+        // Track predictive maintenance operating hours & distance
+        AccumulateMaintenanceMetrics(existing.Id, packet);
 
         // Async write back to DB (chỉ UPDATE bản ghi đã tồn tại)
         UpdateRobotInDb(existing);
@@ -573,6 +788,7 @@ public class CloudDatabaseService
                     PoseY = @y, 
                     PoseAngle = @angle, 
                     AssignedMap = CASE WHEN @map != '' THEN @map ELSE AssignedMap END,
+                    AppVersion = CASE WHEN @ver != '' THEN @ver ELSE AppVersion END,
                     LastSeen = datetime('now')
                 WHERE Id = @id OR Name = @id;
             ";
@@ -585,6 +801,7 @@ public class CloudDatabaseService
             cmd.Parameters.AddWithValue("@y", r.PoseY);
             cmd.Parameters.AddWithValue("@angle", r.PoseAngle);
             cmd.Parameters.AddWithValue("@map", r.AssignedMap ?? "");
+            cmd.Parameters.AddWithValue("@ver", r.AppVersion ?? "");
             cmd.ExecuteNonQuery();
         }
         catch (Exception)
@@ -622,9 +839,17 @@ public class CloudDatabaseService
         while (_recentAlerts.Count > 50) _recentAlerts.TryDequeue(out _);
     }
 
-    public List<FleetAlertItem> GetRecentAlerts()
+    public List<FleetAlertItem> GetRecentAlerts(string? orgId = null, string? siteId = null)
     {
-        return _recentAlerts.Reverse().Take(15).ToList();
+        var all = _recentAlerts.Reverse();
+        if (!string.IsNullOrWhiteSpace(siteId) || !string.IsNullOrWhiteSpace(orgId))
+        {
+            var allowedIds = new HashSet<string>(
+                GetAllRobots(orgId, siteId).Select(r => r.Id),
+                StringComparer.OrdinalIgnoreCase);
+            all = all.Where(a => !string.IsNullOrEmpty(a.RobotId) && allowedIds.Contains(a.RobotId));
+        }
+        return all.Take(15).ToList();
     }
 
     private List<CloudRobotItem> GetAllRobotsFromDb()
@@ -632,10 +857,16 @@ public class CloudDatabaseService
         var list = new List<CloudRobotItem>();
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE Robots ADD COLUMN AppVersion TEXT DEFAULT '';", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
 
         string sql = @"
             SELECT r.Id, r.Name, r.Model, r.SiteId, s.Name, s.OrganizationId, o.Name,
-                   r.Ip, r.Port, r.Status, r.Battery, r.IsCharging, r.AssignedMap, r.PoseX, r.PoseY, r.PoseAngle
+                   r.Ip, r.Port, r.Status, r.Battery, r.IsCharging, r.AssignedMap, r.PoseX, r.PoseY, r.PoseAngle, r.AppVersion
             FROM Robots r
             LEFT JOIN Sites s ON r.SiteId = s.Id
             LEFT JOIN Organizations o ON s.OrganizationId = o.Id;
@@ -670,6 +901,7 @@ public class CloudDatabaseService
                 PoseX = reader.GetDouble(13),
                 PoseY = reader.GetDouble(14),
                 PoseAngle = reader.GetDouble(15),
+                AppVersion = reader.IsDBNull(16) ? "" : reader.GetString(16),
                 LastSeen = DateTime.UtcNow
             });
         }
@@ -736,21 +968,25 @@ public class CloudDatabaseService
         string sql = @"
             SELECT u.Id, u.Username, u.FullName, u.Email, u.Role,
                    u.OrganizationId, o.Name AS OrgName,
-                   u.SiteId, s.Name AS SiteName, u.IsActive
+                   u.SiteId, s.Name AS SiteName, u.IsActive, u.Password
             FROM UserAccounts u
             LEFT JOIN Organizations o ON u.OrganizationId = o.Id
             LEFT JOIN Sites s ON u.SiteId = s.Id
-            WHERE LOWER(u.Username) = LOWER(@Username) AND u.Password = @Password AND u.IsActive = 1
+            WHERE LOWER(u.Username) = LOWER(@Username) AND u.IsActive = 1
             LIMIT 1;";
         using var cmd = new SqliteCommand(sql, conn);
         cmd.Parameters.AddWithValue("@Username", username.Trim());
-        cmd.Parameters.AddWithValue("@Password", password.Trim());
         using var reader = cmd.ExecuteReader();
         if (reader.Read())
         {
+            string storedPwd = reader.IsDBNull(10) ? "" : reader.GetString(10);
+            if (!PasswordHasher.Verify(password.Trim(), storedPwd))
+                return null;
+
+            string userId = reader.GetString(0);
             var user = new CloudUserAccountItem
             {
-                Id = reader.GetString(0),
+                Id = userId,
                 Username = reader.GetString(1),
                 FullName = reader.GetString(2),
                 Email = reader.IsDBNull(3) ? "" : reader.GetString(3),
@@ -761,18 +997,160 @@ public class CloudDatabaseService
                 SiteName = reader.IsDBNull(8) ? "Toàn hệ thống" : reader.GetString(8),
                 IsActive = reader.GetInt32(9) == 1
             };
+
+            if (!PasswordHasher.IsHashed(storedPwd))
+            {
+                reader.Close();
+                using var up = new SqliteCommand("UPDATE UserAccounts SET Password = @Hash WHERE Id = @Id;", conn);
+                up.Parameters.AddWithValue("@Hash", PasswordHasher.Hash(password.Trim()));
+                up.Parameters.AddWithValue("@Id", userId);
+                up.ExecuteNonQuery();
+            }
+
             _currentUser = user;
             return user;
         }
         return null;
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, CloudMapInfo> _mapCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public void SaveMapInfo(CloudMapInfo mapInfo)
+    {
+        if (mapInfo == null || string.IsNullOrWhiteSpace(mapInfo.MapName)) return;
+        _mapCache[mapInfo.MapName] = mapInfo;
+
+        try
+        {
+            string safeMapName = string.Join("_", mapInfo.MapName.Split(Path.GetInvalidFileNameChars()));
+            string json = System.Text.Json.JsonSerializer.Serialize(mapInfo, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+
+            string[] mapDirs = new[]
+            {
+                Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "maps"),
+                Path.Combine(AppContext.BaseDirectory, "wwwroot", "maps"),
+                @"F:\EDU\2026\LEHOANGROBOTICS\LeHoangCloudServer\wwwroot\maps",
+                @"F:\EDU\2026\LEHOANGROBOTICS\LeHoangCloudServer\bin\Release\net8.0\wwwroot\maps",
+                @"F:\EDU\2026\LEHOANGROBOTICS\LeHoangCloudServer\bin\Debug\net8.0\wwwroot\maps"
+            };
+
+            foreach (var md in mapDirs)
+            {
+                try
+                {
+                    Directory.CreateDirectory(md);
+                    File.WriteAllText(Path.Combine(md, $"{safeMapName}.json"), json);
+                }
+                catch { }
+            }
+
+            // Sync to saved_stations.json
+            UpdateSavedStationsFile(mapInfo.MapName, mapInfo.Stations);
+        }
+        catch { }
+    }
+
+    public static void UpdateSavedStationsFile(string mapName, List<MapStationItem> stations)
+    {
+        if (string.IsNullOrWhiteSpace(mapName) || stations == null) return;
+        string[] targetFiles = new[]
+        {
+            Path.Combine(AppContext.BaseDirectory, "saved_stations.json"),
+            Path.Combine(Directory.GetCurrentDirectory(), "saved_stations.json"),
+            @"F:\EDU\2026\LEHOANGROBOTICS\LeHoangCloudServer\saved_stations.json",
+            @"F:\EDU\2026\LEHOANGROBOTICS\LeHoangControlCenter\saved_stations.json",
+            @"F:\EDU\2026\LEHOANGROBOTICS\saved_stations.json"
+        };
+
+        var stationObjects = stations.Select(s => new
+        {
+            Name = s.Name,
+            X = s.X,
+            Y = s.Y,
+            Theta = s.Theta
+        }).ToList();
+
+        foreach (var file in targetFiles)
+        {
+            try
+            {
+                var dir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) continue;
+
+                var dict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                if (File.Exists(file))
+                {
+                    try
+                    {
+                        var existing = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(file));
+                        if (existing != null) dict = existing;
+                    }
+                    catch { }
+                }
+                dict[mapName] = stationObjects;
+                var updatedJson = System.Text.Json.JsonSerializer.Serialize(dict, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(file, updatedJson);
+            }
+            catch { }
+        }
+    }
+
     public CloudMapInfo GetMapInfo(string? mapName = null)
     {
+        string targetMap = string.IsNullOrWhiteSpace(mapName) ? "TANG2-1121134718" : mapName.Trim();
+
+        // 1. In-memory cache
+        if (_mapCache.TryGetValue(targetMap, out var cached))
+        {
+            return cached;
+        }
+
+        // 2. Persistent map json in wwwroot/maps/{safeMapName}.json
+        string safeMapName = string.Join("_", targetMap.Split(Path.GetInvalidFileNameChars()));
+        string[] jsonSearchPaths = new[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "maps", $"{safeMapName}.json"),
+            Path.Combine(AppContext.BaseDirectory, "wwwroot", "maps", $"{safeMapName}.json"),
+            Path.Combine(Directory.GetCurrentDirectory(), "maps", $"{safeMapName}.json")
+        };
+        foreach (var jp in jsonSearchPaths)
+        {
+            if (File.Exists(jp))
+            {
+                try
+                {
+                    var parsed = System.Text.Json.JsonSerializer.Deserialize<CloudMapInfo>(File.ReadAllText(jp));
+                    if (parsed != null)
+                    {
+                        _mapCache[targetMap] = parsed;
+                        return parsed;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        // 3. Check if image file exists in wwwroot/maps/
+        string imageRel = "img/default_map_hd.png";
+        string[] imageCandidates = new[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "maps", $"map_{safeMapName}.png"),
+            Path.Combine(AppContext.BaseDirectory, "wwwroot", "maps", $"map_{safeMapName}.png"),
+            Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "maps", $"{safeMapName}.png")
+        };
+        foreach (var ic in imageCandidates)
+        {
+            if (File.Exists(ic))
+            {
+                imageRel = $"maps/{Path.GetFileName(ic)}";
+                break;
+            }
+        }
+
         var info = new CloudMapInfo
         {
-            MapName = string.IsNullOrEmpty(mapName) ? "tầng 2-1110154527" : mapName,
-            ImageUrl = "img/default_map_hd.png",
+            MapName = targetMap,
+            ImageUrl = imageRel,
             MinX = -5.0,
             MaxX = 8.0,
             MinY = -6.0,
@@ -801,7 +1179,7 @@ public class CloudDatabaseService
                     {
                         floorElement = found;
                     }
-                    else
+                    else if (string.IsNullOrWhiteSpace(mapName))
                     {
                         foreach (var prop in doc.RootElement.EnumerateObject())
                         {
@@ -848,22 +1226,1360 @@ public class CloudDatabaseService
             }
         }
 
-        // Fallback default stations if file cannot be read
-        info.Stations = new List<MapStationItem>
+        // Fallback default stations only if no map name specified
+        if (string.IsNullOrWhiteSpace(mapName))
         {
-            new() { Name = "Stand-by Point", X = 1.93, Y = 5.99, Icon = "🅿️", Type = "standby" },
-            new() { Name = "Charging Point", X = 0.6, Y = -0.31, Icon = "⚡", Type = "charge" },
-            new() { Name = "Charging Pole", X = 0.0, Y = -0.31, Icon = "🔌", Type = "dock" },
-            new() { Name = "Positioning Point", X = 1.46, Y = 0.66, Icon = "🎯", Type = "position" },
-            new() { Name = "ChoTM2", X = 2.14, Y = 5.97, Icon = "🛗", Type = "elevator" },
-            new() { Name = "TrongTM2", X = 4.52, Y = 6.12, Icon = "🛗", Type = "elevator" },
-            new() { Name = "tivi", X = 1.44, Y = 1.31, Icon = "📺", Type = "screen" },
-            new() { Name = "cafe", X = 1.12, Y = -1.16, Icon = "☕", Type = "cafe" },
-            new() { Name = "phòng họp", X = 1.69, Y = 8.38, Icon = "🏢", Type = "meeting" },
-            new() { Name = "BanThanh", X = 2.66, Y = 2.81, Icon = "🍽️", Type = "delivery" },
-            new() { Name = "test", X = 1.48, Y = 4.75, Icon = "🧪", Type = "delivery" }
-        };
+            info.Stations = new List<MapStationItem>
+            {
+                new() { Name = "Charging Point", X = 3.12, Y = 3.55, Icon = "⚡", Type = "charge" },
+                new() { Name = "Charging Pole", X = 3.12, Y = 3.55, Icon = "🔌", Type = "dock" }
+            };
+        }
+        else
+        {
+            info.Stations = new List<MapStationItem>();
+        }
         return info;
+    }
+
+    public AdConfigDto GetAdConfig(string? robotId = null)
+    {
+        string targetRobot = robotId?.Trim() ?? "";
+        var dto = new AdConfigDto { TargetRobotId = targetRobot, Enabled = true, IntervalSec = 5 };
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        string enKey = string.IsNullOrEmpty(targetRobot) ? "Enabled" : $"Enabled_{targetRobot}";
+        string intKey = string.IsNullOrEmpty(targetRobot) ? "IntervalSec" : $"IntervalSec_{targetRobot}";
+
+        using (var setCmd = new SqliteCommand("SELECT Key, Value FROM AdSettings WHERE Key IN (@EnKey, @IntKey, 'Enabled', 'IntervalSec');", conn))
+        {
+            setCmd.Parameters.AddWithValue("@EnKey", enKey);
+            setCmd.Parameters.AddWithValue("@IntKey", intKey);
+            using var reader = setCmd.ExecuteReader();
+            var map = new Dictionary<string, string>();
+            while (reader.Read())
+            {
+                map[reader.GetString(0)] = reader.GetString(1);
+            }
+            if (map.TryGetValue(enKey, out var ev) && bool.TryParse(ev, out var b1)) dto.Enabled = b1;
+            else if (map.TryGetValue("Enabled", out var ev0) && bool.TryParse(ev0, out var b0)) dto.Enabled = b0;
+
+            if (map.TryGetValue(intKey, out var iv) && int.TryParse(iv, out var s1)) dto.IntervalSec = Math.Max(2, s1);
+            else if (map.TryGetValue("IntervalSec", out var iv0) && int.TryParse(iv0, out var s0)) dto.IntervalSec = Math.Max(2, s0);
+        }
+
+        string sql = string.IsNullOrEmpty(targetRobot)
+            ? "SELECT Id, Title, FileName, Url, TargetRobotId, IsEnabled, CreatedAt FROM AdMedia WHERE TargetRobotId = '' ORDER BY CreatedAt DESC;"
+            : "SELECT Id, Title, FileName, Url, TargetRobotId, IsEnabled, CreatedAt FROM AdMedia WHERE TargetRobotId = @RobotId ORDER BY CreatedAt DESC;";
+
+        using (var cmd = new SqliteCommand(sql, conn))
+        {
+            if (!string.IsNullOrEmpty(targetRobot))
+                cmd.Parameters.AddWithValue("@RobotId", targetRobot);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                dto.Ads.Add(new AdMediaItem
+                {
+                    Id = reader.GetString(0),
+                    Title = reader.GetString(1),
+                    FileName = reader.GetString(2),
+                    Url = reader.GetString(3),
+                    TargetRobotId = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    IsEnabled = reader.GetInt32(5) == 1,
+                    CreatedAt = reader.GetString(6)
+                });
+            }
+        }
+        return dto;
+    }
+
+    public void SaveAdSettings(bool enabled, int intervalSec, string? robotId = null)
+    {
+        string targetRobot = robotId?.Trim() ?? "";
+        string enKey = string.IsNullOrEmpty(targetRobot) ? "Enabled" : $"Enabled_{targetRobot}";
+        string intKey = string.IsNullOrEmpty(targetRobot) ? "IntervalSec" : $"IntervalSec_{targetRobot}";
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO AdSettings (Key, Value) VALUES (@EnKey, @Enabled)
+            ON CONFLICT(Key) DO UPDATE SET Value = @Enabled;
+            INSERT INTO AdSettings (Key, Value) VALUES (@IntKey, @IntervalSec)
+            ON CONFLICT(Key) DO UPDATE SET Value = @IntervalSec;", conn);
+        cmd.Parameters.AddWithValue("@EnKey", enKey);
+        cmd.Parameters.AddWithValue("@IntKey", intKey);
+        cmd.Parameters.AddWithValue("@Enabled", enabled.ToString());
+        cmd.Parameters.AddWithValue("@IntervalSec", Math.Max(2, intervalSec).ToString());
+        cmd.ExecuteNonQuery();
+    }
+
+    public void SaveAdMedia(AdMediaItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id)) item.Id = "AD-" + Guid.NewGuid().ToString("N")[..8].ToUpper();
+        if (string.IsNullOrWhiteSpace(item.CreatedAt)) item.CreatedAt = DateTime.UtcNow.ToString("o");
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO AdMedia (Id, Title, FileName, Url, TargetRobotId, IsEnabled, CreatedAt)
+            VALUES (@Id, @Title, @FileName, @Url, @TargetRobotId, @IsEnabled, @CreatedAt)
+            ON CONFLICT(Id) DO UPDATE SET Title = @Title, TargetRobotId = @TargetRobotId, IsEnabled = @IsEnabled;", conn);
+        cmd.Parameters.AddWithValue("@Id", item.Id);
+        cmd.Parameters.AddWithValue("@Title", item.Title);
+        cmd.Parameters.AddWithValue("@FileName", item.FileName);
+        cmd.Parameters.AddWithValue("@Url", item.Url);
+        cmd.Parameters.AddWithValue("@TargetRobotId", item.TargetRobotId ?? "");
+        cmd.Parameters.AddWithValue("@IsEnabled", item.IsEnabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@CreatedAt", item.CreatedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public AdMediaItem? DeleteAdMedia(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        AdMediaItem? found = null;
+        using (var q = new SqliteCommand("SELECT Id, Title, FileName, Url, TargetRobotId, IsEnabled, CreatedAt FROM AdMedia WHERE Id = @Id;", conn))
+        {
+            q.Parameters.AddWithValue("@Id", id);
+            using var r = q.ExecuteReader();
+            if (r.Read())
+            {
+                found = new AdMediaItem
+                {
+                    Id = r.GetString(0),
+                    Title = r.GetString(1),
+                    FileName = r.GetString(2),
+                    Url = r.GetString(3),
+                    TargetRobotId = r.IsDBNull(4) ? "" : r.GetString(4),
+                    IsEnabled = r.GetInt32(5) == 1,
+                    CreatedAt = r.GetString(6)
+                };
+            }
+        }
+        using var cmd = new SqliteCommand("DELETE FROM AdMedia WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        cmd.ExecuteNonQuery();
+        return found;
+    }
+
+    private void MigrateLegacyAdsToContexts(SqliteConnection conn)
+    {
+        var grouped = new Dictionary<string, List<AdMediaItem>>();
+        using (var cmd = new SqliteCommand("SELECT Id, Title, FileName, Url, TargetRobotId, IsEnabled, CreatedAt FROM AdMedia ORDER BY CreatedAt ASC;", conn))
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                var item = new AdMediaItem
+                {
+                    Id = reader.GetString(0),
+                    Title = reader.GetString(1),
+                    FileName = reader.GetString(2),
+                    Url = reader.GetString(3),
+                    TargetRobotId = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    IsEnabled = reader.GetInt32(5) == 1,
+                    CreatedAt = reader.GetString(6)
+                };
+                if (!grouped.TryGetValue(item.TargetRobotId, out var list))
+                {
+                    list = new List<AdMediaItem>();
+                    grouped[item.TargetRobotId] = list;
+                }
+                if (list.Count < 5) list.Add(item);
+            }
+        }
+
+        foreach (var kv in grouped)
+        {
+            var cfg = GetAdConfig(kv.Key);
+            string ctxName = string.IsNullOrEmpty(kv.Key) ? "Ngữ cảnh Mặc định (Dùng chung)" : $"Ngữ cảnh Mặc định ({kv.Key})";
+            string now = DateTime.UtcNow.ToString("o");
+            using var ins = new SqliteCommand(@"
+                INSERT INTO AdContexts (Id, Name, TargetRobotId, Enabled, IntervalSec, AdsJson, CreatedAt, UpdatedAt)
+                VALUES (@Id, @Name, @TargetRobotId, @Enabled, @IntervalSec, @AdsJson, @CreatedAt, @UpdatedAt);", conn);
+            ins.Parameters.AddWithValue("@Id", "CTX-" + Guid.NewGuid().ToString("N")[..8].ToUpper());
+            ins.Parameters.AddWithValue("@Name", ctxName);
+            ins.Parameters.AddWithValue("@TargetRobotId", kv.Key);
+            ins.Parameters.AddWithValue("@Enabled", cfg.Enabled ? 1 : 0);
+            ins.Parameters.AddWithValue("@IntervalSec", cfg.IntervalSec);
+            ins.Parameters.AddWithValue("@AdsJson", System.Text.Json.JsonSerializer.Serialize(kv.Value));
+            ins.Parameters.AddWithValue("@CreatedAt", now);
+            ins.Parameters.AddWithValue("@UpdatedAt", now);
+            ins.ExecuteNonQuery();
+        }
+    }
+
+    public List<AdContextItem> GetAdContexts()
+    {
+        var list = new List<AdContextItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE AdContexts ADD COLUMN SiteId TEXT NOT NULL DEFAULT '';", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+        using var cmd = new SqliteCommand("SELECT Id, Name, TargetRobotId, Enabled, IntervalSec, AdsJson, CreatedAt, UpdatedAt, SiteId FROM AdContexts ORDER BY UpdatedAt DESC;", conn);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var ads = new List<AdMediaItem>();
+            try
+            {
+                string json = reader.IsDBNull(5) ? "[]" : reader.GetString(5);
+                ads = System.Text.Json.JsonSerializer.Deserialize<List<AdMediaItem>>(json) ?? new List<AdMediaItem>();
+            }
+            catch { }
+
+            list.Add(new AdContextItem
+            {
+                Id = reader.GetString(0),
+                Name = reader.GetString(1),
+                TargetRobotId = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                Enabled = reader.GetInt32(3) == 1,
+                IntervalSec = Math.Max(2, reader.GetInt32(4)),
+                Ads = ads,
+                CreatedAt = reader.GetString(6),
+                UpdatedAt = reader.GetString(7),
+                SiteId = reader.IsDBNull(8) ? "" : reader.GetString(8)
+            });
+        }
+        return list;
+    }
+
+    public AdContextItem? GetAdContextById(string id)
+    {
+        return GetAdContexts().FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void SaveAdContext(AdContextItem ctx)
+    {
+        if (string.IsNullOrWhiteSpace(ctx.Id)) ctx.Id = "CTX-" + Guid.NewGuid().ToString("N")[..8].ToUpper();
+        string now = DateTime.UtcNow.ToString("o");
+        if (string.IsNullOrWhiteSpace(ctx.CreatedAt)) ctx.CreatedAt = now;
+        ctx.UpdatedAt = now;
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE AdContexts ADD COLUMN SiteId TEXT NOT NULL DEFAULT '';", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO AdContexts (Id, Name, TargetRobotId, SiteId, Enabled, IntervalSec, AdsJson, CreatedAt, UpdatedAt)
+            VALUES (@Id, @Name, @TargetRobotId, @SiteId, @Enabled, @IntervalSec, @AdsJson, @CreatedAt, @UpdatedAt)
+            ON CONFLICT(Id) DO UPDATE SET
+                Name = @Name,
+                TargetRobotId = @TargetRobotId,
+                SiteId = @SiteId,
+                Enabled = @Enabled,
+                IntervalSec = @IntervalSec,
+                AdsJson = @AdsJson,
+                UpdatedAt = @UpdatedAt;", conn);
+        cmd.Parameters.AddWithValue("@Id", ctx.Id);
+        cmd.Parameters.AddWithValue("@Name", ctx.Name ?? "Ngữ cảnh mới");
+        cmd.Parameters.AddWithValue("@TargetRobotId", ctx.TargetRobotId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@SiteId", ctx.SiteId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@Enabled", ctx.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@IntervalSec", Math.Max(2, ctx.IntervalSec));
+        cmd.Parameters.AddWithValue("@AdsJson", System.Text.Json.JsonSerializer.Serialize(ctx.Ads ?? new List<AdMediaItem>()));
+        cmd.Parameters.AddWithValue("@CreatedAt", ctx.CreatedAt);
+        cmd.Parameters.AddWithValue("@UpdatedAt", ctx.UpdatedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteAdContext(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("DELETE FROM AdContexts WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public AdConfigDto? ApplyContextToRobot(string contextId, string? targetRobotOverride = null)
+    {
+        var ctx = GetAdContextById(contextId);
+        if (ctx == null) return null;
+
+        string targetRobot = (targetRobotOverride != null ? targetRobotOverride : ctx.TargetRobotId)?.Trim() ?? "";
+        SaveAdSettings(ctx.Enabled, ctx.IntervalSec, targetRobot);
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using (var del = new SqliteCommand("DELETE FROM AdMedia WHERE TargetRobotId = @RobotId;", conn))
+        {
+            del.Parameters.AddWithValue("@RobotId", targetRobot);
+            del.ExecuteNonQuery();
+        }
+
+        foreach (var ad in ctx.Ads.Take(5))
+        {
+            var copy = new AdMediaItem
+            {
+                Id = "AD-" + Guid.NewGuid().ToString("N")[..8].ToUpper(),
+                Title = ad.Title,
+                FileName = ad.FileName,
+                Url = ad.Url,
+                TargetRobotId = targetRobot,
+                IsEnabled = ctx.Enabled,
+                CreatedAt = string.IsNullOrEmpty(ad.CreatedAt) ? DateTime.UtcNow.ToString("o") : ad.CreatedAt
+            };
+            SaveAdMedia(copy);
+        }
+
+        return GetAdConfig(targetRobot);
+    }
+
+    public List<PatrolRouteItem> GetPatrolRoutes()
+    {
+        var list = new List<PatrolRouteItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE PatrolRoutes ADD COLUMN Speed REAL NOT NULL DEFAULT 0.6;", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+        try
+        {
+            using var alterSiteCmd = new SqliteCommand("ALTER TABLE PatrolRoutes ADD COLUMN SiteId TEXT NOT NULL DEFAULT '';", conn);
+            alterSiteCmd.ExecuteNonQuery();
+        }
+        catch { }
+
+        using var cmd = new SqliteCommand("SELECT Id, Name, RobotId, MapName, PointsJson, Loops, DwellSeconds, Speed, CreatedAt, UpdatedAt, SiteId FROM PatrolRoutes ORDER BY UpdatedAt DESC;", conn);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var pts = new List<string>();
+            try
+            {
+                string json = reader.IsDBNull(4) ? "[]" : reader.GetString(4);
+                pts = System.Text.Json.JsonSerializer.Deserialize<List<string>>(json) ?? new List<string>();
+            }
+            catch { }
+
+            double speed = reader.IsDBNull(7) ? 0.6 : reader.GetDouble(7);
+            if (speed <= 0) speed = 0.6;
+
+            list.Add(new PatrolRouteItem
+            {
+                Id = reader.GetString(0),
+                Name = reader.GetString(1),
+                RobotId = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                MapName = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                Points = pts,
+                Loops = reader.GetInt32(5),
+                DwellSeconds = Math.Max(0, reader.GetInt32(6)),
+                Speed = Math.Clamp(speed, 0.2, 1.2),
+                CreatedAt = reader.GetString(8),
+                UpdatedAt = reader.GetString(9),
+                SiteId = reader.IsDBNull(10) ? "" : reader.GetString(10)
+            });
+        }
+        return list;
+    }
+
+    public PatrolRouteItem? GetPatrolRouteById(string id)
+    {
+        return GetPatrolRoutes().FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void SavePatrolRoute(PatrolRouteItem route)
+    {
+        if (string.IsNullOrWhiteSpace(route.Id)) route.Id = "PTR-" + Guid.NewGuid().ToString("N")[..8].ToUpper();
+        string now = DateTime.UtcNow.ToString("o");
+        if (string.IsNullOrWhiteSpace(route.CreatedAt)) route.CreatedAt = now;
+        route.UpdatedAt = now;
+        double safeSpeed = Math.Clamp(route.Speed <= 0 ? 0.6 : route.Speed, 0.2, 1.2);
+        route.Speed = safeSpeed;
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE PatrolRoutes ADD COLUMN Speed REAL NOT NULL DEFAULT 0.6;", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+        try
+        {
+            using var alterSiteCmd = new SqliteCommand("ALTER TABLE PatrolRoutes ADD COLUMN SiteId TEXT NOT NULL DEFAULT '';", conn);
+            alterSiteCmd.ExecuteNonQuery();
+        }
+        catch { }
+
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO PatrolRoutes (Id, Name, RobotId, SiteId, MapName, PointsJson, Loops, DwellSeconds, Speed, CreatedAt, UpdatedAt)
+            VALUES (@Id, @Name, @RobotId, @SiteId, @MapName, @PointsJson, @Loops, @DwellSeconds, @Speed, @CreatedAt, @UpdatedAt)
+            ON CONFLICT(Id) DO UPDATE SET
+                Name = @Name,
+                RobotId = @RobotId,
+                SiteId = @SiteId,
+                MapName = @MapName,
+                PointsJson = @PointsJson,
+                Loops = @Loops,
+                DwellSeconds = @DwellSeconds,
+                Speed = @Speed,
+                UpdatedAt = @UpdatedAt;", conn);
+        cmd.Parameters.AddWithValue("@Id", route.Id);
+        cmd.Parameters.AddWithValue("@Name", string.IsNullOrWhiteSpace(route.Name) ? "Tuyến Tuần Tra" : route.Name.Trim());
+        cmd.Parameters.AddWithValue("@RobotId", route.RobotId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@SiteId", route.SiteId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@MapName", route.MapName?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@PointsJson", System.Text.Json.JsonSerializer.Serialize(route.Points ?? new List<string>()));
+        cmd.Parameters.AddWithValue("@Loops", route.Loops == 0 ? 1 : route.Loops);
+        cmd.Parameters.AddWithValue("@DwellSeconds", Math.Max(0, route.DwellSeconds));
+        cmd.Parameters.AddWithValue("@Speed", safeSpeed);
+        cmd.Parameters.AddWithValue("@CreatedAt", route.CreatedAt);
+        cmd.Parameters.AddWithValue("@UpdatedAt", route.UpdatedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeletePatrolRoute(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("DELETE FROM PatrolRoutes WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public List<FleetScheduleItem> GetSchedules()
+    {
+        var list = new List<FleetScheduleItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            SELECT Id, Name, TimeOfDay, DaysOfWeek, RobotId, ActionType, TargetRefId, TargetParam, Enabled, LastRunDate, LastRunStatus, CreatedAt
+            FROM FleetSchedules
+            ORDER BY TimeOfDay ASC, Name ASC;", conn);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new FleetScheduleItem
+            {
+                Id = reader.GetString(0),
+                Name = reader.GetString(1),
+                TimeOfDay = reader.GetString(2),
+                DaysOfWeek = reader.IsDBNull(3) ? "ALL" : reader.GetString(3),
+                RobotId = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                ActionType = reader.GetString(5),
+                TargetRefId = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                TargetParam = reader.IsDBNull(7) ? "" : reader.GetString(7),
+                Enabled = reader.GetInt32(8) == 1,
+                LastRunDate = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                LastRunStatus = reader.IsDBNull(10) ? "" : reader.GetString(10),
+                CreatedAt = reader.IsDBNull(11) ? "" : reader.GetString(11)
+            });
+        }
+        return list;
+    }
+
+    public FleetScheduleItem? GetScheduleById(string id)
+    {
+        return GetSchedules().FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void SaveSchedule(FleetScheduleItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id)) item.Id = "SCH-" + Guid.NewGuid().ToString("N")[..8].ToUpper();
+        if (string.IsNullOrWhiteSpace(item.CreatedAt)) item.CreatedAt = DateTime.UtcNow.ToString("o");
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO FleetSchedules (Id, Name, TimeOfDay, DaysOfWeek, RobotId, ActionType, TargetRefId, TargetParam, Enabled, LastRunDate, LastRunStatus, CreatedAt)
+            VALUES (@Id, @Name, @TimeOfDay, @DaysOfWeek, @RobotId, @ActionType, @TargetRefId, @TargetParam, @Enabled, @LastRunDate, @LastRunStatus, @CreatedAt)
+            ON CONFLICT(Id) DO UPDATE SET
+                Name = @Name,
+                TimeOfDay = @TimeOfDay,
+                DaysOfWeek = @DaysOfWeek,
+                RobotId = @RobotId,
+                ActionType = @ActionType,
+                TargetRefId = @TargetRefId,
+                TargetParam = @TargetParam,
+                Enabled = @Enabled;", conn);
+        cmd.Parameters.AddWithValue("@Id", item.Id);
+        cmd.Parameters.AddWithValue("@Name", string.IsNullOrWhiteSpace(item.Name) ? $"Lịch {item.TimeOfDay}" : item.Name.Trim());
+        cmd.Parameters.AddWithValue("@TimeOfDay", string.IsNullOrWhiteSpace(item.TimeOfDay) ? "08:30" : item.TimeOfDay.Trim());
+        cmd.Parameters.AddWithValue("@DaysOfWeek", string.IsNullOrWhiteSpace(item.DaysOfWeek) ? "ALL" : item.DaysOfWeek.Trim());
+        cmd.Parameters.AddWithValue("@RobotId", item.RobotId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@ActionType", string.IsNullOrWhiteSpace(item.ActionType) ? "START_CRUISE" : item.ActionType.Trim());
+        cmd.Parameters.AddWithValue("@TargetRefId", item.TargetRefId?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@TargetParam", item.TargetParam?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@Enabled", item.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@LastRunDate", item.LastRunDate ?? "");
+        cmd.Parameters.AddWithValue("@LastRunStatus", item.LastRunStatus ?? "");
+        cmd.Parameters.AddWithValue("@CreatedAt", item.CreatedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteSchedule(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("DELETE FROM FleetSchedules WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public void UpdateScheduleLastRun(string id, string lastRunDate, string lastRunStatus)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("UPDATE FleetSchedules SET LastRunDate = @Date, LastRunStatus = @Status WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        cmd.Parameters.AddWithValue("@Date", lastRunDate ?? "");
+        cmd.Parameters.AddWithValue("@Status", lastRunStatus ?? "");
+        cmd.ExecuteNonQuery();
+    }
+
+    // ==========================================
+    // TASK HISTORY & OPERATIONAL REPORTING
+    // ==========================================
+
+    public void LogTaskStart(TaskHistoryItem item, bool closePreviousRunning = true)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id)) item.Id = "TSK-" + Guid.NewGuid().ToString("N")[..8].ToUpper();
+        string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+        if (string.IsNullOrWhiteSpace(item.StartTime)) item.StartTime = nowStr;
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        if (closePreviousRunning && !string.IsNullOrWhiteSpace(item.RobotId))
+        {
+            CompleteRunningTasksInternal(conn, item.RobotId, null, "COMPLETED", nowStr);
+        }
+
+        if (string.IsNullOrWhiteSpace(item.RobotName) && !string.IsNullOrWhiteSpace(item.RobotId))
+        {
+            using var rCmd = new SqliteCommand("SELECT Name, SiteId FROM Robots WHERE Id = @Id LIMIT 1;", conn);
+            rCmd.Parameters.AddWithValue("@Id", item.RobotId);
+            using var rReader = rCmd.ExecuteReader();
+            if (rReader.Read())
+            {
+                item.RobotName = rReader.IsDBNull(0) ? item.RobotId : rReader.GetString(0);
+                if (string.IsNullOrWhiteSpace(item.SiteId) && !rReader.IsDBNull(1))
+                    item.SiteId = rReader.GetString(1);
+            }
+        }
+        if (string.IsNullOrWhiteSpace(item.RobotName)) item.RobotName = item.RobotId;
+
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO TaskHistory (Id, RobotId, RobotName, SiteId, TaskType, TaskName, PointsSummary, Loops, StartTime, EndTime, DurationSeconds, Status, Issuer, Notes)
+            VALUES (@Id, @RobotId, @RobotName, @SiteId, @TaskType, @TaskName, @PointsSummary, @Loops, @StartTime, @EndTime, @DurationSeconds, @Status, @Issuer, @Notes);", conn);
+        cmd.Parameters.AddWithValue("@Id", item.Id);
+        cmd.Parameters.AddWithValue("@RobotId", item.RobotId ?? "");
+        cmd.Parameters.AddWithValue("@RobotName", item.RobotName ?? "");
+        cmd.Parameters.AddWithValue("@SiteId", item.SiteId ?? "");
+        cmd.Parameters.AddWithValue("@TaskType", item.TaskType ?? "");
+        cmd.Parameters.AddWithValue("@TaskName", item.TaskName ?? "");
+        cmd.Parameters.AddWithValue("@PointsSummary", item.PointsSummary ?? "");
+        cmd.Parameters.AddWithValue("@Loops", item.Loops);
+        cmd.Parameters.AddWithValue("@StartTime", item.StartTime);
+        cmd.Parameters.AddWithValue("@EndTime", item.EndTime ?? "");
+        cmd.Parameters.AddWithValue("@DurationSeconds", Math.Max(0, item.DurationSeconds));
+        cmd.Parameters.AddWithValue("@Status", string.IsNullOrWhiteSpace(item.Status) ? "COMPLETED" : item.Status);
+        cmd.Parameters.AddWithValue("@Issuer", string.IsNullOrWhiteSpace(item.Issuer) ? "CloudAdmin" : item.Issuer);
+        cmd.Parameters.AddWithValue("@Notes", item.Notes ?? "");
+        cmd.ExecuteNonQuery();
+    }
+
+    public void CompleteRunningTasks(string robotId, string? taskType, string endStatus, string? notes = null)
+    {
+        if (string.IsNullOrWhiteSpace(robotId)) return;
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        CompleteRunningTasksInternal(conn, robotId, taskType, endStatus, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), notes);
+    }
+
+    private static void CompleteRunningTasksInternal(SqliteConnection conn, string robotId, string? taskType, string endStatus, string endTimeStr, string? notes = null)
+    {
+        var toClose = new List<(string id, string startTime)>();
+        string selectSql = string.IsNullOrWhiteSpace(taskType)
+            ? "SELECT Id, StartTime FROM TaskHistory WHERE RobotId = @RobotId AND Status = 'RUNNING';"
+            : "SELECT Id, StartTime FROM TaskHistory WHERE RobotId = @RobotId AND Status = 'RUNNING' AND TaskType = @TaskType;";
+        using (var sel = new SqliteCommand(selectSql, conn))
+        {
+            sel.Parameters.AddWithValue("@RobotId", robotId);
+            if (!string.IsNullOrWhiteSpace(taskType)) sel.Parameters.AddWithValue("@TaskType", taskType);
+            using var reader = sel.ExecuteReader();
+            while (reader.Read())
+            {
+                toClose.Add((reader.GetString(0), reader.IsDBNull(1) ? "" : reader.GetString(1)));
+            }
+        }
+
+        DateTime.TryParse(endTimeStr, out var endDt);
+        foreach (var (id, startTime) in toClose)
+        {
+            int dur = 0;
+            if (DateTime.TryParse(startTime, out var startDt) && endDt >= startDt)
+            {
+                dur = (int)Math.Round((endDt - startDt).TotalSeconds);
+            }
+            string updSql = notes == null
+                ? "UPDATE TaskHistory SET Status = @Status, EndTime = @EndTime, DurationSeconds = @Dur WHERE Id = @Id;"
+                : "UPDATE TaskHistory SET Status = @Status, EndTime = @EndTime, DurationSeconds = @Dur, Notes = @Notes WHERE Id = @Id;";
+            using var upd = new SqliteCommand(updSql, conn);
+            upd.Parameters.AddWithValue("@Status", endStatus);
+            upd.Parameters.AddWithValue("@EndTime", endTimeStr);
+            upd.Parameters.AddWithValue("@Dur", Math.Max(0, dur));
+            if (notes != null) upd.Parameters.AddWithValue("@Notes", notes);
+            upd.Parameters.AddWithValue("@Id", id);
+            upd.ExecuteNonQuery();
+        }
+    }
+
+    public bool HasRecentRunningTask(string robotId, string taskType, int withinMinutes)
+    {
+        if (string.IsNullOrWhiteSpace(robotId)) return false;
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("SELECT StartTime FROM TaskHistory WHERE RobotId = @RobotId AND TaskType = @TaskType AND Status = 'RUNNING' ORDER BY StartTime DESC LIMIT 1;", conn);
+        cmd.Parameters.AddWithValue("@RobotId", robotId);
+        cmd.Parameters.AddWithValue("@TaskType", taskType);
+        var val = cmd.ExecuteScalar()?.ToString();
+        if (string.IsNullOrWhiteSpace(val)) return false;
+        if (DateTime.TryParse(val, out var dt))
+        {
+            return (DateTime.Now - dt).TotalMinutes <= withinMinutes;
+        }
+        return true;
+    }
+
+    public List<TaskHistoryItem> GetTaskHistory(string? robotId = null, string? fromDate = null, string? toDate = null, string? taskType = null, int limit = 500, string? siteId = null, string? orgId = null)
+    {
+        var list = new List<TaskHistoryItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        var clauses = new List<string>();
+        using var cmd = new SqliteCommand { Connection = conn };
+        if (!string.IsNullOrWhiteSpace(siteId))
+        {
+            clauses.Add("(SiteId = @SiteId OR (SiteId = '' AND RobotId IN (SELECT Id FROM Robots WHERE SiteId = @SiteId)))");
+            cmd.Parameters.AddWithValue("@SiteId", siteId.Trim());
+        }
+        else if (!string.IsNullOrWhiteSpace(orgId))
+        {
+            clauses.Add("(SiteId IN (SELECT Id FROM Sites WHERE OrganizationId = @OrgId) OR RobotId IN (SELECT r.Id FROM Robots r INNER JOIN Sites s ON r.SiteId = s.Id WHERE s.OrganizationId = @OrgId))");
+            cmd.Parameters.AddWithValue("@OrgId", orgId.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(robotId))
+        {
+            clauses.Add("RobotId = @RobotId");
+            cmd.Parameters.AddWithValue("@RobotId", robotId.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(taskType))
+        {
+            clauses.Add("TaskType = @TaskType");
+            cmd.Parameters.AddWithValue("@TaskType", taskType.Trim().ToUpperInvariant());
+        }
+        if (!string.IsNullOrWhiteSpace(fromDate))
+        {
+            clauses.Add("StartTime >= @FromDate");
+            cmd.Parameters.AddWithValue("@FromDate", fromDate.Trim() + " 00:00:00");
+        }
+        if (!string.IsNullOrWhiteSpace(toDate))
+        {
+            clauses.Add("StartTime <= @ToDate");
+            cmd.Parameters.AddWithValue("@ToDate", toDate.Trim() + " 23:59:59");
+        }
+
+        string where = clauses.Count > 0 ? ("WHERE " + string.Join(" AND ", clauses)) : "";
+        cmd.CommandText = $"SELECT Id, RobotId, RobotName, SiteId, TaskType, TaskName, PointsSummary, Loops, StartTime, EndTime, DurationSeconds, Status, Issuer, Notes FROM TaskHistory {where} ORDER BY StartTime DESC LIMIT @Limit;";
+        cmd.Parameters.AddWithValue("@Limit", Math.Clamp(limit, 1, 5000));
+
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new TaskHistoryItem
+            {
+                Id = reader.GetString(0),
+                RobotId = reader.IsDBNull(1) ? "" : reader.GetString(1),
+                RobotName = reader.IsDBNull(2) ? "" : reader.GetString(2),
+                SiteId = reader.IsDBNull(3) ? "" : reader.GetString(3),
+                TaskType = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                TaskName = reader.IsDBNull(5) ? "" : reader.GetString(5),
+                PointsSummary = reader.IsDBNull(6) ? "" : reader.GetString(6),
+                Loops = reader.IsDBNull(7) ? 0 : reader.GetInt32(7),
+                StartTime = reader.IsDBNull(8) ? "" : reader.GetString(8),
+                EndTime = reader.IsDBNull(9) ? "" : reader.GetString(9),
+                DurationSeconds = reader.IsDBNull(10) ? 0 : reader.GetInt32(10),
+                Status = reader.IsDBNull(11) ? "" : reader.GetString(11),
+                Issuer = reader.IsDBNull(12) ? "" : reader.GetString(12),
+                Notes = reader.IsDBNull(13) ? "" : reader.GetString(13)
+            });
+        }
+        return list;
+    }
+
+    public TaskHistorySummary GetTaskHistorySummary(List<TaskHistoryItem> items)
+    {
+        return new TaskHistorySummary
+        {
+            TotalTasks = items.Count,
+            CruiseTasks = items.Count(t => string.Equals(t.TaskType, "CRUISE", StringComparison.OrdinalIgnoreCase)),
+            TotalCruiseLoops = items.Where(t => string.Equals(t.TaskType, "CRUISE", StringComparison.OrdinalIgnoreCase) && t.Loops > 0).Sum(t => t.Loops),
+            NavigateTasks = items.Count(t => string.Equals(t.TaskType, "NAVIGATE", StringComparison.OrdinalIgnoreCase)),
+            ChargeCount = items.Count(t => string.Equals(t.TaskType, "CHARGE", StringComparison.OrdinalIgnoreCase)),
+            CompletedTasks = items.Count(t => string.Equals(t.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase)),
+            TotalActiveSeconds = items.Sum(t => Math.Max(0, t.DurationSeconds))
+        };
+    }
+
+    public bool DeleteTaskHistoryItem(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("DELETE FROM TaskHistory WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    // ==========================================
+    // TTS QUICK PRESETS & DB BACKUP
+    // ==========================================
+
+    public List<TtsPresetItem> GetTtsPresets()
+    {
+        var list = new List<TtsPresetItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        using (var cntCmd = new SqliteCommand("SELECT COUNT(*) FROM TtsPresets;", conn))
+        {
+            long count = Convert.ToInt64(cntCmd.ExecuteScalar() ?? 0);
+            if (count == 0)
+            {
+                var defaults = new (string label, string text)[]
+                {
+                    ("Nhường đường", "Xin nhường đường, robot đang di chuyển!"),
+                    ("Mời nhận đồ", "Mời quý khách nhận đồ trên khay của robot!"),
+                    ("Chúc ngon miệng", "Chúc quý khách ngon miệng!"),
+                    ("Cảm ơn", "Cảm ơn quý khách, hẹn gặp lại!"),
+                    ("Chào đón", "Kính chào quý khách đến với Lê Hoàng Robotics!"),
+                    ("Về sạc pin", "Robot đang quay về trạm sạc, xin phép nhường đường!")
+                };
+                string now = DateTime.UtcNow.ToString("o");
+                foreach (var (label, text) in defaults)
+                {
+                    using var ins = new SqliteCommand("INSERT INTO TtsPresets (Id, Label, Text, CreatedAt) VALUES (@Id, @Label, @Text, @CreatedAt);", conn);
+                    ins.Parameters.AddWithValue("@Id", "TTS-" + Guid.NewGuid().ToString("N")[..6].ToUpper());
+                    ins.Parameters.AddWithValue("@Label", label);
+                    ins.Parameters.AddWithValue("@Text", text);
+                    ins.Parameters.AddWithValue("@CreatedAt", now);
+                    ins.ExecuteNonQuery();
+                }
+            }
+        }
+
+        using var cmd = new SqliteCommand("SELECT Id, Label, Text, CreatedAt FROM TtsPresets ORDER BY CreatedAt ASC;", conn);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new TtsPresetItem
+            {
+                Id = reader.GetString(0),
+                Label = reader.GetString(1),
+                Text = reader.GetString(2),
+                CreatedAt = reader.IsDBNull(3) ? "" : reader.GetString(3)
+            });
+        }
+        return list;
+    }
+
+    public void SaveTtsPreset(TtsPresetItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Id)) item.Id = "TTS-" + Guid.NewGuid().ToString("N")[..6].ToUpper();
+        if (string.IsNullOrWhiteSpace(item.CreatedAt)) item.CreatedAt = DateTime.UtcNow.ToString("o");
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO TtsPresets (Id, Label, Text, CreatedAt)
+            VALUES (@Id, @Label, @Text, @CreatedAt)
+            ON CONFLICT(Id) DO UPDATE SET Label = @Label, Text = @Text;", conn);
+        cmd.Parameters.AddWithValue("@Id", item.Id);
+        cmd.Parameters.AddWithValue("@Label", string.IsNullOrWhiteSpace(item.Label) ? "Câu nhanh" : item.Label.Trim());
+        cmd.Parameters.AddWithValue("@Text", item.Text?.Trim() ?? "");
+        cmd.Parameters.AddWithValue("@CreatedAt", item.CreatedAt);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteTtsPreset(string id)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand("DELETE FROM TtsPresets WHERE Id = @Id;", conn);
+        cmd.Parameters.AddWithValue("@Id", id);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public void BackupDatabaseToFile(string destPath)
+    {
+        if (File.Exists(destPath)) File.Delete(destPath);
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        string escaped = destPath.Replace("'", "''");
+        using var cmd = new SqliteCommand($"VACUUM INTO '{escaped}';", conn);
+        cmd.ExecuteNonQuery();
+    }
+
+    public object GetOperationalAnalytics(string? siteId = null, string? fromDate = null, string? toDate = null, string? orgId = null)
+    {
+        var items = GetTaskHistory(null, fromDate, toDate, null, 5000, siteId, orgId);
+        var hourlyCounts = new int[24];
+        foreach (var t in items)
+        {
+            if (string.Equals(t.TaskType, "CRUISE", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t.TaskType, "NAVIGATE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (DateTime.TryParse(t.StartTime, out var dt))
+                {
+                    hourlyCounts[dt.Hour]++;
+                }
+            }
+        }
+
+        int peakHour = 0;
+        int peakCount = 0;
+        for (int h = 0; h < 24; h++)
+        {
+            if (hourlyCounts[h] > peakCount)
+            {
+                peakCount = hourlyCounts[h];
+                peakHour = h;
+            }
+        }
+
+        var sites = GetSites();
+        var robots = GetAllRobots();
+        var siteNameById = sites.ToDictionary(s => s.Id, s => s.Name, StringComparer.OrdinalIgnoreCase);
+        var siteIdByRobot = robots.ToDictionary(r => r.Id, r => r.SiteId, StringComparer.OrdinalIgnoreCase);
+
+        var siteBuckets = new Dictionary<string, (string siteName, int serviceSec, int chargeSec, int total, int cruise, int nav, int chargeCnt)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in items)
+        {
+            string sid = !string.IsNullOrWhiteSpace(t.SiteId)
+                ? t.SiteId
+                : (siteIdByRobot.TryGetValue(t.RobotId, out var rSid) ? rSid : "SITE_DEFAULT");
+            if (string.IsNullOrWhiteSpace(sid)) sid = "SITE_DEFAULT";
+            string sName = siteNameById.TryGetValue(sid, out var foundName) ? foundName : sid;
+
+            siteBuckets.TryGetValue(sid, out var cur);
+            cur.siteName = sName;
+            cur.total++;
+            int dur = Math.Max(0, t.DurationSeconds);
+            if (string.Equals(t.TaskType, "CHARGE", StringComparison.OrdinalIgnoreCase))
+            {
+                cur.chargeCnt++;
+                cur.chargeSec += dur;
+            }
+            else if (string.Equals(t.TaskType, "CRUISE", StringComparison.OrdinalIgnoreCase))
+            {
+                cur.cruise++;
+                cur.serviceSec += dur;
+            }
+            else if (string.Equals(t.TaskType, "NAVIGATE", StringComparison.OrdinalIgnoreCase))
+            {
+                cur.nav++;
+                cur.serviceSec += dur;
+            }
+            siteBuckets[sid] = cur;
+        }
+
+        var siteStats = siteBuckets.Select(kvp => new
+        {
+            siteId = kvp.Key,
+            siteName = kvp.Value.siteName,
+            serviceSeconds = kvp.Value.serviceSec,
+            chargeSeconds = kvp.Value.chargeSec,
+            totalTasks = kvp.Value.total,
+            cruiseTasks = kvp.Value.cruise,
+            navigateTasks = kvp.Value.nav,
+            chargeCount = kvp.Value.chargeCnt
+        }).OrderByDescending(x => x.totalTasks).ToList();
+
+        return new
+        {
+            hourlyCounts,
+            peakHour,
+            peakCount,
+            siteStats
+        };
+    }
+
+    // ==========================================
+    // BLACKBOX FLIGHT RECORDER & TRAJECTORY REPLAY
+    // ==========================================
+    private readonly ConcurrentDictionary<string, (long epochMs, double x, double y, string status)> _lastBlackboxSample = new(StringComparer.OrdinalIgnoreCase);
+    private int _blackboxInsertCounter = 0;
+
+    public void RecordBlackboxPoint(RobotTelemetryPacket packet)
+    {
+        if (string.IsNullOrWhiteSpace(packet.RobotId)) return;
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string normStatus = packet.Status ?? "";
+
+        if (_lastBlackboxSample.TryGetValue(packet.RobotId, out var prev))
+        {
+            long dtMs = nowMs - prev.epochMs;
+            double dist = Math.Sqrt(Math.Pow(packet.PoseX - prev.x, 2) + Math.Pow(packet.PoseY - prev.y, 2));
+            bool statusChanged = !string.Equals(normStatus, prev.status, StringComparison.OrdinalIgnoreCase);
+
+            if (dtMs < 1800 && !statusChanged) return;
+            if (dist < 0.05 && !statusChanged && dtMs < 15000) return;
+        }
+
+        _lastBlackboxSample[packet.RobotId] = (nowMs, packet.PoseX, packet.PoseY, normStatus);
+
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            using var cmd = new SqliteCommand(@"
+                INSERT INTO RobotBlackboxTrail (RobotId, Timestamp, EpochMs, PoseX, PoseY, PoseAngle, Battery, IsCharging, Status, ActiveMode, MapName)
+                VALUES (@RobotId, @Timestamp, @EpochMs, @PoseX, @PoseY, @PoseAngle, @Battery, @IsCharging, @Status, @ActiveMode, @MapName);", conn);
+            cmd.Parameters.AddWithValue("@RobotId", packet.RobotId);
+            cmd.Parameters.AddWithValue("@Timestamp", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            cmd.Parameters.AddWithValue("@EpochMs", nowMs);
+            cmd.Parameters.AddWithValue("@PoseX", packet.PoseX);
+            cmd.Parameters.AddWithValue("@PoseY", packet.PoseY);
+            cmd.Parameters.AddWithValue("@PoseAngle", packet.PoseAngle);
+            cmd.Parameters.AddWithValue("@Battery", packet.Battery);
+            cmd.Parameters.AddWithValue("@IsCharging", packet.IsCharging ? 1 : 0);
+            cmd.Parameters.AddWithValue("@Status", normStatus);
+            cmd.Parameters.AddWithValue("@ActiveMode", packet.ActiveMode ?? "");
+            cmd.Parameters.AddWithValue("@MapName", packet.MapName ?? "");
+            cmd.ExecuteNonQuery();
+
+            if (System.Threading.Interlocked.Increment(ref _blackboxInsertCounter) % 500 == 0)
+            {
+                long cutoffMs = nowMs - (72L * 3600L * 1000L);
+                using var prune = new SqliteCommand("DELETE FROM RobotBlackboxTrail WHERE EpochMs < @Cutoff;", conn);
+                prune.Parameters.AddWithValue("@Cutoff", cutoffMs);
+                prune.ExecuteNonQuery();
+            }
+        }
+        catch { }
+    }
+
+    public List<BlackboxTrailPoint> GetBlackboxTrail(string robotId, long? fromEpochMs = null, long? toEpochMs = null, int limit = 2500)
+    {
+        var list = new List<BlackboxTrailPoint>();
+        if (string.IsNullOrWhiteSpace(robotId)) return list;
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand { Connection = conn };
+        var clauses = new List<string> { "RobotId = @RobotId" };
+        cmd.Parameters.AddWithValue("@RobotId", robotId.Trim());
+
+        if (fromEpochMs.HasValue)
+        {
+            clauses.Add("EpochMs >= @FromMs");
+            cmd.Parameters.AddWithValue("@FromMs", fromEpochMs.Value);
+        }
+        if (toEpochMs.HasValue)
+        {
+            clauses.Add("EpochMs <= @ToMs");
+            cmd.Parameters.AddWithValue("@ToMs", toEpochMs.Value);
+        }
+
+        cmd.CommandText = $"SELECT Id, RobotId, Timestamp, EpochMs, PoseX, PoseY, PoseAngle, Battery, IsCharging, Status, ActiveMode, MapName FROM RobotBlackboxTrail WHERE {string.Join(" AND ", clauses)} ORDER BY EpochMs ASC LIMIT @Limit;";
+        cmd.Parameters.AddWithValue("@Limit", Math.Clamp(limit, 1, 5000));
+
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new BlackboxTrailPoint
+            {
+                Id = reader.GetInt64(0),
+                RobotId = reader.GetString(1),
+                Timestamp = reader.GetString(2),
+                EpochMs = reader.GetInt64(3),
+                PoseX = reader.GetDouble(4),
+                PoseY = reader.GetDouble(5),
+                PoseAngle = reader.GetDouble(6),
+                Battery = reader.GetInt32(7),
+                IsCharging = reader.GetInt32(8) == 1,
+                Status = reader.GetString(9),
+                ActiveMode = reader.GetString(10),
+                MapName = reader.GetString(11)
+            });
+        }
+        return list;
+    }
+
+    private sealed class MaintenanceAccumulator
+    {
+        public DateTime LastTickUtc { get; set; }
+        public double LastX { get; set; }
+        public double LastY { get; set; }
+        public bool HasPose { get; set; }
+        public double PendingSeconds { get; set; }
+        public double PendingMeters { get; set; }
+        public DateTime LastFlushUtc { get; set; }
+    }
+
+    private readonly ConcurrentDictionary<string, MaintenanceAccumulator> _maintAccum = new(StringComparer.OrdinalIgnoreCase);
+
+    private void AccumulateMaintenanceMetrics(string robotId, RobotTelemetryPacket packet)
+    {
+        if (string.IsNullOrWhiteSpace(robotId)) return;
+        if (string.Equals(packet.Status, "Offline", StringComparison.OrdinalIgnoreCase)) return;
+
+        var now = DateTime.UtcNow;
+        var acc = _maintAccum.GetOrAdd(robotId, _ => new MaintenanceAccumulator
+        {
+            LastTickUtc = now,
+            LastX = packet.PoseX,
+            LastY = packet.PoseY,
+            HasPose = true,
+            LastFlushUtc = now
+        });
+
+        double dt = (now - acc.LastTickUtc).TotalSeconds;
+        acc.LastTickUtc = now;
+        if (dt > 0 && dt <= 30 && !packet.IsCharging)
+        {
+            acc.PendingSeconds += dt;
+        }
+
+        if (acc.HasPose)
+        {
+            double dist = Math.Sqrt(Math.Pow(packet.PoseX - acc.LastX, 2) + Math.Pow(packet.PoseY - acc.LastY, 2));
+            if (dist >= 0.02 && dist <= 2.5)
+            {
+                acc.PendingMeters += dist;
+            }
+        }
+        acc.LastX = packet.PoseX;
+        acc.LastY = packet.PoseY;
+        acc.HasPose = true;
+
+        if ((now - acc.LastFlushUtc).TotalSeconds >= 10 && (acc.PendingSeconds > 0 || acc.PendingMeters > 0))
+        {
+            double addSec = acc.PendingSeconds;
+            double addMeters = acc.PendingMeters;
+            acc.PendingSeconds = 0;
+            acc.PendingMeters = 0;
+            acc.LastFlushUtc = now;
+
+            try
+            {
+                using var conn = new SqliteConnection(_connectionString);
+                conn.Open();
+                using var cmd = new SqliteCommand(@"
+                    INSERT INTO RobotMaintenanceState (RobotId, OperatingSeconds, TotalDistanceMeters)
+                    VALUES (@RobotId, @AddSec, @AddMeters)
+                    ON CONFLICT(RobotId) DO UPDATE SET
+                        OperatingSeconds = OperatingSeconds + @AddSec,
+                        TotalDistanceMeters = TotalDistanceMeters + @AddMeters;", conn);
+                cmd.Parameters.AddWithValue("@RobotId", robotId);
+                cmd.Parameters.AddWithValue("@AddSec", addSec);
+                cmd.Parameters.AddWithValue("@AddMeters", addMeters);
+                cmd.ExecuteNonQuery();
+            }
+            catch { }
+        }
+    }
+
+    public void SaveRobotHealthSnapshot(string robotId, string healthJson)
+    {
+        if (string.IsNullOrWhiteSpace(robotId) || string.IsNullOrWhiteSpace(healthJson)) return;
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            string nowIso = DateTime.UtcNow.ToString("o");
+            using var cmd = new SqliteCommand(@"
+                INSERT INTO RobotMaintenanceState (RobotId, HealthJson, HealthUpdatedAt)
+                VALUES (@RobotId, @HealthJson, @UpdatedAt)
+                ON CONFLICT(RobotId) DO UPDATE SET
+                    HealthJson = @HealthJson,
+                    HealthUpdatedAt = @UpdatedAt;", conn);
+            cmd.Parameters.AddWithValue("@RobotId", robotId.Trim());
+            cmd.Parameters.AddWithValue("@HealthJson", healthJson);
+            cmd.Parameters.AddWithValue("@UpdatedAt", nowIso);
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+    }
+
+    public bool RecordMaintenanceDone(string robotId, string? note)
+    {
+        if (string.IsNullOrWhiteSpace(robotId)) return false;
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            double opSec = 0;
+            using (var sel = new SqliteCommand("SELECT OperatingSeconds FROM RobotMaintenanceState WHERE RobotId = @RobotId;", conn))
+            {
+                sel.Parameters.AddWithValue("@RobotId", robotId.Trim());
+                var res = sel.ExecuteScalar();
+                if (res != null && res != DBNull.Value) opSec = Convert.ToDouble(res);
+            }
+            double opHours = opSec / 3600.0;
+            string nowIso = DateTime.UtcNow.ToString("o");
+            string cleanNote = string.IsNullOrWhiteSpace(note) ? "Đã vệ sinh LiDAR, kiểm tra bánh dẫn hướng & pin" : note.Trim();
+
+            using var cmd = new SqliteCommand(@"
+                INSERT INTO RobotMaintenanceState (RobotId, OperatingSeconds, LastMaintenanceHours, LastMaintenanceAt, LastMaintenanceNote)
+                VALUES (@RobotId, @OpSec, @LastH, @At, @Note)
+                ON CONFLICT(RobotId) DO UPDATE SET
+                    LastMaintenanceHours = @LastH,
+                    LastMaintenanceAt = @At,
+                    LastMaintenanceNote = @Note;", conn);
+            cmd.Parameters.AddWithValue("@RobotId", robotId.Trim());
+            cmd.Parameters.AddWithValue("@OpSec", opSec);
+            cmd.Parameters.AddWithValue("@LastH", opHours);
+            cmd.Parameters.AddWithValue("@At", nowIso);
+            cmd.Parameters.AddWithValue("@Note", cleanNote);
+            cmd.ExecuteNonQuery();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public PredictiveMaintenanceReport GetPredictiveMaintenanceReport(string? orgId = null, string? siteId = null)
+    {
+        var robots = GetAllRobots(orgId, siteId);
+        var report = new PredictiveMaintenanceReport { TotalRobots = robots.Count };
+        if (robots.Count == 0) return report;
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        // 1. Load maintenance state per robot
+        var stateMap = new Dictionary<string, (double opSec, double distM, double lastMaintH, string lastAt, string lastNote, string healthJson, string healthAt)>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = new SqliteCommand("SELECT RobotId, OperatingSeconds, TotalDistanceMeters, LastMaintenanceHours, LastMaintenanceAt, LastMaintenanceNote, HealthJson, HealthUpdatedAt FROM RobotMaintenanceState;", conn))
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                stateMap[r.GetString(0)] = (
+                    r.IsDBNull(1) ? 0 : r.GetDouble(1),
+                    r.IsDBNull(2) ? 0 : r.GetDouble(2),
+                    r.IsDBNull(3) ? 0 : r.GetDouble(3),
+                    r.IsDBNull(4) ? "" : r.GetString(4),
+                    r.IsDBNull(5) ? "" : r.GetString(5),
+                    r.IsDBNull(6) ? "" : r.GetString(6),
+                    r.IsDBNull(7) ? "" : r.GetString(7)
+                );
+            }
+        }
+
+        // 2. Weekly navigation errors & obstacle jams from TaskHistory + FleetAlerts (last 7 days)
+        string weekCutoffIso = DateTime.UtcNow.AddDays(-7).ToString("o");
+        var weeklyErrors = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var weeklyObstacles = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        using (var cmd = new SqliteCommand("SELECT RobotId, Status, Notes FROM TaskHistory WHERE StartTime >= @Cutoff;", conn))
+        {
+            cmd.Parameters.AddWithValue("@Cutoff", weekCutoffIso);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                string rid = r.IsDBNull(0) ? "" : r.GetString(0);
+                string st = r.IsDBNull(1) ? "" : r.GetString(1);
+                string notes = r.IsDBNull(2) ? "" : r.GetString(2);
+                if (string.IsNullOrEmpty(rid)) continue;
+                bool isErr = st.Equals("FAILED", StringComparison.OrdinalIgnoreCase) || st.Equals("ERROR", StringComparison.OrdinalIgnoreCase);
+                bool isObs = notes.Contains("vật cản", StringComparison.OrdinalIgnoreCase)
+                             || notes.Contains("obstacle", StringComparison.OrdinalIgnoreCase)
+                             || notes.Contains("kẹt", StringComparison.OrdinalIgnoreCase)
+                             || notes.Contains("stuck", StringComparison.OrdinalIgnoreCase);
+                if (isErr || isObs) weeklyErrors[rid] = weeklyErrors.GetValueOrDefault(rid) + 1;
+                if (isObs) weeklyObstacles[rid] = weeklyObstacles.GetValueOrDefault(rid) + 1;
+            }
+        }
+
+        using (var cmd = new SqliteCommand("SELECT RobotId, AlertType, Message FROM FleetAlerts WHERE Timestamp >= @Cutoff;", conn))
+        {
+            cmd.Parameters.AddWithValue("@Cutoff", weekCutoffIso);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                string rid = r.IsDBNull(0) ? "" : r.GetString(0);
+                string at = r.IsDBNull(1) ? "" : r.GetString(1);
+                string msg = r.IsDBNull(2) ? "" : r.GetString(2);
+                if (string.IsNullOrEmpty(rid)) continue;
+                bool isObs = msg.Contains("vật cản", StringComparison.OrdinalIgnoreCase)
+                             || msg.Contains("obstacle", StringComparison.OrdinalIgnoreCase)
+                             || msg.Contains("kẹt", StringComparison.OrdinalIgnoreCase)
+                             || msg.Contains("LiDAR", StringComparison.OrdinalIgnoreCase);
+                bool isNavErr = (at.Equals("ERROR", StringComparison.OrdinalIgnoreCase) || at.Equals("WARNING", StringComparison.OrdinalIgnoreCase))
+                                && (msg.Contains("điều hướng", StringComparison.OrdinalIgnoreCase)
+                                    || msg.Contains("navigation", StringComparison.OrdinalIgnoreCase)
+                                    || isObs);
+                if (isNavErr) weeklyErrors[rid] = weeklyErrors.GetValueOrDefault(rid) + 1;
+                if (isObs) weeklyObstacles[rid] = weeklyObstacles.GetValueOrDefault(rid) + 1;
+            }
+        }
+
+        // 3. Compute battery drain rate (%/hour) from RobotBlackboxTrail non-charging segments (last 72h)
+        long cutoffMs = DateTimeOffset.UtcNow.AddHours(-72).ToUnixTimeMilliseconds();
+        var drainRates = new Dictionary<string, double?>();
+        foreach (var bot in robots)
+        {
+            try
+            {
+                using var cmd = new SqliteCommand(@"
+                    SELECT EpochMs, Battery, IsCharging FROM RobotBlackboxTrail
+                    WHERE RobotId = @RobotId AND EpochMs >= @Cutoff
+                    ORDER BY EpochMs ASC LIMIT 1500;", conn);
+                cmd.Parameters.AddWithValue("@RobotId", bot.Id);
+                cmd.Parameters.AddWithValue("@Cutoff", cutoffMs);
+                using var r = cmd.ExecuteReader();
+                long? segStartMs = null;
+                int segStartBat = 0;
+                long prevMs = 0;
+                int prevBat = 0;
+                double totalDrop = 0;
+                double totalHours = 0;
+
+                while (r.Read())
+                {
+                    long ms = r.GetInt64(0);
+                    int bat = r.GetInt32(1);
+                    bool chg = r.GetInt32(2) == 1;
+
+                    if (chg || (segStartMs.HasValue && (ms - prevMs) > 120_000))
+                    {
+                        if (segStartMs.HasValue && prevMs > segStartMs.Value && segStartBat > prevBat)
+                        {
+                            double h = (prevMs - segStartMs.Value) / 3600000.0;
+                            if (h >= 0.05) { totalDrop += (segStartBat - prevBat); totalHours += h; }
+                        }
+                        segStartMs = null;
+                    }
+                    if (!chg)
+                    {
+                        if (!segStartMs.HasValue) { segStartMs = ms; segStartBat = bat; }
+                        prevMs = ms;
+                        prevBat = bat;
+                    }
+                }
+                if (segStartMs.HasValue && prevMs > segStartMs.Value && segStartBat > prevBat)
+                {
+                    double h = (prevMs - segStartMs.Value) / 3600000.0;
+                    if (h >= 0.05) { totalDrop += (segStartBat - prevBat); totalHours += h; }
+                }
+                drainRates[bot.Id] = totalHours >= 0.08 ? Math.Round(totalDrop / totalHours, 1) : null;
+            }
+            catch { drainRates[bot.Id] = null; }
+        }
+
+        // 4. Assemble per-robot maintenance summary
+        const double MaintenanceIntervalHours = 120.0;
+        var summaries = new List<RobotMaintenanceSummary>();
+        foreach (var bot in robots)
+        {
+            stateMap.TryGetValue(bot.Id, out var st);
+            double opHours = Math.Round(st.opSec / 3600.0, 1);
+            double distM = Math.Round(st.distM, 1);
+            double hoursSince = Math.Max(0, Math.Round(opHours - st.lastMaintH, 1));
+            int errCount = weeklyErrors.GetValueOrDefault(bot.Id);
+            int obsCount = weeklyObstacles.GetValueOrDefault(bot.Id);
+            double? drainRate = drainRates.GetValueOrDefault(bot.Id);
+
+            RobotHealthSnapshot? snap = null;
+            if (!string.IsNullOrWhiteSpace(st.healthJson))
+            {
+                try
+                {
+                    snap = System.Text.Json.JsonSerializer.Deserialize<RobotHealthSnapshot>(st.healthJson, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (snap != null && string.IsNullOrEmpty(snap.UpdatedAt)) snap.UpdatedAt = st.healthAt;
+                }
+                catch { }
+            }
+
+            int score = 100;
+            var warnings = new List<string>();
+
+            if (hoursSince >= MaintenanceIntervalHours)
+            {
+                score -= 25;
+                warnings.Add($"{bot.Name} đã chạy {hoursSince:0.#} giờ kể từ lần bảo trì cuối — cần lau LiDAR và kiểm tra bánh dẫn hướng.");
+            }
+            else if (hoursSince >= MaintenanceIntervalHours * 0.85)
+            {
+                score -= 10;
+                warnings.Add($"{bot.Name} sắp đạt mốc {MaintenanceIntervalHours:0} giờ vận hành ({hoursSince:0.#}h) — lên lịch vệ sinh cảm biến.");
+            }
+
+            if (obsCount >= 5)
+            {
+                score -= 20;
+                warnings.Add($"Gặp {obsCount} lần kẹt vật cản trong tuần — kiểm tra bụi bám trên LiDAR/Camera.");
+            }
+            else if (errCount >= 3)
+            {
+                score -= 10;
+                warnings.Add($"Phát hiện {errCount} lỗi điều hướng trong tuần — kiểm tra hiệu chuẩn SLAM/bản đồ.");
+            }
+
+            if (drainRate.HasValue && drainRate.Value >= 18.0)
+            {
+                score -= 20;
+                warnings.Add($"Tốc độ tụt pin cao ({drainRate.Value:0.1}%/giờ) — kiểm tra độ chai cell pin.");
+            }
+
+            if (snap != null)
+            {
+                if (!snap.LidarOk) { score -= 25; warnings.Add("Cảnh báo LiDAR/Radar không phản hồi — cần kiểm tra phần cứng."); }
+                if (!snap.SlamPoseValid) { score -= 10; warnings.Add("SLAM chưa xác định được vị trí (Pose invalid) — cần relocalize."); }
+                if (!snap.CameraOk) { score -= 10; warnings.Add("Camera thị giác không khả dụng."); }
+                if (snap.BatteryTempC >= 45.0) { score -= 15; warnings.Add($"Nhiệt độ pin cao ({snap.BatteryTempC:0.1}°C) — kiểm tra tản nhiệt/sạc."); }
+                if (snap.StorageTotalGb > 0 && snap.StorageFreeGb < 1.0) { score -= 10; warnings.Add($"Bộ nhớ trong sắp đầy (còn {snap.StorageFreeGb:0.2} GB)."); }
+            }
+
+            score = Math.Clamp(score, 0, 100);
+            string grade = score >= 80 ? "Tốt" : score >= 55 ? "Cần chú ý" : "Cần bảo trì";
+
+            summaries.Add(new RobotMaintenanceSummary
+            {
+                RobotId = bot.Id,
+                RobotName = bot.Name,
+                Model = bot.Model,
+                Status = bot.Status,
+                TotalOperatingHours = opHours,
+                TotalDistanceMeters = distM,
+                WeeklyNavErrors = errCount,
+                WeeklyObstacleJams = obsCount,
+                BatteryDrainRatePerHour = drainRate,
+                HealthScore = score,
+                HealthGrade = grade,
+                HoursSinceLastMaintenance = hoursSince,
+                MaintenanceIntervalHours = MaintenanceIntervalHours,
+                LastMaintenanceAt = st.lastAt,
+                LastMaintenanceNote = st.lastNote,
+                Warnings = warnings,
+                Subsystems = snap
+            });
+        }
+
+        report.Robots = summaries;
+        report.AverageHealthScore = Math.Round(summaries.Average(x => x.HealthScore), 0);
+        report.RobotsNeedingMaintenance = summaries.Count(x => x.Warnings.Count > 0 || x.HealthScore < 80);
+        report.TotalWeeklyObstacles = summaries.Sum(x => x.WeeklyObstacleJams);
+        return report;
     }
 }
 

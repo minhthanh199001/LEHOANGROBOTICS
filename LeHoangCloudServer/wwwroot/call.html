@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Gọi Robot Phục Vụ — Lê Hoàng Robotics</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: linear-gradient(160deg, #0f172a 0%, #1e3a8a 55%, #0284c7 100%);
+      color: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: #ffffff;
+      border-radius: 22px;
+      box-shadow: 0 24px 48px rgba(15, 23, 42, 0.35);
+      padding: 24px 20px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .brand img {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      object-fit: cover;
+    }
+    .brand-title { font-weight: 800; font-size: 16px; color: #0f172a; }
+    .brand-sub { font-size: 12px; color: #64748b; }
+    .station-box {
+      background: #f0f9ff;
+      border: 1.5px solid #bae6fd;
+      border-radius: 14px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .station-label { font-size: 11.5px; color: #0369a1; font-weight: 700; text-transform: uppercase; }
+    .station-name { font-size: 24px; font-weight: 900; color: #0c4a6e; margin-top: 2px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #f1f5f9;
+      color: #475569;
+      margin-bottom: 16px;
+    }
+    .status-pill.online { background: #dcfce7; color: #166534; }
+    .status-pill.offline { background: #fee2e2; color: #991b1b; }
+    .note-input {
+      width: 100%;
+      padding: 11px 14px;
+      border: 1.5px solid #e2e8f0;
+      border-radius: 12px;
+      font-size: 14px;
+      margin-bottom: 14px;
+      outline: none;
+    }
+    .note-input:focus { border-color: #0284c7; }
+    .btn-stack { display: flex; flex-direction: column; gap: 10px; }
+    .action-btn {
+      width: 100%;
+      border: none;
+      border-radius: 14px;
+      padding: 15px 16px;
+      font-size: 15.5px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+    .action-btn:active { transform: scale(0.98); }
+    .action-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-call { background: linear-gradient(135deg, #0284c7, #2563eb); color: #fff; box-shadow: 0 8px 20px rgba(2, 132, 199, 0.3); }
+    .btn-clear { background: linear-gradient(135deg, #059669, #10b981); color: #fff; box-shadow: 0 8px 20px rgba(16, 185, 129, 0.25); }
+    .btn-assist { background: #f8fafc; color: #334155; border: 1.5px solid #cbd5e1; }
+    .result-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+      display: none;
+      line-height: 1.4;
+    }
+    .result-box.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .result-box.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .footer-note {
+      margin-top: 16px;
+      text-align: center;
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <img src="img/logo.png" alt="Logo" onerror="this.style.display='none'">
+      <div>
+        <div class="brand-title">LÊ HOÀNG ROBOTICS</div>
+        <div id="siteNameText" class="brand-sub">Hệ thống gọi robot phục vụ</div>
+      </div>
+    </div>
+
+    <div class="station-box">
+      <div>
+        <div class="station-label">Vị trí của bạn</div>
+        <div id="stationTitle" class="station-name">--</div>
+      </div>
+      <div style="font-size: 30px;">📍</div>
+    </div>
+
+    <div id="robotStatusPill" class="status-pill">⏳ Đang kiểm tra robot...</div>
+
+    <input id="inpNote" class="note-input" type="text" placeholder="Ghi chú thêm cho nhân viên (tùy chọn)...">
+
+    <div class="btn-stack">
+      <button id="btnCall" class="action-btn btn-call" onclick="sendQrAction('CALL')">
+        <span>🤖</span> Gọi Robot Đến Bàn
+      </button>
+      <button id="btnClear" class="action-btn btn-clear" onclick="sendQrAction('CLEAR_TABLE')">
+        <span>🍽️</span> Gọi Thu Dọn Khay / Bàn
+      </button>
+      <button id="btnAssist" class="action-btn btn-assist" onclick="sendQrAction('ASSIST')">
+        <span>🙋</span> Gọi Nhân Viên Hỗ Trợ
+      </button>
+    </div>
+
+    <div id="resultBox" class="result-box"></div>
+    <div class="footer-note">Quét mã QR tại bàn • Không cần cài đặt ứng dụng</div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const station = (params.get("station") || "").trim();
+    const siteId = (params.get("siteId") || "").trim();
+    const robotId = (params.get("robotId") || "").trim();
+    let cooldownTimer = null;
+
+    document.getElementById("stationTitle").innerText = station || "Chưa xác định bàn";
+
+    async function loadQrInfo() {
+      const pill = document.getElementById("robotStatusPill");
+      try {
+        const qs = new URLSearchParams();
+        if (station) qs.set("station", station);
+        if (siteId) qs.set("siteId", siteId);
+        if (robotId) qs.set("robotId", robotId);
+        const res = await fetch(`/api/fleet/qr/info?${qs.toString()}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.siteName) {
+          document.getElementById("siteNameText").innerText = data.siteName;
+        }
+        if (data.bestRobot) {
+          pill.className = "status-pill online";
+          pill.innerText = `🟢 Sẵn sàng: ${data.bestRobot.name} (${data.bestRobot.battery}%)`;
+        } else {
+          pill.className = "status-pill offline";
+          pill.innerText = "🔴 Hiện chưa có robot trực tuyến";
+        }
+      } catch (_) {
+        pill.className = "status-pill offline";
+        pill.innerText = "⚠️ Không kết nối được máy chủ";
+      }
+    }
+
+    function setButtonsDisabled(disabled) {
+      ["btnCall", "btnClear", "btnAssist"].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = disabled;
+      });
+    }
+
+    async function sendQrAction(action) {
+      const box = document.getElementById("resultBox");
+      if (!station) {
+        box.className = "result-box err";
+        box.innerText = "⚠️ Mã QR thiếu tham số ?station=TenBan.";
+        return;
+      }
+
+      setButtonsDisabled(true);
+      box.className = "result-box ok";
+      box.innerText = "⏳ Đang gửi yêu cầu tới hệ thống...";
+
+      try {
+        const note = document.getElementById("inpNote").value.trim();
+        const res = await fetch("/api/fleet/qr/call", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ station, siteId, robotId, action, note })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          box.className = "result-box ok";
+          box.innerText = "✅ " + (data.message || "Đã gửi yêu cầu thành công!");
+          document.getElementById("inpNote").value = "";
+        } else {
+          box.className = "result-box err";
+          box.innerText = "❌ " + (data.message || `Lỗi HTTP ${res.status}`);
+        }
+      } catch (e) {
+        box.className = "result-box err";
+        box.innerText = "❌ Lỗi kết nối: " + e.message;
+      }
+
+      clearTimeout(cooldownTimer);
+      cooldownTimer = setTimeout(() => setButtonsDisabled(false), 5000);
+    }
+
+    loadQrInfo();
+    setInterval(loadQrInfo, 8000);
+  </script>
+</body>
+</html>
