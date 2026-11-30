@@ -67,7 +67,7 @@ public class MqttBrokerService
 
             // Internal Cloud simulator / bridge
             if (clientId.StartsWith("lh-internal-", StringComparison.OrdinalIgnoreCase) &&
-                (args.Endpoint?.StartsWith("127.0.0.1") == true || args.Endpoint?.StartsWith("::1") == true || string.IsNullOrEmpty(args.Endpoint)))
+                (args.Endpoint?.Contains("192.168.0.123") == true || args.Endpoint?.Contains("127.0.0.1") == true || args.Endpoint?.Contains("::1") == true || string.IsNullOrEmpty(args.Endpoint)))
             {
                 _sessions[clientId] = new MqttClientSessionInfo { ClientId = clientId, Role = "internal" };
                 args.ReasonCode = MqttConnectReasonCode.Success;

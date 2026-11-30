@@ -280,10 +280,21 @@ public class ElevatorControllerService : IHostedService
                 online = false
             });
 
-            int tcpPort = int.TryParse(Environment.GetEnvironmentVariable("MQTT_TCP_PORT"), out int mp) && mp > 0 ? mp : 6061;
+            int localPort = 5055;
+            string urls = Environment.GetEnvironmentVariable("ASPNETCORE_URLS") ?? "";
+            var m = System.Text.RegularExpressions.Regex.Match(urls, @":(\d+)");
+            if (m.Success && int.TryParse(m.Groups[1].Value, out int parsedPort) && parsedPort > 0)
+            {
+                localPort = parsedPort;
+            }
+            else if (int.TryParse(Environment.GetEnvironmentVariable("PORT"), out int envPort) && envPort > 0)
+            {
+                localPort = envPort;
+            }
+
             var opts = new MqttClientOptionsBuilder()
                 .WithClientId($"lh-internal-ctrl-{cabin.StoreId}-{cabin.ElevatorId}")
-                .WithTcpServer("127.0.0.1", tcpPort)
+                .WithWebSocketServer(o => o.WithUri($"ws://192.168.0.123:{localPort}/mqtt"))
                 .WithCleanSession(true)
                 .WithKeepAlivePeriod(TimeSpan.FromSeconds(15))
                 .WithWillTopic($"{prefix}/presence")
@@ -294,7 +305,24 @@ public class ElevatorControllerService : IHostedService
 
             client.ApplicationMessageReceivedAsync += e => HandleInboundUpMessageAsync(cabin, e);
 
-            await client.ConnectAsync(opts, ct);
+            try
+            {
+                await client.ConnectAsync(opts, ct);
+            }
+            catch
+            {
+                var fallbackOpts = new MqttClientOptionsBuilder()
+                    .WithClientId($"lh-internal-ctrl-{cabin.StoreId}-{cabin.ElevatorId}")
+                    .WithWebSocketServer(o => o.WithUri($"ws://127.0.0.1:{localPort}/mqtt"))
+                    .WithCleanSession(true)
+                    .WithKeepAlivePeriod(TimeSpan.FromSeconds(15))
+                    .WithWillTopic($"{prefix}/presence")
+                    .WithWillPayload(willPayload)
+                    .WithWillQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
+                    .WithWillRetain(true)
+                    .Build();
+                await client.ConnectAsync(fallbackOpts, ct);
+            }
             await client.SubscribeAsync(new MqttTopicFilterBuilder()
                 .WithTopic($"{prefix}/robots/+/up")
                 .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
