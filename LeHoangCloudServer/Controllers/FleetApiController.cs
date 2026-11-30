@@ -20,14 +20,25 @@ public class FleetApiController : ControllerBase
     private readonly RobotWebSocketService _wsService;
     private readonly JwtTokenService _jwt;
     private readonly FleetSchedulerService _scheduler;
+    private readonly MqttBrokerService _mqttBroker;
+    private readonly ElevatorControllerService _elevatorCtrl;
 
-    public FleetApiController(CloudDatabaseService db, IHubContext<FleetHub> hubContext, RobotWebSocketService wsService, JwtTokenService jwt, FleetSchedulerService scheduler)
+    public FleetApiController(
+        CloudDatabaseService db,
+        IHubContext<FleetHub> hubContext,
+        RobotWebSocketService wsService,
+        JwtTokenService jwt,
+        FleetSchedulerService scheduler,
+        MqttBrokerService mqttBroker,
+        ElevatorControllerService elevatorCtrl)
     {
         _db = db;
         _hubContext = hubContext;
         _wsService = wsService;
         _jwt = jwt;
         _scheduler = scheduler;
+        _mqttBroker = mqttBroker;
+        _elevatorCtrl = elevatorCtrl;
     }
 
     private (bool isGlobalAdmin, string orgId, string siteId) GetCallerScope()
@@ -1311,6 +1322,109 @@ public class FleetApiController : ControllerBase
             Issuer = User?.Identity?.Name ?? "CloudAdmin"
         });
         return Ok(new { success = sent });
+    }
+
+    // ==========================================
+    // ELEVATOR & MQTT BINDING ENDPOINTS (RULE v1.0)
+    // ==========================================
+    [HttpGet("elevators")]
+    public IActionResult GetElevators([FromQuery] string? siteId = null)
+    {
+        var eff = ResolveEffectiveScope(null, siteId);
+        return Ok(new
+        {
+            elevators = _db.GetElevators(eff.siteId),
+            bindings = _db.GetElevatorBindings(eff.siteId),
+            runtime = _elevatorCtrl.GetStatusSnapshot(eff.siteId)
+        });
+    }
+
+    [HttpPost("elevators")]
+    public IActionResult SaveElevator([FromBody] ElevatorItem item)
+    {
+        if (item == null || string.IsNullOrWhiteSpace(item.ElevatorId))
+            return BadRequest(new { success = false, message = "Thiếu ElevatorId." });
+        var eff = ResolveEffectiveScope(null, item.StoreId);
+        if (!string.IsNullOrWhiteSpace(eff.siteId)) item.StoreId = eff.siteId;
+        var saved = _db.SaveElevator(item);
+        return Ok(new { success = true, elevator = saved });
+    }
+
+    [HttpDelete("elevators/{storeId}/{elevatorId}")]
+    public IActionResult DeleteElevator(string storeId, string elevatorId)
+    {
+        var eff = ResolveEffectiveScope(null, storeId);
+        if (!string.IsNullOrWhiteSpace(eff.siteId) &&
+            !string.Equals(MqttIdHelper.Normalize(eff.siteId), MqttIdHelper.Normalize(storeId), StringComparison.OrdinalIgnoreCase))
+        {
+            return Forbid();
+        }
+        bool ok = _db.DeleteElevator(storeId, elevatorId);
+        return Ok(new { success = ok });
+    }
+
+    [HttpPost("elevators/bindings")]
+    public async Task<IActionResult> SaveElevatorBindings([FromBody] ElevatorGroupBindRequest req)
+    {
+        if (req == null || string.IsNullOrWhiteSpace(req.ElevatorId))
+            return BadRequest(new { success = false, message = "Thiếu thông tin thang máy." });
+
+        var eff = ResolveEffectiveScope(null, req.StoreId);
+        string storeId = !string.IsNullOrWhiteSpace(eff.siteId) ? eff.siteId : req.StoreId;
+        var saved = new List<ElevatorBindingItem>();
+
+        foreach (var rid in (req.RobotIds ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var binding = _db.SaveElevatorBinding(new ElevatorBindingItem
+            {
+                StoreId = storeId,
+                ElevatorId = req.ElevatorId,
+                RobotId = rid,
+                RawRobotId = rid,
+                Enabled = req.Enabled
+            });
+            saved.Add(binding);
+
+            if (!req.Enabled)
+            {
+                _elevatorCtrl.OnBindingRevoked(storeId, req.ElevatorId, rid);
+                await _mqttBroker.RevokeRobotBindingAsync(rid);
+            }
+            else
+            {
+                // Push MQTT binding config to connected robot via WebSocket
+                string mqttHost = Request.Host.Host;
+                if (mqttHost == "localhost" || mqttHost == "127.0.0.1") mqttHost = "192.168.0.123";
+                string cfgJson = System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    mqttHost,
+                    port = 6060,
+                    path = "/mqtt",
+                    tls = true,
+                    storeId = binding.StoreId,
+                    elevatorId = binding.ElevatorId,
+                    robotId = binding.RobotId,
+                    username = binding.MqttUsername,
+                    password = binding.MqttPassword
+                });
+                await _wsService.SendCommandToRobotAsync(rid, new CloudCommandPacket
+                {
+                    CommandType = "ELEVATOR_MQTT_CONFIG",
+                    TargetRobotId = rid,
+                    Parameter = cfgJson,
+                    Issuer = User?.Identity?.Name ?? "CloudAdmin"
+                });
+            }
+        }
+
+        return Ok(new { success = true, bindings = saved });
+    }
+
+    [HttpPost("elevators/{storeId}/{elevatorId}/recover")]
+    public IActionResult RecoverElevator(string storeId, string elevatorId, [FromQuery] bool failed = false)
+    {
+        bool ok = _elevatorCtrl.RecoverCabin(storeId, elevatorId, failed);
+        return Ok(new { success = ok, message = ok ? "Đã giải phóng trạng thái RECOVERY cho cabin." : "Không tìm thấy cabin." });
     }
 }
 

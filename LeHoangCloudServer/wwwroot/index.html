@@ -1592,6 +1592,9 @@
       <button id="navBtnMaintenance" class="main-nav-btn" onclick="switchMainView('maintenance')">
         <span>🩺</span> Bảo Trì
       </button>
+      <button id="navBtnElevators" class="main-nav-btn" onclick="switchMainView('elevators')">
+        <span>🛗</span> Thang Máy
+      </button>
       <div style="position: relative;">
         <button id="navBtnAdmin" class="main-nav-btn" onclick="toggleAdminDropdown(event)">
           <span>⚙️</span> Quản Trị <span style="font-size:10px; opacity:0.7;">▾</span>
@@ -2512,6 +2515,51 @@
       </div>
     </div>
 
+    <!-- SUB-VIEW 6C: ELEVATOR & MQTT BINDING (RULE v1.0) -->
+    <div id="viewElevators" class="subview-panel" style="display: none;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0; font-size:18px; color:#0f172a;">🛗 Quản Lý Thang Máy &amp; MQTT Binding (v1.0)</h2>
+          <div style="font-size:12.5px; color:#64748b; margin-top:2px;">
+            Endpoint WSS: <code>wss://171.224.241.25:6060/mqtt</code> • Topic: <code>lh/elevator/v1/stores/{storeId}/elevators/{elevatorId}/...</code>
+          </div>
+        </div>
+        <button class="btn-primary" onclick="fetchElevators()" style="height:36px; padding:0 14px;">🔄 Làm mới</button>
+      </div>
+
+      <div style="display:grid; grid-template-columns:360px 1fr; gap:14px; align-items:start;">
+        <div class="panel-card" style="padding:16px;">
+          <h3 style="margin:0 0 10px 0; font-size:14.5px; color:#0f172a;">➕ Khai Báo / Cập Nhật Cabin Thang</h3>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <div>
+              <label style="font-size:12px; font-weight:700; color:#334155;">Store / Chi nhánh (storeId)</label>
+              <select id="selElevStore" class="form-control" style="font-size:12.5px;"></select>
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; color:#334155;">Mã Cabin (elevatorId)</label>
+              <input id="inpElevId" class="form-control" value="lift-01" placeholder="lift-01" style="font-size:12.5px;">
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; color:#334155;">Tên hiển thị</label>
+              <input id="inpElevName" class="form-control" value="Thang Máy 1" placeholder="Thang Máy Sảnh A" style="font-size:12.5px;">
+            </div>
+            <div>
+              <label style="font-size:12px; font-weight:700; color:#334155;">Danh sách tầng (phân cách dấu phẩy)</label>
+              <input id="inpElevFloors" class="form-control" value="1,2,3" placeholder="G,1,2,5" style="font-size:12.5px;">
+            </div>
+            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+              <input type="checkbox" id="chkElevSim" checked> Bật Bộ gọi thang giả lập tích hợp (Simulator v1)
+            </label>
+            <button class="btn-primary" onclick="saveElevatorConfig()" style="height:36px; justify-content:center;">💾 Lưu Cabin Thang</button>
+          </div>
+        </div>
+
+        <div id="elevatorsListContainer" style="display:flex; flex-direction:column; gap:12px;">
+          <div class="panel-card" style="padding:20px; text-align:center; color:#64748b;">Đang tải danh sách thang máy...</div>
+        </div>
+      </div>
+    </div>
+
     <!-- SUB-VIEW 7: SYSTEM BACKUP & OTA APK -->
     <div id="viewSystem" class="subview-panel" style="display: none;">
       <div style="display:grid; grid-template-columns: 360px 1fr; gap:16px; align-items:start;">
@@ -3039,6 +3087,7 @@
         'schedules': document.getElementById('viewSchedules'),
         'history': document.getElementById('viewHistory'),
         'maintenance': document.getElementById('viewMaintenance'),
+        'elevators': document.getElementById('viewElevators'),
         'system': document.getElementById('viewSystem')
       };
       const btns = {
@@ -3049,6 +3098,7 @@
         'schedules': document.getElementById('navBtnSchedules'),
         'history': document.getElementById('navBtnHistory'),
         'maintenance': document.getElementById('navBtnMaintenance'),
+        'elevators': document.getElementById('navBtnElevators'),
         'system': document.getElementById('navBtnSystem')
       };
 
@@ -3085,6 +3135,8 @@
         fetchTaskHistory();
       } else if (viewName === 'maintenance') {
         fetchMaintenanceReport();
+      } else if (viewName === 'elevators') {
+        fetchElevators();
       } else if (viewName === 'system') {
         refreshSystemTab();
       } else if (viewName === 'dashboard') {
@@ -7561,6 +7613,124 @@
       if (liveCamRobotId) {
         fetch(`/api/fleet/camera/${encodeURIComponent(liveCamRobotId)}/stop`, { method: "POST" }).catch(() => {});
       }
+    }
+
+    // ==========================================
+    // ELEVATOR & MQTT BINDING UI (RULE v1.0)
+    // ==========================================
+    async function fetchElevators() {
+      const selStore = document.getElementById("selElevStore");
+      const scope = getUserScope();
+      if (selStore) {
+        const sites = scope.siteId ? fleetData.sites.filter(s => s.id === scope.siteId) : fleetData.sites;
+        selStore.innerHTML = sites.map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join("");
+        if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) selStore.value = selectedSiteId;
+      }
+
+      const container = document.getElementById("elevatorsListContainer");
+      try {
+        const siteVal = document.getElementById("selSite")?.value || scope.siteId || "";
+        const res = await fetch(`/api/fleet/elevators${siteVal ? "?siteId=" + encodeURIComponent(siteVal) : ""}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        renderElevatorsList(data);
+      } catch (e) {
+        if (container) container.innerHTML = `<div class="panel-card" style="padding:20px; color:#ef4444;">Lỗi tải thang máy: ${e.message}</div>`;
+      }
+    }
+
+    function renderElevatorsList(data) {
+      const container = document.getElementById("elevatorsListContainer");
+      if (!container) return;
+      const elevators = data.elevators || [];
+      const bindings = data.bindings || [];
+      const runtime = data.runtime || [];
+      const visibleBots = getFilteredRobots();
+
+      if (elevators.length === 0) {
+        container.innerHTML = `<div class="panel-card" style="padding:24px; text-align:center; color:#64748b;">Chưa có cabin thang máy nào. Tạo cabin bên trái để bắt đầu binding robot.</div>`;
+        return;
+      }
+
+      container.innerHTML = elevators.map(el => {
+        const rt = runtime.find(r => r.storeId === el.storeId && r.elevatorId === el.elevatorId);
+        const elBindings = bindings.filter(b => b.storeId === el.storeId && b.elevatorId === el.elevatorId);
+        const statusBadge = rt
+          ? `<span style="padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:700; background:${rt.controllerStatus === 'READY' ? '#dcfce7' : rt.controllerStatus === 'RECOVERY' ? '#fee2e2' : '#fef3c7'}; color:${rt.controllerStatus === 'READY' ? '#166534' : rt.controllerStatus === 'RECOVERY' ? '#991b1b' : '#92400e'};">${rt.controllerStatus} • Tầng ${rt.currentFloor} • Cửa ${rt.doorState}</span>`
+          : `<span style="padding:3px 8px; border-radius:6px; font-size:11.5px; background:#f1f5f9; color:#64748b;">Chờ bộ gọi thang</span>`;
+
+        const botChecks = visibleBots.map(b => {
+          const bound = elBindings.find(x => x.rawRobotId.toLowerCase() === b.id.toLowerCase() || x.robotId.toLowerCase() === b.id.toLowerCase().replace(/[^a-z0-9_-]/g, '-'));
+          const isOn = bound && bound.enabled;
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:6px 10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:12px;">
+              <div><b>🤖 ${b.name}</b> <span style="color:#64748b;">(${b.id})</span>${bound ? ` • MQTT User: <code>${bound.mqttUsername}</code>` : ""}</div>
+              <button class="btn-tool" onclick="toggleRobotElevatorBinding('${el.storeId}', '${el.elevatorId}', '${b.id}', ${!isOn})"
+                style="padding:3px 10px; font-size:11.5px; font-weight:700; color:${isOn ? '#dc2626' : '#059669'};">
+                ${isOn ? '🚫 Thu hồi Binding' : '✅ Cấp Binding'}
+              </button>
+            </div>
+          `;
+        }).join("");
+
+        return `
+          <div class="panel-card" style="padding:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+              <div>
+                <div style="font-size:15px; font-weight:800; color:#0f172a;">🛗 ${el.name} <span style="font-size:12px; color:#64748b;">(${el.storeId} / ${el.elevatorId})</span></div>
+                <div style="font-size:11.5px; color:#64748b; margin-top:2px;">Tầng: <b>${(el.floors || []).join(", ")}</b> • Controller User: <code>${el.controllerUsername}</code> / Pass: <code>${el.controllerPassword}</code></div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                ${statusBadge}
+                ${rt && rt.controllerStatus === 'RECOVERY' ? `<button class="btn-tool" onclick="recoverElevator('${el.storeId}', '${el.elevatorId}')" style="color:#dc2626; font-weight:700;">🛠️ Giải phóng RECOVERY</button>` : ''}
+                <button class="btn-tool" onclick="deleteElevator('${el.storeId}', '${el.elevatorId}')" style="color:#dc2626;">🗑️</button>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px;">${botChecks || '<span style="font-size:12px; color:#64748b;">Chưa có robot nào trong chi nhánh.</span>'}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function saveElevatorConfig() {
+      const storeId = document.getElementById("selElevStore")?.value || "site-default";
+      const elevatorId = document.getElementById("inpElevId")?.value || "lift-01";
+      const name = document.getElementById("inpElevName")?.value || elevatorId;
+      const floorsRaw = document.getElementById("inpElevFloors")?.value || "1,2";
+      const useSimulator = document.getElementById("chkElevSim")?.checked ?? true;
+      const floors = floorsRaw.split(",").map(s => s.trim()).filter(Boolean);
+      const res = await fetch("/api/fleet/elevators", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, elevatorId, name, floors, enabled: true, useSimulator })
+      });
+      const data = await res.json();
+      showToast(data.success ? "🛗 Đã lưu cấu hình cabin thang máy!" : ("❌ " + data.message));
+      fetchElevators();
+    }
+
+    async function toggleRobotElevatorBinding(storeId, elevatorId, robotId, enabled) {
+      const res = await fetch("/api/fleet/elevators/bindings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, elevatorId, robotIds: [robotId], enabled })
+      });
+      const data = await res.json();
+      showToast(data.success ? (enabled ? `✅ Đã cấp binding ${robotId} → ${elevatorId}` : `🚫 Đã thu hồi binding ${robotId}`) : "❌ Lỗi cập nhật binding");
+      fetchElevators();
+    }
+
+    async function recoverElevator(storeId, elevatorId) {
+      const res = await fetch(`/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/recover`, { method: "POST" });
+      const data = await res.json();
+      showToast(data.message || "Đã giải phóng cabin");
+      fetchElevators();
+    }
+
+    async function deleteElevator(storeId, elevatorId) {
+      if (!confirm(`Xóa cabin ${elevatorId}?`)) return;
+      await fetch(`/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}`, { method: "DELETE" });
+      fetchElevators();
     }
   </script>
 </body>

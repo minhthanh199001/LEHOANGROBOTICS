@@ -199,6 +199,31 @@ public class CloudDatabaseService
                 HealthJson TEXT NOT NULL DEFAULT '',
                 HealthUpdatedAt TEXT NOT NULL DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS Elevators (
+                StoreId TEXT NOT NULL,
+                ElevatorId TEXT NOT NULL,
+                Name TEXT NOT NULL DEFAULT '',
+                FloorsJson TEXT NOT NULL DEFAULT '[""1"",""2""]',
+                ControllerUsername TEXT NOT NULL DEFAULT '',
+                ControllerPassword TEXT NOT NULL DEFAULT '',
+                Enabled INTEGER NOT NULL DEFAULT 1,
+                UseSimulator INTEGER NOT NULL DEFAULT 1,
+                UpdatedAt TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (StoreId, ElevatorId)
+            );
+
+            CREATE TABLE IF NOT EXISTS ElevatorBindings (
+                StoreId TEXT NOT NULL,
+                ElevatorId TEXT NOT NULL,
+                RobotId TEXT NOT NULL,
+                RawRobotId TEXT NOT NULL DEFAULT '',
+                MqttUsername TEXT NOT NULL DEFAULT '',
+                MqttPassword TEXT NOT NULL DEFAULT '',
+                Enabled INTEGER NOT NULL DEFAULT 1,
+                UpdatedAt TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (StoreId, ElevatorId, RobotId)
+            );
         ";
 
         using var cmd = new SqliteCommand(ddl, conn);
@@ -2580,6 +2605,263 @@ public class CloudDatabaseService
         report.RobotsNeedingMaintenance = summaries.Count(x => x.Warnings.Count > 0 || x.HealthScore < 80);
         report.TotalWeeklyObstacles = summaries.Sum(x => x.WeeklyObstacleJams);
         return report;
+    }
+
+    // ==========================================
+    // ELEVATOR & MQTT BINDING MANAGEMENT
+    // ==========================================
+    public List<ElevatorItem> GetElevators(string? storeId = null)
+    {
+        var list = new List<ElevatorItem>();
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand { Connection = conn };
+        if (!string.IsNullOrWhiteSpace(storeId))
+        {
+            string normStore = MqttIdHelper.Normalize(storeId);
+            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt FROM Elevators WHERE lower(StoreId) = lower(@StoreId) OR lower(StoreId) = lower(@RawStore) ORDER BY StoreId, ElevatorId;";
+            cmd.Parameters.AddWithValue("@StoreId", normStore);
+            cmd.Parameters.AddWithValue("@RawStore", storeId.Trim());
+        }
+        else
+        {
+            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt FROM Elevators ORDER BY StoreId, ElevatorId;";
+        }
+
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            var floors = new List<string>();
+            try
+            {
+                floors = System.Text.Json.JsonSerializer.Deserialize<List<string>>(r.IsDBNull(3) ? "[]" : r.GetString(3)) ?? new List<string>();
+            }
+            catch { }
+            list.Add(new ElevatorItem
+            {
+                StoreId = r.GetString(0),
+                ElevatorId = r.GetString(1),
+                Name = r.IsDBNull(2) ? "" : r.GetString(2),
+                Floors = floors,
+                ControllerUsername = r.IsDBNull(4) ? "" : r.GetString(4),
+                ControllerPassword = r.IsDBNull(5) ? "" : r.GetString(5),
+                Enabled = r.GetInt32(6) == 1,
+                UseSimulator = r.GetInt32(7) == 1,
+                UpdatedAt = r.IsDBNull(8) ? "" : r.GetString(8)
+            });
+        }
+        return list;
+    }
+
+    public ElevatorItem SaveElevator(ElevatorItem item)
+    {
+        string storeId = MqttIdHelper.Normalize(item.StoreId, "site-default");
+        string elevatorId = MqttIdHelper.Normalize(item.ElevatorId, "lift-01");
+        string ctrlUser = string.IsNullOrWhiteSpace(item.ControllerUsername) ? $"ctrl_{storeId}_{elevatorId}" : item.ControllerUsername.Trim();
+        string ctrlPass = string.IsNullOrWhiteSpace(item.ControllerPassword) ? Guid.NewGuid().ToString("N")[..12] : item.ControllerPassword.Trim();
+        var floors = (item.Floors ?? new List<string> { "1", "2" })
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Select(f => f.Trim())
+            .Distinct()
+            .ToList();
+        if (floors.Count == 0) floors = new List<string> { "1", "2" };
+        string now = DateTime.UtcNow.ToString("o");
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO Elevators (StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt)
+            VALUES (@StoreId, @ElevatorId, @Name, @FloorsJson, @CtrlUser, @CtrlPass, @Enabled, @UseSim, @UpdatedAt)
+            ON CONFLICT(StoreId, ElevatorId) DO UPDATE SET
+                Name = @Name,
+                FloorsJson = @FloorsJson,
+                ControllerUsername = @CtrlUser,
+                ControllerPassword = @CtrlPass,
+                Enabled = @Enabled,
+                UseSimulator = @UseSim,
+                UpdatedAt = @UpdatedAt;", conn);
+        cmd.Parameters.AddWithValue("@StoreId", storeId);
+        cmd.Parameters.AddWithValue("@ElevatorId", elevatorId);
+        cmd.Parameters.AddWithValue("@Name", string.IsNullOrWhiteSpace(item.Name) ? elevatorId : item.Name.Trim());
+        cmd.Parameters.AddWithValue("@FloorsJson", System.Text.Json.JsonSerializer.Serialize(floors));
+        cmd.Parameters.AddWithValue("@CtrlUser", ctrlUser);
+        cmd.Parameters.AddWithValue("@CtrlPass", ctrlPass);
+        cmd.Parameters.AddWithValue("@Enabled", item.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@UseSim", item.UseSimulator ? 1 : 0);
+        cmd.Parameters.AddWithValue("@UpdatedAt", now);
+        cmd.ExecuteNonQuery();
+
+        item.StoreId = storeId;
+        item.ElevatorId = elevatorId;
+        item.Floors = floors;
+        item.ControllerUsername = ctrlUser;
+        item.ControllerPassword = ctrlPass;
+        item.UpdatedAt = now;
+        return item;
+    }
+
+    public bool DeleteElevator(string storeId, string elevatorId)
+    {
+        string s = MqttIdHelper.Normalize(storeId);
+        string e = MqttIdHelper.Normalize(elevatorId);
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using (var delB = new SqliteCommand("DELETE FROM ElevatorBindings WHERE StoreId = @S AND ElevatorId = @E;", conn))
+        {
+            delB.Parameters.AddWithValue("@S", s);
+            delB.Parameters.AddWithValue("@E", e);
+            delB.ExecuteNonQuery();
+        }
+        using var cmd = new SqliteCommand("DELETE FROM Elevators WHERE StoreId = @S AND ElevatorId = @E;", conn);
+        cmd.Parameters.AddWithValue("@S", s);
+        cmd.Parameters.AddWithValue("@E", e);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public List<ElevatorBindingItem> GetElevatorBindings(string? storeId = null, string? elevatorId = null)
+    {
+        var list = new List<ElevatorBindingItem>();
+        var robotsById = GetAllRobots().ToDictionary(r => r.Id, r => r.Name, StringComparer.OrdinalIgnoreCase);
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        var clauses = new List<string>();
+        using var cmd = new SqliteCommand { Connection = conn };
+        if (!string.IsNullOrWhiteSpace(storeId))
+        {
+            clauses.Add("StoreId = @S");
+            cmd.Parameters.AddWithValue("@S", MqttIdHelper.Normalize(storeId));
+        }
+        if (!string.IsNullOrWhiteSpace(elevatorId))
+        {
+            clauses.Add("ElevatorId = @E");
+            cmd.Parameters.AddWithValue("@E", MqttIdHelper.Normalize(elevatorId));
+        }
+        string where = clauses.Count > 0 ? "WHERE " + string.Join(" AND ", clauses) : "";
+        cmd.CommandText = $"SELECT StoreId, ElevatorId, RobotId, RawRobotId, MqttUsername, MqttPassword, Enabled, UpdatedAt FROM ElevatorBindings {where} ORDER BY StoreId, ElevatorId, RobotId;";
+
+        using var r = cmd.ExecuteReader();
+        while (r.Read())
+        {
+            string rawRid = r.IsDBNull(3) ? "" : r.GetString(3);
+            string rid = r.GetString(2);
+            list.Add(new ElevatorBindingItem
+            {
+                StoreId = r.GetString(0),
+                ElevatorId = r.GetString(1),
+                RobotId = rid,
+                RawRobotId = rawRid,
+                RobotName = robotsById.TryGetValue(rawRid, out var rn) ? rn : rid,
+                MqttUsername = r.IsDBNull(4) ? "" : r.GetString(4),
+                MqttPassword = r.IsDBNull(5) ? "" : r.GetString(5),
+                Enabled = r.GetInt32(6) == 1,
+                UpdatedAt = r.IsDBNull(7) ? "" : r.GetString(7)
+            });
+        }
+        return list;
+    }
+
+    public ElevatorBindingItem SaveElevatorBinding(ElevatorBindingItem b)
+    {
+        string storeId = MqttIdHelper.Normalize(b.StoreId, "site-default");
+        string elevatorId = MqttIdHelper.Normalize(b.ElevatorId, "lift-01");
+        string rawRobotId = !string.IsNullOrWhiteSpace(b.RawRobotId) ? b.RawRobotId.Trim() : b.RobotId.Trim();
+        string robotId = MqttIdHelper.Normalize(b.RobotId, "robot");
+        string user = string.IsNullOrWhiteSpace(b.MqttUsername) ? $"bot_{robotId}" : b.MqttUsername.Trim();
+        string pass = string.IsNullOrWhiteSpace(b.MqttPassword) ? Guid.NewGuid().ToString("N")[..12] : b.MqttPassword.Trim();
+        string now = DateTime.UtcNow.ToString("o");
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            INSERT INTO ElevatorBindings (StoreId, ElevatorId, RobotId, RawRobotId, MqttUsername, MqttPassword, Enabled, UpdatedAt)
+            VALUES (@S, @E, @R, @RawR, @U, @P, @En, @At)
+            ON CONFLICT(StoreId, ElevatorId, RobotId) DO UPDATE SET
+                RawRobotId = @RawR,
+                MqttUsername = @U,
+                MqttPassword = @P,
+                Enabled = @En,
+                UpdatedAt = @At;", conn);
+        cmd.Parameters.AddWithValue("@S", storeId);
+        cmd.Parameters.AddWithValue("@E", elevatorId);
+        cmd.Parameters.AddWithValue("@R", robotId);
+        cmd.Parameters.AddWithValue("@RawR", rawRobotId);
+        cmd.Parameters.AddWithValue("@U", user);
+        cmd.Parameters.AddWithValue("@P", pass);
+        cmd.Parameters.AddWithValue("@En", b.Enabled ? 1 : 0);
+        cmd.Parameters.AddWithValue("@At", now);
+        cmd.ExecuteNonQuery();
+
+        b.StoreId = storeId;
+        b.ElevatorId = elevatorId;
+        b.RobotId = robotId;
+        b.RawRobotId = rawRobotId;
+        b.MqttUsername = user;
+        b.MqttPassword = pass;
+        b.UpdatedAt = now;
+        return b;
+    }
+
+    public bool IsElevatorBindingEnabled(string storeId, string elevatorId, string robotId)
+    {
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+        using var cmd = new SqliteCommand(@"
+            SELECT b.Enabled, e.Enabled
+            FROM ElevatorBindings b
+            INNER JOIN Elevators e ON b.StoreId = e.StoreId AND b.ElevatorId = e.ElevatorId
+            WHERE b.StoreId = @S AND b.ElevatorId = @E AND b.RobotId = @R
+            LIMIT 1;", conn);
+        cmd.Parameters.AddWithValue("@S", MqttIdHelper.Normalize(storeId));
+        cmd.Parameters.AddWithValue("@E", MqttIdHelper.Normalize(elevatorId));
+        cmd.Parameters.AddWithValue("@R", MqttIdHelper.Normalize(robotId));
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return false;
+        return r.GetInt32(0) == 1 && r.GetInt32(1) == 1;
+    }
+
+    public (bool ok, string role, string storeId, string elevatorId, string robotId) AuthenticateMqttDevice(string username, string password)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return (false, "", "", "", "");
+        string u = username.Trim();
+        string p = password ?? "";
+
+        using var conn = new SqliteConnection(_connectionString);
+        conn.Open();
+
+        // 1. Check Elevator Controller credentials
+        using (var cmd = new SqliteCommand("SELECT StoreId, ElevatorId, ControllerPassword, Enabled FROM Elevators WHERE ControllerUsername = @U LIMIT 1;", conn))
+        {
+            cmd.Parameters.AddWithValue("@U", u);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                bool enabled = r.GetInt32(3) == 1;
+                string expected = r.IsDBNull(2) ? "" : r.GetString(2);
+                if (enabled && string.Equals(expected, p, StringComparison.Ordinal))
+                {
+                    return (true, "controller", r.GetString(0), r.GetString(1), "");
+                }
+                return (false, "", "", "", "");
+            }
+        }
+
+        // 2. Check Robot Binding credentials
+        using (var cmd = new SqliteCommand("SELECT StoreId, RobotId, MqttPassword, Enabled FROM ElevatorBindings WHERE MqttUsername = @U AND Enabled = 1 LIMIT 1;", conn))
+        {
+            cmd.Parameters.AddWithValue("@U", u);
+            using var r = cmd.ExecuteReader();
+            if (r.Read())
+            {
+                string expected = r.IsDBNull(2) ? "" : r.GetString(2);
+                if (string.Equals(expected, p, StringComparison.Ordinal))
+                {
+                    return (true, "robot", r.GetString(0), "", r.GetString(1));
+                }
+            }
+        }
+
+        return (false, "", "", "", "");
     }
 }
 

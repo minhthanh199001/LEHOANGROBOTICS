@@ -40,6 +40,7 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.3.0'
     api 'com.google.code.gson:gson:2.7'
     implementation 'org.java-websocket:Java-WebSocket:1.5.3'
+    implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
 
     // Kotlin 支持
     implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"

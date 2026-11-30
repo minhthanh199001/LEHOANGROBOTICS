@@ -88,6 +88,7 @@ public class CloudRobotManager {
         mContext = context.getApplicationContext();
         mPrefs = mContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         AdMediaManager.getInstance().init(mContext);
+        ElevatorMqttManager.getInstance().init(mContext);
 
         // Auto-generate fallback Robot ID if none exists
         if (TextUtils.isEmpty(getRobotId())) {
@@ -824,6 +825,8 @@ public class CloudRobotManager {
                             });
                         } else if (cUpper.equals("STOP_LIVE_CAMERA")) {
                             LiveCameraStreamer.getInstance().stop();
+                        } else if (cUpper.equals("ELEVATOR_MQTT_CONFIG")) {
+                            ElevatorMqttManager.getInstance().applyConfigJson(parameter);
                         }
                     }
                     postCommandReceived(command, parameter);

@@ -6006,8 +6006,79 @@ public class DeliveryFragment extends Fragment {
                         "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
                 TTSPlayer.playVietnameseText(
                         "Đã tới sảnh chờ thang máy. Vui lòng mở cửa buồng thang và cho robot vào trong.", null);
+                startAutoElevatorMqttIfAvailable();
             }
         });
+    }
+
+    private String resolveFloorIdForMap(String mapName) {
+        if (TextUtils.isEmpty(mapName)) return "1";
+        try {
+            java.util.List<RobotMapManager.FloorItem> floors = RobotMapManager.getFloorConfigs();
+            if (floors != null) {
+                for (RobotMapManager.FloorItem f : floors) {
+                    if (f != null && mapName.equalsIgnoreCase(f.mapName)) {
+                        return !TextUtils.isEmpty(f.floorNumber) ? f.floorNumber : "1";
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        String low = mapName.toLowerCase(Locale.ROOT);
+        if (low.contains("tangg") || low.contains("tang_g") || low.contains("tang g")) return "G";
+        String digits = mapName.replaceAll("^.*?(\\d+).*$", "$1");
+        return !TextUtils.isEmpty(digits) ? digits : "1";
+    }
+
+    private void startAutoElevatorMqttIfAvailable() {
+        final com.ainirobot.robotos.cloud.ElevatorMqttManager mqtt = com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance();
+        if (!mqtt.isConfigured() || !mqtt.isSynced()) return;
+
+        final String pickupFloor = resolveFloorIdForMap(mMissionSourceMap);
+        final String destFloor = resolveFloorIdForMap(mMissionTargetMap);
+        mqtt.setListener(new com.ainirobot.robotos.cloud.ElevatorMqttManager.ElevatorEventListener() {
+            @Override
+            public void onStateUpdated(String currentFloor, String doorState, boolean carStopped, String controllerStatus) {}
+
+            @Override
+            public void onTripProgress(String phase, String stage, String targetFloor, String grantId, String reason) {
+                if ("PICKUP".equals(phase) && "ENTERING".equals(stage) && mElevatorMissionStep == ElevatorMissionStep.STEP_1_ARRIVED_HALL) {
+                    if (mqtt.isDoorGrantValidForPhase(pickupFloor)) {
+                        onMissionActionButtonClicked();
+                    }
+                } else if ("DROPOFF".equals(phase) && "EXITING".equals(stage) && mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
+                    if (mqtt.isDoorGrantValidForPhase(destFloor)) {
+                        onMissionActionButtonClicked();
+                    }
+                }
+            }
+
+            @Override
+            public void onCanEnterCabin(String floor, String grantId) {
+                if (mElevatorMissionStep == ElevatorMissionStep.STEP_1_ARRIVED_HALL && mqtt.isDoorGrantValidForPhase(floor)) {
+                    mqtt.requestEntering();
+                }
+            }
+
+            @Override
+            public void onCanExitCabin(String floor, String grantId) {
+                if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
+                    onMissionActionButtonClicked();
+                }
+            }
+
+            @Override
+            public void onTripCompleted() {
+                Log.i(TAG, "Elevator MQTT v1 trip COMPLETED");
+            }
+
+            @Override
+            public void onTripAborted(String stage, String reason) {
+                Log.w(TAG, "Elevator MQTT v1 trip aborted: " + stage + " / " + reason);
+                Toast.makeText(getContext(), "⚠️ Thang máy hủy lượt (" + reason + ")", Toast.LENGTH_LONG).show();
+            }
+        });
+        mqtt.callElevator(pickupFloor, destFloor);
+        Toast.makeText(getContext(), "🛗 Đã gọi thang máy tự động qua MQTT (" + pickupFloor + " → " + destFloor + ")", Toast.LENGTH_SHORT).show();
     }
 
     private void onMissionActionButtonClicked() {
@@ -6037,6 +6108,7 @@ public class DeliveryFragment extends Fragment {
                     TTSPlayer
                             .playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang lên "
                                     + targetFloor + ".", null);
+                    com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().confirmEntered();
                 }
             });
         } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
@@ -6103,6 +6175,7 @@ public class DeliveryFragment extends Fragment {
                                                             TTSPlayer.playVietnameseText("Đã đổi sang " + targetFloor
                                                                     + " và định vị tức thì thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
                                                                     null);
+                                                            com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().requestExiting();
                                                         }
                                                     });
                                                 }
@@ -6142,6 +6215,7 @@ public class DeliveryFragment extends Fragment {
                 @Override
                 public void run() {
                     // KHI RA TỚI SẢNH: TỰ ĐỘNG ĐI GIAO MÓN LUÔN (BỎ BƯỚC BẤM NÚT DỪNG)!
+                    com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().confirmExited();
                     updateMissionStepUI(4,
                             "Đã ra sảnh an toàn ➔ Đang tự động đến bàn: '" + mMissionTargetStation + "'...",
                             "Robot đang tự động di chuyển đến bàn để giao món.",

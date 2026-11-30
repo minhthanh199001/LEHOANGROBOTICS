@@ -460,4 +460,59 @@ public class MaintenanceCompleteRequest
     public string? Note { get; set; }
 }
 
+public static class MqttIdHelper
+{
+    public static string Normalize(string? raw, string fallback = "default")
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var sb = new System.Text.StringBuilder();
+        foreach (char ch in raw.Trim().ToLowerInvariant())
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')
+                sb.Append(ch);
+            else if (ch == ' ' || ch == '.' || ch == ':')
+                sb.Append('-');
+        }
+        string res = sb.ToString().Trim('-', '_');
+        if (string.IsNullOrEmpty(res)) res = fallback;
+        if (!((res[0] >= 'a' && res[0] <= 'z') || (res[0] >= '0' && res[0] <= '9')))
+            res = "id-" + res;
+        return res.Length > 64 ? res[..64] : res;
+    }
+}
+
+public class ElevatorItem
+{
+    public string StoreId { get; set; } = string.Empty;
+    public string ElevatorId { get; set; } = "lift-01";
+    public string Name { get; set; } = string.Empty;
+    public List<string> Floors { get; set; } = new() { "1", "2" };
+    public string ControllerUsername { get; set; } = string.Empty;
+    public string ControllerPassword { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public bool UseSimulator { get; set; } = true;
+    public string UpdatedAt { get; set; } = string.Empty;
+}
+
+public class ElevatorBindingItem
+{
+    public string StoreId { get; set; } = string.Empty;
+    public string ElevatorId { get; set; } = string.Empty;
+    public string RobotId { get; set; } = string.Empty;
+    public string RawRobotId { get; set; } = string.Empty;
+    public string RobotName { get; set; } = string.Empty;
+    public string MqttUsername { get; set; } = string.Empty;
+    public string MqttPassword { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public string UpdatedAt { get; set; } = string.Empty;
+}
+
+public class ElevatorGroupBindRequest
+{
+    public string StoreId { get; set; } = string.Empty;
+    public string ElevatorId { get; set; } = string.Empty;
+    public List<string> RobotIds { get; set; } = new();
+    public bool Enabled { get; set; } = true;
+}
+
 
