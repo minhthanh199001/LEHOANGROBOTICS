@@ -188,6 +188,15 @@ public class RobotWebSocketService
                         await HandleMapDataAsync(inbound, jsonString);
                         break;
 
+                    case "MAP_LIST":
+                        if (!string.IsNullOrWhiteSpace(inbound.RobotId) && inbound.AvailableMaps != null)
+                        {
+                            _db.UpdateRobotAvailableMaps(inbound.RobotId.Trim(), inbound.AvailableMaps);
+                            var updatedBot = _db.GetRobotById(inbound.RobotId.Trim());
+                            if (updatedBot != null) await _hubContext.Clients.All.SendAsync("OnRobotUpserted", updatedBot);
+                        }
+                        break;
+
                     case "STATIONS_UPDATE":
                     case "MAP_STATIONS":
                         await HandleStationsUpdateAsync(inbound, jsonString);
@@ -373,6 +382,7 @@ public class RobotWebSocketService
         if (inbound.Battery > 0) robot.Battery = inbound.Battery;
         robot.IsCharging = inbound.IsCharging;
         if (!string.IsNullOrEmpty(inbound.MapName)) robot.AssignedMap = inbound.MapName;
+        if (inbound.AvailableMaps != null && inbound.AvailableMaps.Count > 0) robot.AvailableMaps = inbound.AvailableMaps;
         robot.LastSeen = DateTime.UtcNow;
 
         _db.SaveRobot(robot);

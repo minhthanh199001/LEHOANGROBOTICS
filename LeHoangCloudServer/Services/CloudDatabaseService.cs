@@ -588,9 +588,16 @@ public class CloudDatabaseService
         {
             using var conn = new SqliteConnection(_connectionString);
             conn.Open();
+            try
+            {
+                using var alterCmd = new SqliteCommand("ALTER TABLE Robots ADD COLUMN AvailableMapsJson TEXT DEFAULT '[]';", conn);
+                alterCmd.ExecuteNonQuery();
+            }
+            catch { }
+            string mapsJson = System.Text.Json.JsonSerializer.Serialize((robot.AvailableMaps ?? new List<string>()).Where(m => !string.IsNullOrWhiteSpace(m)).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
             string sql = @"
-                INSERT INTO Robots (Id, SiteId, Name, Model, Ip, Port, Status, Battery, IsCharging, AssignedMap, PoseX, PoseY, PoseAngle, LastSeen)
-                VALUES (@Id, @SiteId, @Name, @Model, @Ip, @Port, @Status, @Battery, @IsCharging, @AssignedMap, @PoseX, @PoseY, @PoseAngle, datetime('now'))
+                INSERT INTO Robots (Id, SiteId, Name, Model, Ip, Port, Status, Battery, IsCharging, AssignedMap, AvailableMapsJson, PoseX, PoseY, PoseAngle, LastSeen)
+                VALUES (@Id, @SiteId, @Name, @Model, @Ip, @Port, @Status, @Battery, @IsCharging, @AssignedMap, @AvailableMapsJson, @PoseX, @PoseY, @PoseAngle, datetime('now'))
                 ON CONFLICT(Id) DO UPDATE SET
                     SiteId = @SiteId,
                     Name = @Name,
@@ -601,6 +608,7 @@ public class CloudDatabaseService
                     Battery = @Battery,
                     IsCharging = @IsCharging,
                     AssignedMap = @AssignedMap,
+                    AvailableMapsJson = CASE WHEN @HasMaps = 1 THEN @AvailableMapsJson ELSE AvailableMapsJson END,
                     LastSeen = datetime('now');
             ";
             using var cmd = new SqliteCommand(sql, conn);
@@ -614,6 +622,8 @@ public class CloudDatabaseService
             cmd.Parameters.AddWithValue("@Battery", robot.Battery);
             cmd.Parameters.AddWithValue("@IsCharging", robot.IsCharging ? 1 : 0);
             cmd.Parameters.AddWithValue("@AssignedMap", robot.AssignedMap ?? "");
+            cmd.Parameters.AddWithValue("@AvailableMapsJson", mapsJson);
+            cmd.Parameters.AddWithValue("@HasMaps", (robot.AvailableMaps != null && robot.AvailableMaps.Count > 0) ? 1 : 0);
             cmd.Parameters.AddWithValue("@PoseX", robot.PoseX);
             cmd.Parameters.AddWithValue("@PoseY", robot.PoseY);
             cmd.Parameters.AddWithValue("@PoseAngle", robot.PoseAngle);
@@ -888,10 +898,16 @@ public class CloudDatabaseService
             alterCmd.ExecuteNonQuery();
         }
         catch { }
+        try
+        {
+            using var alterCmd2 = new SqliteCommand("ALTER TABLE Robots ADD COLUMN AvailableMapsJson TEXT DEFAULT '[]';", conn);
+            alterCmd2.ExecuteNonQuery();
+        }
+        catch { }
 
         string sql = @"
             SELECT r.Id, r.Name, r.Model, r.SiteId, s.Name, s.OrganizationId, o.Name,
-                   r.Ip, r.Port, r.Status, r.Battery, r.IsCharging, r.AssignedMap, r.PoseX, r.PoseY, r.PoseAngle, r.AppVersion
+                   r.Ip, r.Port, r.Status, r.Battery, r.IsCharging, r.AssignedMap, r.PoseX, r.PoseY, r.PoseAngle, r.AppVersion, r.AvailableMapsJson
             FROM Robots r
             LEFT JOIN Sites s ON r.SiteId = s.Id
             LEFT JOIN Organizations o ON s.OrganizationId = o.Id;
@@ -904,6 +920,11 @@ public class CloudDatabaseService
             int bat = reader.GetInt32(10);
             bool isChg = reader.GetInt32(11) == 1;
             string status = reader.IsDBNull(9) ? "Online" : reader.GetString(9);
+            var availMaps = new List<string>();
+            if (!reader.IsDBNull(17))
+            {
+                try { availMaps = System.Text.Json.JsonSerializer.Deserialize<List<string>>(reader.GetString(17)) ?? new List<string>(); } catch { }
+            }
 
             list.Add(new CloudRobotItem
             {
@@ -923,6 +944,7 @@ public class CloudDatabaseService
                 BatteryText = (isChg ? "⚡ " : "🔋 ") + bat + "%",
                 BatteryColor = bat > 50 ? "#10B981" : bat > 20 ? "#F59E0B" : "#EF4444",
                 AssignedMap = reader.IsDBNull(12) ? "tang 2-1110154527" : reader.GetString(12),
+                AvailableMaps = availMaps,
                 PoseX = reader.GetDouble(13),
                 PoseY = reader.GetDouble(14),
                 PoseAngle = reader.GetDouble(15),
@@ -2610,39 +2632,124 @@ public class CloudDatabaseService
     // ==========================================
     // ELEVATOR & MQTT BINDING MANAGEMENT
     // ==========================================
+    public void UpdateRobotAvailableMaps(string robotId, List<string> maps)
+    {
+        if (string.IsNullOrWhiteSpace(robotId) || maps == null) return;
+        var clean = maps.Where(m => !string.IsNullOrWhiteSpace(m)).Select(m => m.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var mem = GetRobotById(robotId);
+        if (mem != null) mem.AvailableMaps = clean;
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            try
+            {
+                using var alterCmd = new SqliteCommand("ALTER TABLE Robots ADD COLUMN AvailableMapsJson TEXT DEFAULT '[]';", conn);
+                alterCmd.ExecuteNonQuery();
+            }
+            catch { }
+            using var cmd = new SqliteCommand("UPDATE Robots SET AvailableMapsJson = @Maps WHERE Id = @Id;", conn);
+            cmd.Parameters.AddWithValue("@Id", robotId.Trim());
+            cmd.Parameters.AddWithValue("@Maps", System.Text.Json.JsonSerializer.Serialize(clean));
+            cmd.ExecuteNonQuery();
+        }
+        catch { }
+    }
+
+    public List<string> GetAvailableMapNames()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in GetAllRobots())
+        {
+            if (r.AvailableMaps != null)
+            {
+                foreach (var m in r.AvailableMaps)
+                {
+                    if (!string.IsNullOrWhiteSpace(m) && !m.Contains("Mặc định")) set.Add(m.Trim());
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(r.AssignedMap) && !r.AssignedMap.Contains("Mặc định"))
+                set.Add(r.AssignedMap.Trim());
+        }
+        foreach (var k in _mapCache.Keys)
+        {
+            if (!string.IsNullOrWhiteSpace(k)) set.Add(k.Trim());
+        }
+        string[] dirs = new[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "wwwroot", "maps"),
+            Path.Combine(AppContext.BaseDirectory, "wwwroot", "maps")
+        };
+        foreach (var d in dirs)
+        {
+            if (!Directory.Exists(d)) continue;
+            foreach (var f in Directory.GetFiles(d, "*.json"))
+            {
+                string name = Path.GetFileNameWithoutExtension(f);
+                if (!string.IsNullOrWhiteSpace(name)) set.Add(name);
+            }
+        }
+        return set.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     public List<ElevatorItem> GetElevators(string? storeId = null)
     {
         var list = new List<ElevatorItem>();
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE Elevators ADD COLUMN FloorMappingsJson TEXT NOT NULL DEFAULT '[]';", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+
         using var cmd = new SqliteCommand { Connection = conn };
         if (!string.IsNullOrWhiteSpace(storeId))
         {
             string normStore = MqttIdHelper.Normalize(storeId);
-            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt FROM Elevators WHERE lower(StoreId) = lower(@StoreId) OR lower(StoreId) = lower(@RawStore) ORDER BY StoreId, ElevatorId;";
+            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson FROM Elevators WHERE lower(StoreId) = lower(@StoreId) OR lower(StoreId) = lower(@RawStore) ORDER BY StoreId, ElevatorId;";
             cmd.Parameters.AddWithValue("@StoreId", normStore);
             cmd.Parameters.AddWithValue("@RawStore", storeId.Trim());
         }
         else
         {
-            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt FROM Elevators ORDER BY StoreId, ElevatorId;";
+            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson FROM Elevators ORDER BY StoreId, ElevatorId;";
         }
 
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
             var floors = new List<string>();
+            var mappings = new List<ElevatorFloorMapping>();
             try
             {
                 floors = System.Text.Json.JsonSerializer.Deserialize<List<string>>(r.IsDBNull(3) ? "[]" : r.GetString(3)) ?? new List<string>();
             }
             catch { }
+            try
+            {
+                mappings = System.Text.Json.JsonSerializer.Deserialize<List<ElevatorFloorMapping>>(r.IsDBNull(9) ? "[]" : r.GetString(9)) ?? new List<ElevatorFloorMapping>();
+            }
+            catch { }
+            if (mappings.Count == 0 && floors.Count > 0)
+            {
+                mappings = floors.Select(f => new ElevatorFloorMapping
+                {
+                    FloorId = f,
+                    FloorLabel = $"Tầng {f}",
+                    MapName = "",
+                    InsideCabinPoint = "TrongThangMay",
+                    OutsideWaitingPoint = "ChoThangMay"
+                }).ToList();
+            }
             list.Add(new ElevatorItem
             {
                 StoreId = r.GetString(0),
                 ElevatorId = r.GetString(1),
                 Name = r.IsDBNull(2) ? "" : r.GetString(2),
                 Floors = floors,
+                FloorMappings = mappings,
                 ControllerUsername = r.IsDBNull(4) ? "" : r.GetString(4),
                 ControllerPassword = r.IsDBNull(5) ? "" : r.GetString(5),
                 Enabled = r.GetInt32(6) == 1,
@@ -2659,19 +2766,52 @@ public class CloudDatabaseService
         string elevatorId = MqttIdHelper.Normalize(item.ElevatorId, "lift-01");
         string ctrlUser = string.IsNullOrWhiteSpace(item.ControllerUsername) ? $"ctrl_{storeId}_{elevatorId}" : item.ControllerUsername.Trim();
         string ctrlPass = string.IsNullOrWhiteSpace(item.ControllerPassword) ? Guid.NewGuid().ToString("N")[..12] : item.ControllerPassword.Trim();
-        var floors = (item.Floors ?? new List<string> { "1", "2" })
-            .Where(f => !string.IsNullOrWhiteSpace(f))
-            .Select(f => f.Trim())
-            .Distinct()
+
+        var mappings = (item.FloorMappings ?? new List<ElevatorFloorMapping>())
+            .Where(m => !string.IsNullOrWhiteSpace(m.FloorId))
+            .Select(m => new ElevatorFloorMapping
+            {
+                FloorId = m.FloorId.Trim(),
+                FloorLabel = string.IsNullOrWhiteSpace(m.FloorLabel) ? $"Tầng {m.FloorId.Trim()}" : m.FloorLabel.Trim(),
+                MapName = m.MapName?.Trim() ?? "",
+                InsideCabinPoint = string.IsNullOrWhiteSpace(m.InsideCabinPoint) ? "TrongThangMay" : m.InsideCabinPoint.Trim(),
+                OutsideWaitingPoint = string.IsNullOrWhiteSpace(m.OutsideWaitingPoint) ? "ChoThangMay" : m.OutsideWaitingPoint.Trim()
+            })
             .ToList();
+
+        var floors = mappings.Count > 0
+            ? mappings.Select(m => m.FloorId).Distinct().ToList()
+            : (item.Floors ?? new List<string> { "1", "2" })
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(f => f.Trim())
+                .Distinct()
+                .ToList();
         if (floors.Count == 0) floors = new List<string> { "1", "2" };
+        if (mappings.Count == 0)
+        {
+            mappings = floors.Select(f => new ElevatorFloorMapping
+            {
+                FloorId = f,
+                FloorLabel = $"Tầng {f}",
+                MapName = "",
+                InsideCabinPoint = "TrongThangMay",
+                OutsideWaitingPoint = "ChoThangMay"
+            }).ToList();
+        }
         string now = DateTime.UtcNow.ToString("o");
 
         using var conn = new SqliteConnection(_connectionString);
         conn.Open();
+        try
+        {
+            using var alterCmd = new SqliteCommand("ALTER TABLE Elevators ADD COLUMN FloorMappingsJson TEXT NOT NULL DEFAULT '[]';", conn);
+            alterCmd.ExecuteNonQuery();
+        }
+        catch { }
+
         using var cmd = new SqliteCommand(@"
-            INSERT INTO Elevators (StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt)
-            VALUES (@StoreId, @ElevatorId, @Name, @FloorsJson, @CtrlUser, @CtrlPass, @Enabled, @UseSim, @UpdatedAt)
+            INSERT INTO Elevators (StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson)
+            VALUES (@StoreId, @ElevatorId, @Name, @FloorsJson, @CtrlUser, @CtrlPass, @Enabled, @UseSim, @UpdatedAt, @FloorMappingsJson)
             ON CONFLICT(StoreId, ElevatorId) DO UPDATE SET
                 Name = @Name,
                 FloorsJson = @FloorsJson,
@@ -2679,7 +2819,8 @@ public class CloudDatabaseService
                 ControllerPassword = @CtrlPass,
                 Enabled = @Enabled,
                 UseSimulator = @UseSim,
-                UpdatedAt = @UpdatedAt;", conn);
+                UpdatedAt = @UpdatedAt,
+                FloorMappingsJson = @FloorMappingsJson;", conn);
         cmd.Parameters.AddWithValue("@StoreId", storeId);
         cmd.Parameters.AddWithValue("@ElevatorId", elevatorId);
         cmd.Parameters.AddWithValue("@Name", string.IsNullOrWhiteSpace(item.Name) ? elevatorId : item.Name.Trim());
@@ -2689,11 +2830,13 @@ public class CloudDatabaseService
         cmd.Parameters.AddWithValue("@Enabled", item.Enabled ? 1 : 0);
         cmd.Parameters.AddWithValue("@UseSim", item.UseSimulator ? 1 : 0);
         cmd.Parameters.AddWithValue("@UpdatedAt", now);
+        cmd.Parameters.AddWithValue("@FloorMappingsJson", System.Text.Json.JsonSerializer.Serialize(mappings));
         cmd.ExecuteNonQuery();
 
         item.StoreId = storeId;
         item.ElevatorId = elevatorId;
         item.Floors = floors;
+        item.FloorMappings = mappings;
         item.ControllerUsername = ctrlUser;
         item.ControllerPassword = ctrlPass;
         item.UpdatedAt = now;

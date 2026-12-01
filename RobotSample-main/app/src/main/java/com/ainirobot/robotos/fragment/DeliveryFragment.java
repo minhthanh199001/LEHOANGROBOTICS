@@ -1585,6 +1585,11 @@ public class DeliveryFragment extends Fragment {
                 case "SYNC_STATIONS":
                     com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().uploadStationsToCloud(parameter);
                     break;
+                case "ELEVATOR_FLOOR_CONFIG":
+                    refreshFloorTabsUi();
+                    updateElevatorConfigStatusUi();
+                    Toast.makeText(getContext(), "✅ Đã đồng bộ cấu hình tầng thang máy từ Cloud!", Toast.LENGTH_SHORT).show();
+                    break;
                 case "RETURN_HOME":
                 case "CHARGE":
                 case "START_CHARGE":

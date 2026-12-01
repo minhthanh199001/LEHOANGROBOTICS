@@ -1335,19 +1335,57 @@ public class FleetApiController : ControllerBase
         {
             elevators = _db.GetElevators(eff.siteId),
             bindings = _db.GetElevatorBindings(eff.siteId),
-            runtime = _elevatorCtrl.GetStatusSnapshot(eff.siteId)
+            runtime = _elevatorCtrl.GetStatusSnapshot(eff.siteId),
+            maps = _db.GetAvailableMapNames()
         });
     }
 
     [HttpPost("elevators")]
-    public IActionResult SaveElevator([FromBody] ElevatorItem item)
+    public async Task<IActionResult> SaveElevator([FromBody] ElevatorItem item)
     {
         if (item == null || string.IsNullOrWhiteSpace(item.ElevatorId))
             return BadRequest(new { success = false, message = "Thiếu ElevatorId." });
         var eff = ResolveEffectiveScope(null, item.StoreId);
         if (!string.IsNullOrWhiteSpace(eff.siteId)) item.StoreId = eff.siteId;
         var saved = _db.SaveElevator(item);
+        await PushElevatorFloorsToBoundRobotsAsync(saved);
         return Ok(new { success = true, elevator = saved });
+    }
+
+    [HttpPost("elevators/{storeId}/{elevatorId}/sync-floors")]
+    public async Task<IActionResult> SyncElevatorFloorsToRobots(string storeId, string elevatorId)
+    {
+        var el = _db.GetElevators(storeId).FirstOrDefault(x => string.Equals(x.ElevatorId, MqttIdHelper.Normalize(elevatorId), StringComparison.OrdinalIgnoreCase));
+        if (el == null)
+            return NotFound(new { success = false, message = "Không tìm thấy cabin thang máy." });
+        int sent = await PushElevatorFloorsToBoundRobotsAsync(el);
+        return Ok(new { success = true, sentCount = sent, message = $"Đã đồng bộ cấu hình {el.FloorMappings.Count} tầng tới {sent} robot." });
+    }
+
+    private async Task<int> PushElevatorFloorsToBoundRobotsAsync(ElevatorItem el)
+    {
+        if (el.FloorMappings == null || el.FloorMappings.Count == 0) return 0;
+        var bindings = _db.GetElevatorBindings(el.StoreId, el.ElevatorId).Where(b => b.Enabled).ToList();
+        if (bindings.Count == 0) return 0;
+
+        string floorsJson = System.Text.Json.JsonSerializer.Serialize(el.FloorMappings, new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
+        });
+        int sent = 0;
+        foreach (var b in bindings)
+        {
+            string targetId = !string.IsNullOrWhiteSpace(b.RawRobotId) ? b.RawRobotId : b.RobotId;
+            bool ok = await _wsService.SendCommandToRobotAsync(targetId, new CloudCommandPacket
+            {
+                CommandType = "ELEVATOR_FLOOR_CONFIG",
+                TargetRobotId = targetId,
+                Parameter = floorsJson,
+                Issuer = User?.Identity?.Name ?? "CloudAdmin"
+            });
+            if (ok) sent++;
+        }
+        return sent;
     }
 
     [HttpDelete("elevators/{storeId}/{elevatorId}")]
@@ -1361,6 +1399,35 @@ public class FleetApiController : ControllerBase
         }
         bool ok = _db.DeleteElevator(storeId, elevatorId);
         return Ok(new { success = ok });
+    }
+
+    [HttpPost("elevators/sync-robot-maps")]
+    public async Task<IActionResult> SyncRobotMaps([FromBody] ElevatorGroupBindRequest? req)
+    {
+        var bots = _db.GetAllRobots();
+        if (req != null && req.RobotIds != null && req.RobotIds.Count > 0)
+        {
+            var idSet = new HashSet<string>(req.RobotIds, StringComparer.OrdinalIgnoreCase);
+            bots = bots.Where(b => idSet.Contains(b.Id)).ToList();
+        }
+        else if (req != null && !string.IsNullOrWhiteSpace(req.StoreId))
+        {
+            bots = bots.Where(b => string.Equals(b.SiteId, req.StoreId, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+
+        int sent = 0;
+        foreach (var b in bots)
+        {
+            bool ok = await _wsService.SendCommandToRobotAsync(b.Id, new CloudCommandPacket
+            {
+                CommandType = "GET_MAP_LIST",
+                TargetRobotId = b.Id,
+                Parameter = "",
+                Issuer = User?.Identity?.Name ?? "CloudAdmin"
+            });
+            if (ok) sent++;
+        }
+        return Ok(new { success = true, sent, maps = _db.GetAvailableMapNames() });
     }
 
     [HttpPost("elevators/bindings")]
@@ -1392,9 +1459,12 @@ public class FleetApiController : ControllerBase
             }
             else
             {
-                // Push MQTT binding config to connected robot via WebSocket
-                string mqttHost = Request.Host.Host;
-                if (mqttHost == "localhost" || mqttHost == "127.0.0.1") mqttHost = "192.168.0.123";
+                // Push MQTT binding config to connected robot via WebSocket (prefer public IP 171.224.241.25 per Rule v1.0)
+                string publicHost = Environment.GetEnvironmentVariable("PUBLIC_MQTT_HOST") ?? "171.224.241.25";
+                string reqHost = Request.Host.Host;
+                string mqttHost = (!string.IsNullOrWhiteSpace(reqHost) && reqHost != "localhost" && reqHost != "127.0.0.1" && !reqHost.StartsWith("192.168.") && !reqHost.StartsWith("10."))
+                    ? reqHost
+                    : publicHost;
                 string cfgJson = System.Text.Json.JsonSerializer.Serialize(new
                 {
                     mqttHost,

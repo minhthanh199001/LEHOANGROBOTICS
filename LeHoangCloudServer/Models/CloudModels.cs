@@ -21,6 +21,7 @@ public class CloudRobotItem
     public string BatteryText { get; set; } = "100%";
     public string BatteryColor { get; set; } = "#10B981";
     public string AssignedMap { get; set; } = "default_floor";
+    public List<string> AvailableMaps { get; set; } = new();
     public double PoseX { get; set; } = 0.0;
     public double PoseY { get; set; } = 0.0;
     public double PoseAngle { get; set; } = 0.0;
@@ -215,6 +216,7 @@ public class RobotInboundMessage
     public int Width { get; set; }
     public int Height { get; set; }
     public string? CameraId { get; set; }
+    public List<string>? AvailableMaps { get; set; }
 }
 
 public class RobotOutboundMessage
@@ -481,12 +483,22 @@ public static class MqttIdHelper
     }
 }
 
+public class ElevatorFloorMapping
+{
+    public string FloorId { get; set; } = "1";
+    public string FloorLabel { get; set; } = "Tầng 1";
+    public string MapName { get; set; } = string.Empty;
+    public string InsideCabinPoint { get; set; } = "TrongThangMay";
+    public string OutsideWaitingPoint { get; set; } = "ChoThangMay";
+}
+
 public class ElevatorItem
 {
     public string StoreId { get; set; } = string.Empty;
     public string ElevatorId { get; set; } = "lift-01";
     public string Name { get; set; } = string.Empty;
     public List<string> Floors { get; set; } = new() { "1", "2" };
+    public List<ElevatorFloorMapping> FloorMappings { get; set; } = new();
     public string ControllerUsername { get; set; } = string.Empty;
     public string ControllerPassword { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;

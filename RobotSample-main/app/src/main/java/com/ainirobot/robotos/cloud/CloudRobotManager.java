@@ -396,6 +396,31 @@ public class CloudRobotManager {
         return "1.0";
     }
 
+    private com.google.gson.JsonArray buildAvailableMapsArray() {
+        com.google.gson.JsonArray arr = new com.google.gson.JsonArray();
+        try {
+            java.util.List<String> maps = RobotMapManager.getAvailableMapList();
+            if (maps != null) {
+                for (String m : maps) {
+                    if (!TextUtils.isEmpty(m)) arr.add(m.trim());
+                }
+            }
+        } catch (Throwable ignored) {}
+        return arr;
+    }
+
+    public void sendAvailableMapsToCloud() {
+        try {
+            JsonObject json = new JsonObject();
+            json.addProperty("type", "MAP_LIST");
+            json.addProperty("robotId", getRobotId());
+            json.add("availableMaps", buildAvailableMapsArray());
+            sendJson(json.toString());
+        } catch (Throwable t) {
+            Log.e(TAG, "Error sending MAP_LIST: " + t.getMessage());
+        }
+    }
+
     private void sendRegisterMessage() {
         try {
             JsonObject json = new JsonObject();
@@ -406,6 +431,7 @@ public class CloudRobotManager {
             json.addProperty("model", "OrionStar Lucki");
             json.addProperty("battery", 100);
             json.addProperty("appVersion", getAppVersionName());
+            json.add("availableMaps", buildAvailableMapsArray());
 
             sendJson(json.toString());
             Log.i(TAG, "Sent REGISTER request for RobotId: " + getRobotId());
@@ -785,6 +811,9 @@ public class CloudRobotManager {
                         if (cUpper.equals("GET_MAP") || cUpper.equals("REQUEST_MAP") || cUpper.equals("SYNC_MAP") || cUpper.equals("CMD_GET_MAP_DATA")) {
                             uploadStationsToCloud(parameter);
                             uploadCurrentMapToCloud(parameter);
+                            sendAvailableMapsToCloud();
+                        } else if (cUpper.equals("GET_MAP_LIST") || cUpper.equals("SYNC_MAP_LIST")) {
+                            sendAvailableMapsToCloud();
                         } else if (cUpper.equals("GET_STATIONS") || cUpper.equals("SYNC_STATIONS")) {
                             uploadStationsToCloud(parameter);
                         } else if (cUpper.equals("SYNC_ADS")) {
@@ -827,6 +856,23 @@ public class CloudRobotManager {
                             LiveCameraStreamer.getInstance().stop();
                         } else if (cUpper.equals("ELEVATOR_MQTT_CONFIG")) {
                             ElevatorMqttManager.getInstance().applyConfigJson(parameter);
+                        } else if (cUpper.equals("ELEVATOR_FLOOR_CONFIG")) {
+                            try {
+                                com.google.gson.JsonArray arr = new JsonParser().parse(parameter).getAsJsonArray();
+                                java.util.List<RobotMapManager.FloorItem> floorList = new java.util.ArrayList<>();
+                                for (int i = 0; i < arr.size(); i++) {
+                                    JsonObject fo = arr.get(i).getAsJsonObject();
+                                    String fid = fo.has("floorId") ? fo.get("floorId").getAsString() : "1";
+                                    String flabel = fo.has("floorLabel") ? fo.get("floorLabel").getAsString() : ("Tầng " + fid);
+                                    String fmap = fo.has("mapName") ? fo.get("mapName").getAsString() : "";
+                                    String fin = fo.has("insideCabinPoint") ? fo.get("insideCabinPoint").getAsString() : "TrongThangMay";
+                                    String fout = fo.has("outsideWaitingPoint") ? fo.get("outsideWaitingPoint").getAsString() : "ChoThangMay";
+                                    floorList.add(new RobotMapManager.FloorItem(fid, flabel, fmap, fin, fout));
+                                }
+                                if (!floorList.isEmpty()) {
+                                    RobotMapManager.saveFloorConfigs(floorList);
+                                }
+                            } catch (Throwable ignored) {}
                         }
                     }
                     postCommandReceived(command, parameter);

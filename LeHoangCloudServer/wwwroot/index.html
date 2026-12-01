@@ -2533,7 +2533,7 @@
           <div style="display:flex; flex-direction:column; gap:10px;">
             <div>
               <label style="font-size:12px; font-weight:700; color:#334155;">Store / Chi nhánh (storeId)</label>
-              <select id="selElevStore" class="form-control" style="font-size:12.5px;"></select>
+              <select id="selElevStore" class="form-control" onchange="renderElevatorRobotChecklist()" style="font-size:12.5px;"></select>
             </div>
             <div>
               <label style="font-size:12px; font-weight:700; color:#334155;">Mã Cabin (elevatorId)</label>
@@ -2544,8 +2544,20 @@
               <input id="inpElevName" class="form-control" value="Thang Máy 1" placeholder="Thang Máy Sảnh A" style="font-size:12.5px;">
             </div>
             <div>
-              <label style="font-size:12px; font-weight:700; color:#334155;">Danh sách tầng (phân cách dấu phẩy)</label>
-              <input id="inpElevFloors" class="form-control" value="1,2,3" placeholder="G,1,2,5" style="font-size:12.5px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <label style="font-size:12px; font-weight:700; color:#334155; margin:0;">🤖 Chọn Robot sử dụng thang</label>
+                <button class="btn-tool" type="button" onclick="syncRobotMapsForElevator()" style="padding:2px 8px; font-size:11px;">🔄 Lấy Map từ Robot</button>
+              </div>
+              <div id="elevRobotChecks" style="display:flex; flex-direction:column; gap:4px; max-height:130px; overflow-y:auto; padding:6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+                <span style="font-size:11.5px; color:#64748b;">Đang tải danh sách robot...</span>
+              </div>
+            </div>
+            <div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <label style="font-size:12px; font-weight:700; color:#334155; margin:0;">🗺️ Gán Bản Đồ Robot Vào Tầng</label>
+                <button class="btn-tool" type="button" onclick="addElevatorFloorRow()" style="padding:2px 8px; font-size:11.5px;">➕ Thêm Tầng</button>
+              </div>
+              <div id="elevFloorRows" style="display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto;"></div>
             </div>
             <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
               <input type="checkbox" id="chkElevSim" checked> Bật Bộ gọi thang giả lập tích hợp (Simulator v1)
@@ -7618,6 +7630,129 @@
     // ==========================================
     // ELEVATOR & MQTT BINDING UI (RULE v1.0)
     // ==========================================
+    let availableCloudMaps = [];
+    let currentElevatorsData = null;
+
+    function getMergedElevatorMaps() {
+      const storeId = document.getElementById("selElevStore")?.value || "";
+      const checkedIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+      const allBots = (typeof fleetData !== "undefined" && fleetData.robots) ? fleetData.robots : [];
+      let targetBots = checkedIds.length > 0
+        ? allBots.filter(b => checkedIds.includes(b.id))
+        : (storeId ? allBots.filter(b => b.siteId === storeId) : allBots);
+      if (targetBots.length === 0) targetBots = allBots;
+
+      const seen = new Set();
+      const result = [];
+      const addMap = (m) => {
+        const clean = (m || "").trim();
+        if (!clean || clean.includes("Mặc định")) return;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(clean);
+        }
+      };
+      targetBots.forEach(b => {
+        (b.availableMaps || []).forEach(addMap);
+        if (b.assignedMap) addMap(b.assignedMap);
+      });
+      (availableCloudMaps || []).forEach(addMap);
+      return result;
+    }
+
+    function buildElevatorMapOptionsHtml(selectedMap = "") {
+      const maps = getMergedElevatorMaps();
+      const opts = ['<option value="">-- Chọn bản đồ --</option>']
+        .concat(maps.map(mp => `<option value="${mp}" ${mp === selectedMap ? "selected" : ""}>🗺️ ${mp}</option>`));
+      if (selectedMap && !maps.some(m => m.toLowerCase() === selectedMap.toLowerCase())) {
+        opts.push(`<option value="${selectedMap}" selected>🗺️ ${selectedMap}</option>`);
+      }
+      return opts.join("");
+    }
+
+    function refreshElevatorFloorMapOptions() {
+      document.querySelectorAll("#elevFloorRows select.ef-map").forEach(sel => {
+        const cur = sel.value;
+        sel.innerHTML = buildElevatorMapOptionsHtml(cur);
+        if (cur) sel.value = cur;
+      });
+    }
+
+    function renderElevatorRobotChecklist(preselectedIds = null) {
+      const box = document.getElementById("elevRobotChecks");
+      if (!box) return;
+      const storeId = document.getElementById("selElevStore")?.value || "";
+      const allBots = (typeof fleetData !== "undefined" && fleetData.robots) ? fleetData.robots : [];
+      let bots = storeId ? allBots.filter(b => b.siteId === storeId) : allBots;
+      if (bots.length === 0) bots = allBots;
+
+      const prevChecked = preselectedIds
+        ? new Set(preselectedIds.map(x => x.toLowerCase()))
+        : new Set(Array.from(box.querySelectorAll("input.elev-bot-chk:checked")).map(c => c.value.toLowerCase()));
+
+      if (bots.length === 0) {
+        box.innerHTML = `<span style="font-size:11.5px; color:#64748b;">Chưa có robot nào kết nối vào Cloud.</span>`;
+        refreshElevatorFloorMapOptions();
+        return;
+      }
+
+      const autoCheckSingle = !preselectedIds && prevChecked.size === 0 && bots.length === 1;
+      box.innerHTML = bots.map(b => {
+        const isChecked = autoCheckSingle || prevChecked.has(b.id.toLowerCase());
+        const botMapCount = new Set([...(b.availableMaps || []), ...(b.assignedMap && !b.assignedMap.includes("Mặc định") ? [b.assignedMap] : [])]).size;
+        const isOnline = (b.status || "").toLowerCase() === "online";
+        return `
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 6px; border-radius:6px; background:#fff; border:1px solid #e2e8f0; cursor:pointer; font-size:12px;">
+            <span style="display:flex; align-items:center; gap:6px;">
+              <input type="checkbox" class="elev-bot-chk" value="${b.id}" ${isChecked ? "checked" : ""} onchange="refreshElevatorFloorMapOptions()">
+              <b>🤖 ${b.name}</b> <span style="color:#64748b; font-size:11px;">(${b.id})</span>
+            </span>
+            <span style="font-size:10.5px; color:${isOnline ? '#059669' : '#64748b'}; font-weight:600;">${isOnline ? '● Online' : '○ Offline'} • ${botMapCount} map</span>
+          </label>
+        `;
+      }).join("");
+      refreshElevatorFloorMapOptions();
+    }
+
+    function addElevatorFloorRow(m = {}) {
+      const box = document.getElementById("elevFloorRows");
+      if (!box) return;
+      const floorId = m.floorId || String(box.children.length + 1);
+      const floorLabel = m.floorLabel || (floorId === "G" ? "Tầng G" : `Tầng ${floorId}`);
+      const mapName = m.mapName || "";
+      const outsidePt = m.outsideWaitingPoint || "ChoThangMay";
+      const insidePt = m.insideCabinPoint || "TrongThangMay";
+
+      const row = document.createElement("div");
+      row.className = "elev-floor-row";
+      row.style.cssText = "background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px; display:flex; flex-direction:column; gap:5px;";
+      row.innerHTML = `
+        <div style="display:grid; grid-template-columns:68px 1fr 28px; gap:5px; align-items:center;">
+          <input class="form-control ef-id" value="${floorId}" placeholder="G,1,2" title="Mã tầng (floorId)" style="font-size:12px; padding:4px 6px;">
+          <input class="form-control ef-label" value="${floorLabel}" placeholder="Tầng 2" title="Tên tầng hiển thị" style="font-size:12px; padding:4px 6px;">
+          <button type="button" class="btn-tool" onclick="this.closest('.elev-floor-row').remove()" style="padding:2px; color:#dc2626;" title="Xóa tầng">✕</button>
+        </div>
+        <select class="form-control ef-map" style="font-size:12px; padding:4px 6px;">${buildElevatorMapOptionsHtml(mapName)}</select>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+          <input class="form-control ef-out" value="${outsidePt}" placeholder="ChoThangMay" title="Điểm chờ ngoài cửa" style="font-size:11px; padding:3px 6px;">
+          <input class="form-control ef-in" value="${insidePt}" placeholder="TrongThangMay" title="Điểm trong cabin" style="font-size:11px; padding:3px 6px;">
+        </div>
+      `;
+      box.appendChild(row);
+    }
+
+    function ensureDefaultElevatorFloorRows() {
+      const box = document.getElementById("elevFloorRows");
+      const maps = getMergedElevatorMaps();
+      if (box && box.children.length === 0) {
+        addElevatorFloorRow({ floorId: "G", floorLabel: "Tầng G", mapName: maps[0] || "" });
+        addElevatorFloorRow({ floorId: "2", floorLabel: "Tầng 2", mapName: maps[1] || maps[0] || "" });
+      } else {
+        refreshElevatorFloorMapOptions();
+      }
+    }
+
     async function fetchElevators() {
       const selStore = document.getElementById("selElevStore");
       const scope = getUserScope();
@@ -7633,10 +7768,38 @@
         const res = await fetch(`/api/fleet/elevators${siteVal ? "?siteId=" + encodeURIComponent(siteVal) : ""}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        currentElevatorsData = data;
+        availableCloudMaps = data.maps || [];
+        renderElevatorRobotChecklist();
+        ensureDefaultElevatorFloorRows();
         renderElevatorsList(data);
       } catch (e) {
         if (container) container.innerHTML = `<div class="panel-card" style="padding:20px; color:#ef4444;">Lỗi tải thang máy: ${e.message}</div>`;
       }
+    }
+
+    function editElevatorConfig(storeId, elevatorId) {
+      const el = (currentElevatorsData?.elevators || []).find(x => x.storeId === storeId && x.elevatorId === elevatorId);
+      if (!el) return;
+      const selStore = document.getElementById("selElevStore");
+      if (selStore) {
+        const matchOpt = Array.from(selStore.options).find(o => o.value.toLowerCase() === el.storeId.toLowerCase() || o.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') === el.storeId.toLowerCase());
+        if (matchOpt) selStore.value = matchOpt.value;
+      }
+      document.getElementById("inpElevId").value = el.elevatorId;
+      document.getElementById("inpElevName").value = el.name || el.elevatorId;
+      document.getElementById("chkElevSim").checked = !!el.useSimulator;
+      const boundIds = (currentElevatorsData?.bindings || [])
+        .filter(b => b.storeId === el.storeId && b.elevatorId === el.elevatorId && b.enabled)
+        .map(b => b.rawRobotId || b.robotId);
+      renderElevatorRobotChecklist(boundIds);
+      const box = document.getElementById("elevFloorRows");
+      if (box) {
+        box.innerHTML = "";
+        (el.floorMappings || []).forEach(m => addElevatorFloorRow(m));
+        if (box.children.length === 0) ensureDefaultElevatorFloorRows();
+      }
+      showToast(`✏️ Đang chỉnh sửa cabin ${el.elevatorId}`);
     }
 
     function renderElevatorsList(data) {
@@ -7659,6 +7822,10 @@
           ? `<span style="padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:700; background:${rt.controllerStatus === 'READY' ? '#dcfce7' : rt.controllerStatus === 'RECOVERY' ? '#fee2e2' : '#fef3c7'}; color:${rt.controllerStatus === 'READY' ? '#166534' : rt.controllerStatus === 'RECOVERY' ? '#991b1b' : '#92400e'};">${rt.controllerStatus} • Tầng ${rt.currentFloor} • Cửa ${rt.doorState}</span>`
           : `<span style="padding:3px 8px; border-radius:6px; font-size:11.5px; background:#f1f5f9; color:#64748b;">Chờ bộ gọi thang</span>`;
 
+        const floorBadges = (el.floorMappings && el.floorMappings.length > 0 ? el.floorMappings : (el.floors || []).map(f => ({ floorId: f, mapName: "" })))
+          .map(m => `<span style="display:inline-flex; align-items:center; gap:4px; padding:2px 8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; font-size:11px; color:#1e40af; font-weight:600;">🏢 Tầng ${m.floorId} ➔ ${m.mapName || 'Chưa gán map'}</span>`)
+          .join(" ");
+
         const botChecks = visibleBots.map(b => {
           const bound = elBindings.find(x => x.rawRobotId.toLowerCase() === b.id.toLowerCase() || x.robotId.toLowerCase() === b.id.toLowerCase().replace(/[^a-z0-9_-]/g, '-'));
           const isOn = bound && bound.enabled;
@@ -7675,17 +7842,20 @@
 
         return `
           <div class="panel-card" style="padding:14px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
               <div>
                 <div style="font-size:15px; font-weight:800; color:#0f172a;">🛗 ${el.name} <span style="font-size:12px; color:#64748b;">(${el.storeId} / ${el.elevatorId})</span></div>
-                <div style="font-size:11.5px; color:#64748b; margin-top:2px;">Tầng: <b>${(el.floors || []).join(", ")}</b> • Controller User: <code>${el.controllerUsername}</code> / Pass: <code>${el.controllerPassword}</code></div>
+                <div style="font-size:11.5px; color:#64748b; margin-top:2px;">Controller User: <code>${el.controllerUsername}</code> / Pass: <code>${el.controllerPassword}</code></div>
               </div>
-              <div style="display:flex; gap:6px; align-items:center;">
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                 ${statusBadge}
+                <button class="btn-tool" onclick="editElevatorConfig('${el.storeId}', '${el.elevatorId}')" style="font-size:11.5px;">✏️ Sửa</button>
+                <button class="btn-tool" onclick="syncElevatorFloors('${el.storeId}', '${el.elevatorId}')" style="font-size:11.5px; color:#0284c7; font-weight:700;">📲 Đồng bộ Tầng</button>
                 ${rt && rt.controllerStatus === 'RECOVERY' ? `<button class="btn-tool" onclick="recoverElevator('${el.storeId}', '${el.elevatorId}')" style="color:#dc2626; font-weight:700;">🛠️ Giải phóng RECOVERY</button>` : ''}
                 <button class="btn-tool" onclick="deleteElevator('${el.storeId}', '${el.elevatorId}')" style="color:#dc2626;">🗑️</button>
               </div>
             </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">${floorBadges}</div>
             <div style="display:flex; flex-direction:column; gap:6px;">${botChecks || '<span style="font-size:12px; color:#64748b;">Chưa có robot nào trong chi nhánh.</span>'}</div>
           </div>
         `;
@@ -7696,17 +7866,55 @@
       const storeId = document.getElementById("selElevStore")?.value || "site-default";
       const elevatorId = document.getElementById("inpElevId")?.value || "lift-01";
       const name = document.getElementById("inpElevName")?.value || elevatorId;
-      const floorsRaw = document.getElementById("inpElevFloors")?.value || "1,2";
       const useSimulator = document.getElementById("chkElevSim")?.checked ?? true;
-      const floors = floorsRaw.split(",").map(s => s.trim()).filter(Boolean);
+      const floorMappings = Array.from(document.querySelectorAll("#elevFloorRows .elev-floor-row")).map(row => ({
+        floorId: row.querySelector(".ef-id")?.value?.trim() || "",
+        floorLabel: row.querySelector(".ef-label")?.value?.trim() || "",
+        mapName: row.querySelector(".ef-map")?.value?.trim() || "",
+        outsideWaitingPoint: row.querySelector(".ef-out")?.value?.trim() || "ChoThangMay",
+        insideCabinPoint: row.querySelector(".ef-in")?.value?.trim() || "TrongThangMay"
+      })).filter(m => m.floorId);
+      const floors = floorMappings.map(m => m.floorId);
+
       const res = await fetch("/api/fleet/elevators", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ storeId, elevatorId, name, floors, enabled: true, useSimulator })
+        body: JSON.stringify({ storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator })
       });
       const data = await res.json();
-      showToast(data.success ? "🛗 Đã lưu cấu hình cabin thang máy!" : ("❌ " + data.message));
+      const checkedBotIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+      if (data.success && checkedBotIds.length > 0) {
+        await fetch("/api/fleet/elevators/bindings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ storeId, elevatorId, robotIds: checkedBotIds, enabled: true })
+        });
+        await fetch(`/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/sync-floors`, { method: "POST" });
+      }
+      showToast(data.success ? "🛗 Đã lưu cấu hình thang máy, binding robot & gán map theo tầng!" : ("❌ " + data.message));
       fetchElevators();
+    }
+
+    async function syncRobotMapsForElevator() {
+      const storeId = document.getElementById("selElevStore")?.value || "";
+      const robotIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+      const res = await fetch("/api/fleet/elevators/sync-robot-maps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storeId, robotIds })
+      });
+      const data = await res.json();
+      showToast(data.sent > 0 ? `🔄 Đã yêu cầu ${data.sent} robot gửi danh sách bản đồ...` : "⚠️ Không có robot nào đang Online để lấy map.");
+      setTimeout(async () => {
+        if (typeof fetchFleetData === "function") await fetchFleetData();
+        await fetchElevators();
+      }, 900);
+    }
+
+    async function syncElevatorFloors(storeId, elevatorId) {
+      const res = await fetch(`/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/sync-floors`, { method: "POST" });
+      const data = await res.json();
+      showToast(data.message || "Đã đồng bộ cấu hình tầng xuống robot");
     }
 
     async function toggleRobotElevatorBinding(storeId, elevatorId, robotId, enabled) {
