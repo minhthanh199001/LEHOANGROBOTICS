@@ -1,0 +1,579 @@
+diff --git a/Controllers/FleetApiController.cs b/Controllers/FleetApiController.cs
+index f812c3d..60f435d 100644
+--- a/Controllers/FleetApiController.cs
++++ b/Controllers/FleetApiController.cs
+@@ -1428,6 +1428,33 @@ public class FleetApiController : ControllerBase
+         return Conflict(new { code, error });
+     }
+ 
++    public sealed record B24mBenchPulseRequest(int Channel, string ArmCode);
++
++    [Authorize(Roles = "SuperAdmin,Admin,SiteManager")]
++    [HttpPost("elevators/{storeId}/{elevatorId}/bench-pulse")]
++    public async Task<IActionResult> RequestB24mBenchPulse(string storeId, string elevatorId,
++        [FromBody] B24mBenchPulseRequest request)
++    {
++        if (!CanManageElevatorStore(storeId)) return Forbid();
++        if (request == null) return BadRequest(new { error = "Thiếu thông tin yêu cầu thử ngõ ra." });
++
++        var (commandId, code) = await _mqttBroker.RequestB24mBenchPulseAsync(
++            storeId, elevatorId, request.Channel, request.ArmCode);
++        if (commandId != null) return Accepted(new { success = true, commandId });
++
++        return code switch
++        {
++            "INVALID_CHANNEL" => BadRequest(new { code, error = "Kênh DO phải từ 1 đến 24." }),
++            "INVALID_ARM_CODE" => BadRequest(new { code, error = "Mã thử phải có đúng 6 chữ số." }),
++            "CHANNEL_NOT_MAPPED" => BadRequest(new { code, error = "Kênh DO này không thuộc tầng đã cấu hình." }),
++            "CABIN_NOT_FOUND" => NotFound(new { code, error = "Không tìm thấy cabin trong chi nhánh này." }),
++            "BENCH_NOT_ARMED" => Conflict(new { code, error = "B24M chưa sẵn sàng thử trên bàn. Bật chế độ thử và tạo mã trên USB." }),
++            "BENCH_COMMAND_PENDING" => Conflict(new { code, error = "B24M đang chờ kết quả thử trước. Kiểm tra trạng thái thiết bị." }),
++            "BENCH_DELIVERY_UNCERTAIN" => StatusCode(503, new { code, error = "Chưa xác nhận được yêu cầu thử. Kiểm tra thiết bị trước khi thử lại." }),
++            _ => Conflict(new { code, error = "B24M chưa kết nối đúng cabin hoặc chưa sẵn sàng thử." })
++        };
++    }
++
+     private bool CanManageElevatorStore(string storeId)
+     {
+         if (!(User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("SiteManager")))
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index b83b5d6..27aa9d5 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -32,6 +32,11 @@ public class MqttBrokerService
+     private const string ServerSenderId = "LeHoangCloudServer";
+     private const string BindingRequestKind = "binding-request";
+     private const string BindingsKind = "bindings";
++    private const string BenchPulseKind = "bench-pulse";
++    private static readonly TimeSpan s_benchPulseLifetime = TimeSpan.FromSeconds(7);
++    // Firmware expires a request after seven seconds and runs a one-second pulse.
++    // Include two seconds of clock skew and additional settling time before retry.
++    private static readonly TimeSpan s_benchRecoveryDelay = TimeSpan.FromSeconds(12);
+     private const int MaxB24mRobots = 8;
+     private static readonly object s_clientSessionKey = new();
+     private static readonly Regex s_mqttId = new(@"\A[a-z0-9][a-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant);
+@@ -39,9 +44,12 @@ public class MqttBrokerService
+         { "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'" };
+ 
+     private sealed record B24mBindingRequest(string ControllerSessionId, string MessageId);
++    private sealed record B24mBenchPulse(string CommandId, string ControllerSessionId, DateTimeOffset ExpiresAt,
++        long CreatedTimestamp, uint ArmedStateSeq);
+     private sealed record B24mStatus(string StoreId, string ElevatorId, string ModuleId, bool Online,
+         string ControllerSessionId, uint StateSeq, string? CurrentFloor, string DoorState, bool? CarStopped,
+-        string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8, DateTimeOffset UpdatedAt);
++        string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8,
++        bool? BenchMode, bool? BenchArmed, string? BenchAckId, string? BenchResult, DateTimeOffset UpdatedAt);
+ 
+     // Track connected client sessions for ACL lookup & instant revocation
+     private sealed class MqttClientSessionInfo
+@@ -56,6 +64,8 @@ public class MqttBrokerService
+         public bool IsB24m => B24mCredentialStamp != null;
+         public volatile B24mBindingRequest? BindingRequest;
+         public volatile B24mStatus? Status;
++        public readonly object BenchLock = new();
++        public B24mBenchPulse? PendingBenchPulse;
+     }
+ 
+     private readonly ConcurrentDictionary<string, MqttClientSessionInfo> _sessions = new(StringComparer.OrdinalIgnoreCase);
+@@ -174,9 +184,9 @@ public class MqttBrokerService
+             }
+ 
+             if (TryParseElevatorTopic(topic, out var configStore, out var configElevator, out var configKind, out _) &&
+-                configKind is BindingRequestKind or BindingsKind)
++                configKind is BindingRequestKind or BindingsKind or BenchPulseKind)
+             {
+-                bool allowedConfig = configKind == BindingsKind &&
++                bool allowedConfig = (configKind is BindingsKind or BenchPulseKind) &&
+                     args.TopicFilter?.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce &&
+                     InScope(session, configStore, configElevator) &&
+                     IsAuthorizedB24m(session, FindCabin(configStore, configElevator));
+@@ -286,7 +296,7 @@ public class MqttBrokerService
+                 return;
+             }
+ 
+-            if (subKind is BindingRequestKind or BindingsKind)
++            if (subKind is BindingRequestKind or BindingsKind or BenchPulseKind)
+             {
+                 // Consume validated requests here. Only broker-injected replies may use the response topic.
+                 args.ProcessPublish = false;
+@@ -365,6 +375,15 @@ public class MqttBrokerService
+                     IsAuthorizedB24m(session, FindCabin(storeId, elevatorId)) &&
+                     MatchesB24mBindingResponse(args.ApplicationMessage.PayloadSegment, session);
+             }
++            else if (subKind == BenchPulseKind)
++            {
++                args.AcceptEnqueue = args.SenderClientId == ServerSenderId &&
++                    !args.ApplicationMessage.Retain &&
++                    args.ApplicationMessage.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce &&
++                    session != null && InScope(session, storeId, elevatorId) &&
++                    IsAuthorizedB24m(session, FindCabin(storeId, elevatorId)) &&
++                    MatchesB24mBenchPulse(args.ApplicationMessage.PayloadSegment, session);
++            }
+             else if (subKind == "up" && session != null)
+             {
+                 var cabin = FindCabin(storeId, elevatorId);
+@@ -397,7 +416,7 @@ public class MqttBrokerService
+             subKind = parts[7];
+             return true;
+         }
+-        if (parts.Length == 9 && parts[7] == "config" && (parts[8] is BindingRequestKind or BindingsKind) &&
++        if (parts.Length == 9 && parts[7] == "config" && (parts[8] is BindingRequestKind or BindingsKind or BenchPulseKind) &&
+             s_mqttId.IsMatch(storeId) && s_mqttId.IsMatch(elevatorId) &&
+             topic == $"lh/elevator/v1/stores/{storeId}/elevators/{elevatorId}/config/{parts[8]}")
+         {
+@@ -618,9 +637,6 @@ public class MqttBrokerService
+                 floor.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                 return false;
+ 
+-            var previous = session.Status;
+-            if (previous != null && seq <= previous.StateSeq)
+-                return false;
+             var doorState = ReadString(root, "doorState");
+             var controllerStatus = ReadString(root, "controllerStatus");
+             var faultCode = ReadString(root, "faultCode");
+@@ -634,11 +650,25 @@ public class MqttBrokerService
+                 !IsFresh(stamp, now, 6))
+                 return false;
+ 
+-            session.Status = new B24mStatus(session.StoreId, session.ElevatorId, session.ClientId, true,
++            var benchAckId = ReadString(root, "benchAckId");
++            var benchResult = ReadString(root, "benchResult");
++            var status = new B24mStatus(session.StoreId, session.ElevatorId, session.ClientId, true,
+                 request.ControllerSessionId, seq, currentFloor, doorState,
+                 stopped.ValueKind == JsonValueKind.Null ? null : stopped.GetBoolean(),
+                 controllerStatus, faultCode, ReadB24mRfidDecimal(root), ReadOptionalBoolean(root, "doorInput8"),
++                ReadOptionalBoolean(root, "benchMode"), ReadOptionalBoolean(root, "benchArmed"),
++                IsCanonicalUuid(benchAckId) ? benchAckId : null,
++                benchResult is "PULSING" or "DONE" or "REJECTED" ? benchResult : null,
+                 stamp > now ? now : stamp);
++            lock (session.BenchLock)
++            {
++                if (session.Status is { } previous && seq <= previous.StateSeq)
++                    return false;
++                session.Status = status;
++                if (session.PendingBenchPulse is { } pending && status.BenchAckId == pending.CommandId &&
++                    status.BenchResult is "DONE" or "REJECTED")
++                    session.PendingBenchPulse = null;
++            }
+             return true;
+         }
+         catch (JsonException)
+@@ -658,6 +688,113 @@ public class MqttBrokerService
+             .Where(status => status != null && now - status.UpdatedAt <= TimeSpan.FromSeconds(6)).ToArray();
+     }
+ 
++    private static bool IsBenchArmed(MqttClientSessionInfo session, DateTimeOffset now) =>
++        session.Status is { BenchMode: true, BenchArmed: true } status &&
++        session.BindingRequest is { } binding && status.ControllerSessionId == binding.ControllerSessionId &&
++        IsFresh(status.UpdatedAt, now, 6);
++
++    private static bool MatchesB24mBenchPulse(ArraySegment<byte> payload, MqttClientSessionInfo session)
++    {
++        if (payload.Array == null || payload.Count is < 1 or > 1024) return false;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory());
++            var message = doc.RootElement;
++            if (message.ValueKind != JsonValueKind.Object || ReadString(message, "type") != "BENCH_PULSE" ||
++                ReadString(message, "moduleId") != session.ClientId ||
++                ReadString(message, "storeId") != session.StoreId || ReadString(message, "elevatorId") != session.ElevatorId)
++                return false;
++            lock (session.BenchLock)
++            {
++                var now = DateTimeOffset.UtcNow;
++                return session.PendingBenchPulse is { } pending && now < pending.ExpiresAt &&
++                    System.Diagnostics.Stopwatch.GetElapsedTime(pending.CreatedTimestamp) < s_benchPulseLifetime &&
++                    IsBenchArmed(session, now) && ReadString(message, "msgId") == pending.CommandId &&
++                    ReadString(message, "controllerSessionId") == pending.ControllerSessionId;
++            }
++        }
++        catch (JsonException)
++        {
++            return false;
++        }
++    }
++
++    public async Task<(string? commandId, string? error)> RequestB24mBenchPulseAsync(
++        string storeId, string elevatorId, int channel, string armCode)
++    {
++        if (channel is < 1 or > 24)
++            return (null, "INVALID_CHANNEL");
++        if (armCode is not { Length: 6 } || armCode.Any(ch => ch is < '0' or > '9'))
++            return (null, "INVALID_ARM_CODE");
++
++        var cabin = FindCabin(storeId, elevatorId);
++        if (cabin == null)
++            return (null, "CABIN_NOT_FOUND");
++        if (channel != 24 && !cabin.Floors.Contains(channel.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal))
++            return (null, "CHANNEL_NOT_MAPPED");
++        if (!UsesPhysicalB24m(cabin) || !_sessions.TryGetValue(cabin.ControllerModuleId!, out var session) ||
++            !InScope(session, cabin.StoreId, cabin.ElevatorId) || !IsAuthorizedB24m(session, cabin))
++            return (null, "BENCH_UNAVAILABLE");
++        if (_mqttServer is not { IsStarted: true } server)
++            return (null, "BENCH_UNAVAILABLE");
++
++        B24mBenchPulse pending;
++        DateTimeOffset created;
++        lock (session.BenchLock)
++        {
++            created = DateTimeOffset.UtcNow;
++            if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session))
++                return (null, "BENCH_UNAVAILABLE");
++            bool armed = IsBenchArmed(session, created);
++            if (session.PendingBenchPulse is { } previous &&
++                (!armed || session.Status is not { } latest || latest.StateSeq <= previous.ArmedStateSeq ||
++                 latest.UpdatedAt < previous.ExpiresAt ||
++                 System.Diagnostics.Stopwatch.GetElapsedTime(previous.CreatedTimestamp) < s_benchRecoveryDelay))
++                return (null, "BENCH_COMMAND_PENDING");
++            if (!armed || session.BindingRequest is not { } binding)
++                return (null, "BENCH_NOT_ARMED");
++            pending = new B24mBenchPulse(Guid.NewGuid().ToString("D"), binding.ControllerSessionId,
++                created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), session.Status!.StateSeq);
++            session.PendingBenchPulse = pending;
++        }
++
++        try
++        {
++            var payload = JsonSerializer.Serialize(new
++            {
++                v = 1,
++                type = "BENCH_PULSE",
++                msgId = pending.CommandId,
++                ts = created.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
++                storeId = session.StoreId,
++                elevatorId = session.ElevatorId,
++                moduleId = session.ClientId,
++                controllerSessionId = pending.ControllerSessionId,
++                channel,
++                armCode
++            });
++            var message = new MqttApplicationMessageBuilder()
++                .WithTopic($"lh/elevator/v1/stores/{session.StoreId}/elevators/{session.ElevatorId}/config/{BenchPulseKind}")
++                .WithPayload(payload)
++                .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
++                .WithRetainFlag(false)
++                .Build();
++            await server.InjectApplicationMessage(new InjectedMqttApplicationMessage(message)
++            {
++                SenderClientId = ServerSenderId
++            });
++            return (pending.CommandId, null);
++        }
++        catch
++        {
++            // Delivery can be ambiguous after injection starts. Keep the pending request
++            // until a terminal device state or a fresh armed state after the recovery window.
++            _logger.LogWarning("B24M bench pulse delivery uncertain for {StoreId}/{ElevatorId}",
++                session.StoreId, session.ElevatorId);
++            return (null, "BENCH_DELIVERY_UNCERTAIN");
++        }
++    }
++
+     public async Task RefreshB24mBindingsAsync(string storeId, string elevatorId)
+     {
+         if (_mqttServer is not { IsStarted: true } server)
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 7309fa9..7d2ec82 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -3089,7 +3089,10 @@
+     });
+ 
+     function switchMainView(viewName) {
+-      if (currentMainView === 'elevators' && viewName !== 'elevators') stopElevatorStatusPolling();
++      if (currentMainView === 'elevators' && viewName !== 'elevators') {
++        stopElevatorStatusPolling();
++        updateB24mBadges([], true);
++      }
+       currentMainView = viewName;
+       const adminMenu = document.getElementById("adminDropdownMenu");
+       if (adminMenu) adminMenu.style.display = "none";
+@@ -8015,7 +8018,7 @@
+ 
+       container.querySelectorAll(".b24m-pair-form").forEach((form, index) => {
+         const elevator = elevators[index];
+-        bindB24mCalibTest(form.closest(".panel-card"), elevator);
++        bindB24mBenchTest(form.closest(".panel-card"), elevator);
+         bindB24mPairingForm(form, elevator, elevators, data);
+       });
+     }
+@@ -8067,17 +8070,32 @@
+             <dt>Tầng RFID hiện tại</dt><dd class="b24m-calib-rfid-floor" style="margin:0;">—</dd>
+             <dt>RFID DEC gần nhất</dt><dd class="b24m-calib-rfid-dec" style="margin:0; font-family:monospace; overflow-wrap:anywhere;">—</dd>
+             <dt>Cảm biến cửa IN8</dt><dd class="b24m-calib-door" style="margin:0;">—</dd>
++            <dt>Bộ điều khiển</dt><dd class="b24m-calib-controller" style="margin:0;">—</dd>
+           </dl>
+-          <p style="border-top:1px solid #e2e8f0; padding-top:8px; margin:0 0 6px;"><b>Mô phỏng trong trình duyệt</b> · Xung ảo 1 giây</p>
+-          <label for="b24m-calib-floor-${index}" style="display:block; font-weight:600; margin-bottom:4px;">Tầng đã cấu hình</label>
+-          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+-            <select id="b24m-calib-floor-${index}" class="form-control b24m-calib-floor-select" style="width:180px; font-size:12px;">
+-              <option value="">Chọn tầng</option>
+-            </select>
+-            <button class="btn-tool b24m-calib-floor-test" type="button" disabled>Gọi tầng ảo</button>
+-            <button class="btn-tool b24m-calib-door-test" type="button">Mở cửa ảo · DO24</button>
++          <p class="b24m-bench-unavailable" style="border-top:1px solid #e2e8f0; padding-top:8px; margin:0; color:#475569;">Kiểm tra ngõ ra chỉ khả dụng ở chế độ bàn thử</p>
++          <div class="b24m-bench-controls" hidden style="border-top:1px solid #e2e8f0; padding-top:8px;">
++            <p style="margin:0 0 4px;"><b>Kiểm tra ngõ ra bàn thử</b> · <span class="b24m-bench-ready-status"></span></p>
++            <p id="b24m-bench-code-hint-${index}" style="margin:0 0 6px; color:#475569;">Nhập <code>arm bench</code> qua Serial trên B24M để lấy mã 6 chữ số.</p>
++            <label style="display:flex; align-items:center; gap:6px; margin-bottom:6px;">
++              <input class="b24m-bench-confirm" type="checkbox" disabled>
++              Tôi xác nhận đã tách ngõ ra khỏi tủ thang và kiểm tra tải bàn thử.
++            </label>
++            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:end;">
++              <div>
++                <label for="b24m-bench-code-${index}" style="display:block; font-weight:600; margin-bottom:4px;">Mã bàn thử</label>
++                <input id="b24m-bench-code-${index}" class="form-control b24m-bench-code" type="password" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false" aria-describedby="b24m-bench-code-hint-${index}" disabled style="width:110px; font-size:12px;">
++              </div>
++              <div>
++                <label for="b24m-bench-floor-${index}" style="display:block; font-weight:600; margin-bottom:4px;">Tầng đã cấu hình</label>
++                <select id="b24m-bench-floor-${index}" class="form-control b24m-bench-floor-select" style="width:150px; font-size:12px;">
++                  <option value="">Chọn tầng</option>
++                </select>
++              </div>
++              <button class="btn-tool b24m-bench-floor-test" type="button" disabled>Test DO tầng</button>
++              <button class="btn-tool b24m-bench-door-test" type="button" disabled>Test DO24 cửa</button>
++            </div>
++            <p class="b24m-bench-result" role="status" style="margin:6px 0 0; font-weight:600;"></p>
+           </div>
+-          <p class="b24m-calib-test-result" role="status" style="margin:6px 0 0; font-weight:600;">Ngõ ra ảo đang tắt.</p>
+         </details>
+       `;
+     }
+@@ -8087,58 +8105,172 @@
+       return /^(?:[1-9]|1[0-9]|2[0-3])$/.test(code) ? code : "";
+     }
+ 
+-    function bindB24mCalibTest(card, elevator) {
+-      const panel = card.querySelector(".b24m-calib-test");
+-      const floorSelect = panel.querySelector(".b24m-calib-floor-select");
+-      const floorButton = panel.querySelector(".b24m-calib-floor-test");
+-      const doorButton = panel.querySelector(".b24m-calib-door-test");
+-      const result = panel.querySelector(".b24m-calib-test-result");
+-      const floors = new Map();
++    const b24mBenchViews = new WeakMap();
++    const b24mBenchOperations = new Map();
++    const b24mBenchCodePattern = /^[0-9]{6}$/;
++    const b24mBenchCommandPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
++
++    function b24mControllerStatusText(status) {
++      switch (status) {
++        case "READY": return "Sẵn sàng";
++        case "BUSY": return "Đang bận";
++        case "NOT_READY": return "Chưa sẵn sàng";
++        case "ERROR": return "Lỗi";
++        case "RECOVERY": return "Cần khôi phục";
++        default: return "Chưa rõ";
++      }
++    }
++
++    function b24mBenchKey(elevator) {
++      return elevator.controllerModuleId
++        ? JSON.stringify([elevator.storeId, elevator.elevatorId, elevator.controllerModuleId])
++        : "";
++    }
++
++    function b24mBenchOperationPending(operation) {
++      return !!operation && ["submitting", "waiting", "pulsing", "uncertain"].includes(operation.phase);
++    }
++
++    function refreshB24mBenchView(view) {
++      const key = b24mBenchKey(view.elevator);
++      const state = view.state;
++      const enabled = !!key && state?.benchMode === true;
++      const armed = enabled && canPollElevators() && performance.now() - view.receivedAt <= 6000 &&
++        state.benchArmed === true && b24mBenchCommandPattern.test(state.controllerSessionId);
++      const operation = b24mBenchOperations.get(key);
++
++      if (enabled && b24mBenchOperationPending(operation)) {
++        if (state.controllerSessionId !== operation.sessionId) {
++          operation.phase = "session-changed";
++          operation.message = "B24M đã sang phiên mới. Kiểm tra tải để xác nhận kết quả lệnh trước.";
++        } else if (operation.id && state.benchAckId === operation.id) {
++          if (state.benchResult === "PULSING") {
++            operation.phase = "pulsing";
++            operation.message = "B24M báo DO" + operation.channel + " đang bật.";
++          } else if (state.benchResult === "DONE") {
++            operation.phase = "done";
++            operation.message = "B24M xác nhận xung DO" + operation.channel + " đã kết thúc.";
++          } else if (state.benchResult === "REJECTED") {
++            operation.phase = "rejected";
++            operation.message = "B24M từ chối xung DO" + operation.channel + ".";
++          }
++        }
++      }
+ 
++      const busy = b24mBenchOperationPending(operation);
++      if (view.moduleKey !== key || view.sessionId !== state?.controllerSessionId) {
++        view.code.value = "";
++        view.confirm.checked = false;
++        view.moduleKey = key;
++        view.sessionId = state?.controllerSessionId;
++      }
++      const ready = armed && !busy;
++      const canSend = ready && view.confirm.checked && b24mBenchCodePattern.test(view.code.value);
++      view.section.hidden = !enabled;
++      view.unavailable.hidden = enabled;
++      view.ready.textContent = armed ? "Đã cấp mã bàn thử" : "Chưa cấp mã bàn thử";
++      view.code.disabled = !ready;
++      view.confirm.disabled = !ready;
++      view.floor.disabled = view.floors.size === 0 || busy;
++      view.floorButton.disabled = !canSend || !view.floors.has(view.floor.value);
++      view.doorButton.disabled = !canSend;
++      view.result.textContent = operation?.message || "";
++    }
++
++    async function submitB24mBenchPulse(view, channel) {
++      refreshB24mBenchView(view);
++      const allowed = channel === 24 || view.floors.has(String(channel));
++      const key = b24mBenchKey(view.elevator);
++      const state = view.state;
++      const code = view.code.value;
++      if (!allowed || !key || view.code.disabled || state?.benchMode !== true ||
++          b24mBenchOperationPending(b24mBenchOperations.get(key)) ||
++          !view.confirm.checked || !b24mBenchCodePattern.test(code)) return;
++
++      const operation = { phase: "submitting", channel, sessionId: state.controllerSessionId, id: null, message: "Đang gửi yêu cầu kiểm tra DO" + channel + "…" };
++      b24mBenchOperations.set(key, operation);
++      view.code.value = "";
++      view.confirm.checked = false;
++      refreshB24mBenchView(view);
++      try {
++        const { storeId, elevatorId } = view.elevator;
++        const endpoint = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/bench-pulse`;
++        const response = await fetch(endpoint, {
++          method: "POST",
++          headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({ channel, armCode: code })
++        });
++        const payload = await response.json().catch(() => null);
++        if (b24mBenchOperations.get(key) !== operation || operation.phase !== "submitting") return;
++        if (response.status === 202 && payload?.success === true && b24mBenchCommandPattern.test(payload.commandId)) {
++          operation.id = payload.commandId;
++          operation.phase = "waiting";
++          operation.message = "Đã gửi yêu cầu DO" + channel + ". Chờ B24M xác nhận.";
++        } else if (response.status >= 400 && response.status < 500) {
++          operation.phase = "rejected";
++          const error = typeof payload?.error === "string" ? payload.error.replaceAll(code, "••••••") : "";
++          operation.message = error || ("Yêu cầu bị từ chối (HTTP " + response.status + ").");
++        } else {
++          operation.phase = "uncertain";
++          operation.message = "Chưa xác nhận được yêu cầu. Kiểm tra tải và cấp mã bàn thử mới trước khi làm mới trang.";
++        }
++      } catch {
++        if (b24mBenchOperations.get(key) !== operation || operation.phase !== "submitting") return;
++        operation.phase = "uncertain";
++        operation.message = "Mất kết nối khi gửi. Kiểm tra tải và cấp mã bàn thử mới trước khi làm mới trang.";
++      } finally {
++        refreshB24mBenchView(view);
++      }
++    }
++
++    function bindB24mBenchTest(card, elevator) {
++      const panel = card.querySelector(".b24m-calib-test");
++      const view = {
++        elevator,
++        state: null,
++        section: panel.querySelector(".b24m-bench-controls"),
++        unavailable: panel.querySelector(".b24m-bench-unavailable"),
++        ready: panel.querySelector(".b24m-bench-ready-status"),
++        code: panel.querySelector(".b24m-bench-code"),
++        confirm: panel.querySelector(".b24m-bench-confirm"),
++        floor: panel.querySelector(".b24m-bench-floor-select"),
++        floorButton: panel.querySelector(".b24m-bench-floor-test"),
++        doorButton: panel.querySelector(".b24m-bench-door-test"),
++        result: panel.querySelector(".b24m-bench-result"),
++        floors: new Map()
++      };
+       for (const configured of elevator.floors || []) {
+         const code = canonicalB24mFloor(configured);
+-        if (code) floors.set(code, "Tầng " + code);
++        if (code) view.floors.set(code, "Tầng " + code);
+       }
+       for (const mapping of elevator.floorMappings || []) {
+         const code = canonicalB24mFloor(mapping.floorId);
+         if (!code) continue;
+         const label = String(mapping.floorLabel ?? "").trim();
+-        floors.set(code, label && label !== code ? label + " (" + code + ")" : "Tầng " + code);
++        view.floors.set(code, label && label !== code ? label + " (" + code + ")" : "Tầng " + code);
+       }
+-      for (const [code, label] of [...floors].sort(([a], [b]) => Number(a) - Number(b))) {
++      for (const [code, label] of [...view.floors].sort(([a], [b]) => Number(a) - Number(b))) {
+         const option = document.createElement("option");
+         option.value = code;
+         option.textContent = label;
+-        floorSelect.append(option);
+-      }
+-
+-      floorSelect.disabled = floors.size === 0;
+-      if (floors.size === 0) floorSelect.options[0].textContent = "Chưa có tầng 1–23";
+-      let pulsing = false;
+-      function updateButtons() {
+-        floorButton.disabled = pulsing || !floors.has(floorSelect.value);
+-        doorButton.disabled = pulsing;
+-      }
+-      function runVirtualPulse(output) {
+-        if (pulsing) return;
+-        pulsing = true;
+-        updateButtons();
+-        result.textContent = "Mô phỏng " + output + " · BẬT";
+-        result.style.color = "#166534";
+-        window.setTimeout(() => {
+-          pulsing = false;
+-          updateButtons();
+-          result.textContent = "Mô phỏng " + output + " · TẮT";
+-          result.style.color = "#475569";
+-        }, 1000);
+-      }
+-
+-      floorSelect.addEventListener("change", updateButtons);
+-      floorButton.addEventListener("click", () => {
+-        if (floors.has(floorSelect.value)) runVirtualPulse("DO" + floorSelect.value);
+-      });
+-      doorButton.addEventListener("click", () => runVirtualPulse("DO24"));
+-      updateButtons();
++        view.floor.append(option);
++      }
++      if (view.floors.size === 0) view.floor.options[0].textContent = "Chưa có tầng 1–23";
++      b24mBenchViews.set(card, view);
++      view.floor.addEventListener("change", () => refreshB24mBenchView(view));
++      view.code.addEventListener("input", () => refreshB24mBenchView(view));
++      view.confirm.addEventListener("change", () => refreshB24mBenchView(view));
++      view.floorButton.addEventListener("click", () => submitB24mBenchPulse(view, Number(view.floor.value)));
++      view.doorButton.addEventListener("click", () => submitB24mBenchPulse(view, 24));
++      refreshB24mBenchView(view);
++    }
++
++    function showB24mBenchTest(card, state, unavailable) {
++      const view = b24mBenchViews.get(card);
++      if (!view) return;
++      view.state = !unavailable && state?.online === true ? state : null;
++      view.receivedAt = performance.now();
++      refreshB24mBenchView(view);
+     }
+ 
+     function showB24mCalibHardware(card, moduleId, state, unavailable) {
+@@ -8166,6 +8298,7 @@
+       panel.querySelector(".b24m-calib-door").textContent = !online ? "—"
+         : state.doorInput8 === true ? "Cửa mở · ON"
+         : state.doorInput8 === false ? "Cửa đóng · OFF" : "Chưa đọc";
++      panel.querySelector(".b24m-calib-controller").textContent = online ? b24mControllerStatusText(state.controllerStatus) : "—";
+     }
+ 
+     function latestB24mState(elevator, states) {
+@@ -8194,6 +8327,7 @@
+       fleetBadge.hidden = useHardwareState;
+       const state = useHardwareState ? latestB24mState(elevator, states) : null;
+       showB24mCalibHardware(card, elevator.controllerModuleId, state, unavailable);
++      showB24mBenchTest(card, state, unavailable);
+       if (!useHardwareState) return;
+ 
+       const online = state?.online === true;
+@@ -8209,7 +8343,7 @@
+       const details = [
+         floor ? "Tầng " + floor : "",
+         state.doorState ? "Cửa " + state.doorState : "",
+-        state.controllerStatus || "",
++        state.controllerStatus ? b24mControllerStatusText(state.controllerStatus) : "",
+         typeof state.carStopped === "boolean" ? (state.carStopped ? "Cabin dừng" : "Cabin đang chạy") : "",
+         state.faultCode && state.faultCode !== "NONE" ? "Lỗi " + state.faultCode : ""
+       ].filter(Boolean);

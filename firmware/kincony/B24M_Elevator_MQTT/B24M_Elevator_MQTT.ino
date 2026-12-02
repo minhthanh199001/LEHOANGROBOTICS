@@ -22,6 +22,9 @@ constexpr char kTimingWebPassword[] = "";
 // Order: stopped, door open, door closed, threshold clear, cabin clear, permit.
 constexpr LiftInputs kInputs{0, 0, 0, 0, 0, 0};
 constexpr bool kEnablePhysicalOutputs = false;
+// Bench load only. Keep this false whenever outputs are wired to an elevator.
+constexpr bool kEnableBenchTests = false;
+static_assert(!(kEnablePhysicalOutputs && kEnableBenchTests), "Select either elevator outputs or bench tests.");
 constexpr uint32_t kArrivalTimeoutMs = 120000;
 constexpr uint32_t kBoardingTimeoutMs = 30000;
 
@@ -36,8 +39,9 @@ HWCDC usbConsole;
 #endif
 
 const LiftConfig liftConfig{kModuleId, kStoreId, kElevatorId, kBrokerUri, kBrokerUser, kBrokerPassword,
-                            kBrokerCaPem, kEnablePhysicalOutputs, kArrivalTimeoutMs, kBoardingTimeoutMs};
-LiftPanel panel(kInputs, kEnablePhysicalOutputs);
+                            kBrokerCaPem, kEnablePhysicalOutputs, kArrivalTimeoutMs, kBoardingTimeoutMs,
+                            kEnableBenchTests};
+LiftPanel panel(kInputs, kEnablePhysicalOutputs, kEnableBenchTests);
 TimingWeb timingWeb(kTimingWebPassword);
 LiftController controller(liftConfig, panel, usbConsole);
 RfidFrameParser rfid;
@@ -74,6 +78,11 @@ void readLocalConsole() {
     if (incoming < 0) return;
     if (incoming == '\r' || incoming == '\n') {
       if (used == 7 && memcmp(command, "recover", 7) == 0) controller.locallyClearRecovery();
+      else if (kEnableBenchTests && used == 9 && memcmp(command, "arm bench", 9) == 0) {
+        controller.locallyArmBench();
+      } else if (kEnableBenchTests && used == 12 && memcmp(command, "disarm bench", 12) == 0) {
+        controller.locallyDisarmBench();
+      }
       used = 0;
     } else if (used < sizeof(command)) {
       command[used++] = static_cast<char>(incoming);
@@ -98,7 +107,8 @@ void setup() {
 
   SPI.begin(1, 41, 2);
   if (!ETH.begin(ETH_PHY_W5500, 1, 42, 43, 44, SPI)) usbConsole.println("ERR Ethernet W5500.");
-  if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
+  if (kEnableBenchTests) usbConsole.println("Bench mode; use arm bench for one pulse.");
+  else if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
 }
 
 void loop() {

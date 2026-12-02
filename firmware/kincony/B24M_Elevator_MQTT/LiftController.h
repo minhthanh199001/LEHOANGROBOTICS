@@ -18,6 +18,7 @@ struct LiftConfig {
   bool outputsEnabled;
   uint32_t arrivalTimeoutMs;
   uint32_t boardingTimeoutMs;
+  bool benchTestsEnabled = false;
 };
 
 class LiftController {
@@ -27,6 +28,8 @@ class LiftController {
   void observeFloor(uint64_t number, uint32_t now);
   void tick(uint32_t now, bool networkReady, bool clockReady);
   void locallyClearRecovery();
+  void locallyArmBench();
+  void locallyDisarmBench();
 
  private:
   enum class Stage : uint8_t {
@@ -96,6 +99,8 @@ class LiftController {
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2500;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
+  static constexpr uint32_t kBenchArmMs = 60000;
+  enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
@@ -130,6 +135,13 @@ class LiftController {
   bool settingsOk_ = false;
   int bindingSub_ = -1;
   bool bindingSubscribed_ = false;
+  int benchSub_ = -1;
+  bool benchSubscribed_ = false;
+  uint32_t benchArmedAt_ = 0;
+  char benchArmCode_[7]{};
+  char benchAckId_[37]{};
+  uint8_t benchChannel_ = 0;
+  BenchResult benchResult_ = BenchResult::None;
   char session_[37]{};
   char bindingRequestId_[37]{};
   char base_[200]{};
@@ -140,6 +152,10 @@ class LiftController {
   void disconnect();
   void handleEvent();
   void handleData(const char *topic, const char *payload);
+  bool benchEnabled() const;
+  bool benchArmed(uint32_t now) const;
+  void serviceBench();
+  void handleBenchPulse(const cJSON *data);
   bool publish(const char *suffix, cJSON *message, bool retain = false);
   cJSON *message(const char *type, const char *robotId = nullptr, const char *robotSession = nullptr) const;
   void askForBinding();

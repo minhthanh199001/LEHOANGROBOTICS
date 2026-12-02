@@ -16,11 +16,15 @@ struct LiftFeedback {
 
 class LiftPanel {
  public:
-  LiftPanel(LiftInputs pins, bool enablePhysicalOutputs);
+  LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests = false);
   bool begin();
   void tick(uint32_t now, uint32_t onMs, uint32_t offMs);
   void request(uint8_t floor, bool holdDoor);
   void release();
+  bool startBenchPulse(uint8_t channel, uint32_t now);
+  void stopBenchPulse();
+  bool benchPulseActive() const;
+  bool benchPulseCompleted() const;
   LiftFeedback feedback() const;
   bool healthy() const;
   bool outputActive(uint8_t channel) const;
@@ -35,13 +39,16 @@ class LiftPanel {
 
   const LiftInputs pins_;
   const bool enablePhysicalOutputs_;
+  const bool enableBenchTests_;
   mutable std::mutex mutex_;
   LiftFeedback feedback_{};
   bool busReady_ = false;
   bool faultLatched_ = false;
   bool outputsOff_ = false;
   bool waitingOff_ = false;
+  bool benchCompleted_ = false;
   uint8_t requestedOutput_ = 0;
+  uint8_t benchOutput_ = 0;
   uint8_t activeOutput_ = 0;
   uint32_t previousSample_ = 0;
   uint32_t assertedInputs_ = 0;
@@ -49,6 +56,7 @@ class LiftPanel {
   uint32_t lastSampleAt_ = 0;
   uint32_t lastOffAttemptAt_ = 0;
   uint32_t requestRenewedAt_ = 0;
+  uint32_t benchRequestedAt_ = 0;
   uint32_t pulseStartedAt_ = 0;
   uint32_t pulseDuration_ = 0;
   uint32_t offStartedAt_ = 0;

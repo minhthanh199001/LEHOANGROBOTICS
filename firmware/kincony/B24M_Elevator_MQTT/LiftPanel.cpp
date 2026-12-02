@@ -9,12 +9,15 @@ constexpr uint8_t kScl = 18;
 constexpr uint8_t kInputAddress = 0x22;
 constexpr uint8_t kSharedAddress = 0x25;
 constexpr uint8_t kOutputAddress = 0x24;
-constexpr uint8_t kDoorOutput = 24;
+constexpr uint8_t kOutputCount = 24;
+constexpr uint8_t kDoorOutput = kOutputCount;
 constexpr uint16_t kAllHigh = 0xFFFF;
 constexpr uint32_t kPollMs = 20;
 constexpr uint32_t kSampleFreshMs = 150;
 constexpr uint32_t kOffRetryMs = 250;
 constexpr uint32_t kRequestLeaseMs = 1000;
+constexpr uint32_t kBenchStartTimeoutMs = 150;
+constexpr uint32_t kBenchPulseMs = 1000;
 
 bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t interval) {
   // A caller can sample the clock just before another task updates a timestamp.
@@ -62,8 +65,10 @@ bool writeOutputOn(uint8_t output) {
 }
 }  // namespace
 
-LiftPanel::LiftPanel(LiftInputs pins, bool enablePhysicalOutputs)
-    : pins_(pins), enablePhysicalOutputs_(enablePhysicalOutputs) {
+LiftPanel::LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests)
+    : pins_(pins),
+      enablePhysicalOutputs_(enablePhysicalOutputs && !enableBenchTests),
+      enableBenchTests_(enableBenchTests && !enablePhysicalOutputs) {
   feedback_.configured = hasCompletePinMap(pins_);
 }
 
@@ -128,6 +133,8 @@ void LiftPanel::endPulse(uint32_t now) {
   if (!writeAllOff(now)) {
     faultLatched_ = true;
     requestedOutput_ = 0;
+    benchOutput_ = 0;
+    benchCompleted_ = false;
     feedback_.valid = false;
   }
 }
@@ -136,6 +143,8 @@ void LiftPanel::latchFault(uint32_t now) {
   faultLatched_ = true;
   feedback_.valid = false;
   requestedOutput_ = 0;
+  benchOutput_ = 0;
+  benchCompleted_ = false;
   endPulse(now);
 }
 
@@ -160,11 +169,16 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
   }
 
   const bool timingValid = onMs != 0 && offMs != 0;
-  const bool floorPulseFinished = activeOutput_ && activeOutput_ != kDoorOutput &&
-                                  (!timingValid || elapsedAtLeast(now, pulseStartedAt_, pulseDuration_));
-  if (activeOutput_ && (activeOutput_ != requestedOutput_ || floorPulseFinished)) {
+  const uint8_t desiredOutput = enableBenchTests_ ? benchOutput_ : requestedOutput_;
+  const bool pulseFinished = enableBenchTests_
+      ? elapsedAtLeast(now, pulseStartedAt_, kBenchPulseMs)
+      : activeOutput_ != kDoorOutput &&
+            (!timingValid || elapsedAtLeast(now, pulseStartedAt_, pulseDuration_));
+  if (activeOutput_ && (activeOutput_ != desiredOutput || pulseFinished)) {
+    benchOutput_ = 0;
     endPulse(now);
     if (faultLatched_) return;
+    if (enableBenchTests_ && pulseFinished) benchCompleted_ = true;
   }
 
   if (elapsedAtLeast(now, lastReadAt_, kPollMs)) {
@@ -173,6 +187,22 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
       latchFault(now);
       return;
     }
+  }
+
+  if (enableBenchTests_) {
+    if (!benchOutput_ || activeOutput_) return;
+    if (elapsedAtLeast(now, benchRequestedAt_, kBenchStartTimeoutMs)) {
+      benchOutput_ = 0;
+      return;
+    }
+    if (!writeOutputOn(benchOutput_)) {
+      latchFault(now);
+      return;
+    }
+    outputsOff_ = false;
+    activeOutput_ = benchOutput_;
+    pulseStartedAt_ = millis();
+    return;
   }
 
   if (waitingOff_ && elapsedAtLeast(now, offStartedAt_, offMs)) waitingOff_ = false;
@@ -194,7 +224,7 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
 
 void LiftPanel::request(uint8_t floor, bool holdDoor) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (faultLatched_) return;
+  if (faultLatched_ || enableBenchTests_) return;
   const uint32_t now = millis();
   if ((!floor && !holdDoor) || floor >= kDoorOutput || (floor && holdDoor)) {
     releaseLocked(now);
@@ -215,7 +245,36 @@ void LiftPanel::release() {
 
 void LiftPanel::releaseLocked(uint32_t now) {
   requestedOutput_ = 0;
+  benchOutput_ = 0;
   if (busReady_ && !faultLatched_ && !outputsOff_) endPulse(now);
+}
+
+bool LiftPanel::startBenchPulse(uint8_t channel, uint32_t now) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  const uint32_t current = millis();
+  if (!enableBenchTests_ || !busReady_ || faultLatched_ || !outputsOff_ || benchOutput_ ||
+      channel < 1 || channel > kOutputCount ||
+      elapsedAtLeast(current, lastSampleAt_, kSampleFreshMs) ||
+      elapsedAtLeast(current, now, kBenchStartTimeoutMs)) return false;
+  benchOutput_ = channel;
+  benchRequestedAt_ = now;
+  benchCompleted_ = false;
+  return true;
+}
+
+void LiftPanel::stopBenchPulse() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (enableBenchTests_ && benchOutput_) releaseLocked(millis());
+}
+
+bool LiftPanel::benchPulseActive() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return benchOutput_ != 0;
+}
+
+bool LiftPanel::benchPulseCompleted() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return benchCompleted_;
 }
 
 LiftFeedback LiftPanel::feedback() const {

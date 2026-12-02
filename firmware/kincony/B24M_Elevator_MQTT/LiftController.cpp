@@ -12,6 +12,7 @@ constexpr uint32_t kConnectTimeoutMs = 15000;
 constexpr int64_t kMessageAgeMs = 10000;
 const char kBindingTopic[] = "config/bindings";
 const char kBindingRequestTopic[] = "config/binding-request";
+const char kBenchPulseTopic[] = "config/bench-pulse";
 
 void robotTopic(char (&out)[80], const char *robotId, const char *direction) {
   snprintf(out, sizeof(out), "robots/%s/%s", robotId, direction);
@@ -129,7 +130,8 @@ void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   }
   updateOnline();
   if (online_) {
-    serviceTrips();
+    if (benchEnabled()) serviceBench();
+    else serviceTrips();
     reportState();
   }
 }
@@ -151,11 +153,16 @@ void LiftController::startLink() {
 }
 
 void LiftController::disconnect() {
+  locallyDisarmBench();
   panel_.release();
   abortActive(Reason::ControllerFault);
   mqtt_.stop();
   hasClient_ = connected_ = online_ = bindingSubscribed_ = transportFault_ = false;
   bindingSub_ = -1;
+  benchSub_ = -1;
+  benchSubscribed_ = false;
+  benchAckId_[0] = '\0';
+  benchResult_ = BenchResult::None;
   bindingRequestId_[0] = '\0';
   bindingRevision_ = stateSeq_ = 0;
   lastStateSignature_ = UINT32_MAX;
@@ -170,12 +177,19 @@ void LiftController::handleEvent() {
       char topic[256];
       snprintf(topic, sizeof(topic), "%s/%s", base_, kBindingTopic);
       bindingSub_ = mqtt_.subscribe(topic);
+      if (benchEnabled()) {
+        snprintf(topic, sizeof(topic), "%s/%s", base_, kBenchPulseTopic);
+        benchSub_ = mqtt_.subscribe(topic);
+      }
       connected_ = true;
       transportFault_ = bindingSub_ < 0;
       break;
     }
     case MqttLink::Kind::SubscribeAck:
-      if (!event_.accepted) {
+      if (benchSub_ >= 0 && event_.id == benchSub_) {
+        benchSubscribed_ = event_.accepted;
+        if (!benchSubscribed_) log_.println("Bench test subscription unavailable.");
+      } else if (!event_.accepted) {
         transportFault_ = true;
       } else if (event_.id == bindingSub_) {
         bindingSubscribed_ = true;
@@ -196,6 +210,67 @@ void LiftController::handleEvent() {
     case MqttLink::Kind::UnsubscribeAck:
       break;
   }
+}
+
+bool LiftController::benchEnabled() const {
+  return config_.benchTestsEnabled && !config_.outputsEnabled;
+}
+
+bool LiftController::benchArmed(uint32_t now) const {
+  return benchArmCode_[0] && now - benchArmedAt_ < kBenchArmMs;
+}
+
+void LiftController::locallyArmBench() {
+  if (!benchEnabled() || !benchSubscribed_ || !online_ || !panel_.healthy() ||
+      panel_.feedback().input8 == Input8State::Unknown || panel_.benchPulseActive()) {
+    log_.println("ERR BENCH: wait for the bench controller to connect and be idle.");
+    return;
+  }
+  const unsigned code = static_cast<unsigned>(esp_random() % 1000000u);
+  snprintf(benchArmCode_, sizeof(benchArmCode_), "%06u", code);
+  benchArmedAt_ = millis();
+  log_.printf("BENCH ARM CODE %s (60 s, one pulse)\n", benchArmCode_);
+}
+
+void LiftController::locallyDisarmBench() {
+  if (!benchEnabled()) return;
+  benchArmCode_[0] = '\0';
+  panel_.stopBenchPulse();
+  if (benchResult_ == BenchResult::Pending || benchResult_ == BenchResult::Pulsing) {
+    benchResult_ = BenchResult::Rejected;
+  }
+}
+
+void LiftController::serviceBench() {
+  if (!benchArmed(now_)) benchArmCode_[0] = '\0';
+  if (benchResult_ == BenchResult::Pending && panel_.outputActive(benchChannel_)) {
+    benchResult_ = BenchResult::Pulsing;
+  }
+  if ((benchResult_ == BenchResult::Pending || benchResult_ == BenchResult::Pulsing) &&
+      !panel_.benchPulseActive()) {
+    benchResult_ = panel_.benchPulseCompleted() ? BenchResult::Done : BenchResult::Rejected;
+  }
+}
+
+void LiftController::handleBenchPulse(const cJSON *data) {
+  const cJSON *version = field(data, "v");
+  const cJSON *channel = field(data, "channel");
+  const char *messageId = string(data, "msgId");
+  if (!benchEnabled() || !benchSubscribed_ || !cJSON_IsNumber(version) || version->valuedouble != 1 ||
+      !same(string(data, "type"), "BENCH_PULSE") ||
+      !same(string(data, "moduleId"), config_.moduleId) ||
+      !same(string(data, "controllerSessionId"), session_) || same(messageId, benchAckId_) ||
+      !fresh(parseTime(string(data, "ts")), utcMs(), 7000) || panel_.benchPulseActive() ||
+      !cJSON_IsNumber(channel) || channel->valueint < 1 || channel->valueint > 24 ||
+      channel->valuedouble != channel->valueint) return;
+
+  const bool allowed = benchArmed(now_) && same(string(data, "armCode"), benchArmCode_);
+  benchArmCode_[0] = '\0';
+  copy(benchAckId_, messageId);
+  benchChannel_ = static_cast<uint8_t>(channel->valueint);
+  benchResult_ = allowed && panel_.startBenchPulse(benchChannel_, now_)
+                 ? BenchResult::Pending : BenchResult::Rejected;
+  lastStateSignature_ = UINT32_MAX;
 }
 
 cJSON *LiftController::message(const char *type, const char *robotId, const char *robotSession) const {
@@ -315,7 +390,9 @@ void LiftController::handleData(const char *topic, const char *payload) {
     const cJSON *version = field(data, "v");
     if (same(suffix, kBindingTopic) && bindingSubscribed_) {
       if (cJSON_IsNumber(version) && version->valuedouble == 1) applyBinding(data);
-    } else if (online_) {
+    } else if (online_ && benchEnabled() && same(suffix, kBenchPulseTopic)) {
+      handleBenchPulse(data);
+    } else if (online_ && !benchEnabled()) {
       if (Robot *robot = findRobot(string(data, "robotId")); robot && robot->subscribed) {
         char expected[80];
         robotTopic(expected, robot->id, "up");
@@ -763,7 +840,9 @@ void LiftController::reportState() {
   else if (fault) status = 3;
   else if (ready()) status = trip ? 2 : 1;
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
-                             (static_cast<uint8_t>(feedback.input8) << 12);
+                             (static_cast<uint8_t>(feedback.input8) << 12) |
+                             (benchArmed(now_) << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
+                             (benchSubscribed_ << 18);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
       now_ - lastStateAt_ < kStateIntervalMs) return;
 
@@ -784,6 +863,13 @@ void LiftController::reportState() {
   putOptional(data, "rfidDec", lastRfidDec_ == kNoRfid ? nullptr : rfidDec);
   if (feedback.input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
   else cJSON_AddBoolToObject(data, "doorInput8", feedback.input8 == Input8State::On);
+  if (benchEnabled()) {
+    static const char *const benchResults[] = {nullptr, nullptr, "PULSING", "DONE", "REJECTED"};
+    cJSON_AddBoolToObject(data, "benchMode", benchSubscribed_);
+    cJSON_AddBoolToObject(data, "benchArmed", benchArmed(now_));
+    putOptional(data, "benchAckId", benchAckId_);
+    putOptional(data, "benchResult", benchResults[static_cast<uint8_t>(benchResult_)]);
+  }
   if (publish("state", data)) {
     lastStateAt_ = now_;
     lastStateSignature_ = signature;

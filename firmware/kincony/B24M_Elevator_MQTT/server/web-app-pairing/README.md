@@ -53,3 +53,11 @@ Trong cabin đã ghép, mở **Calib & Test B24M**. Tầng hiện tại lấy t�
 Các nút chọn tầng và mở cửa chạy mô phỏng một xung 1 giây trên trình duyệt. Chúng dùng các tầng B24M đã cấu hình và DO24 ảo. Để thử chuyển động thật, cần nhà cung cấp thang xác nhận giao diện nút cabin và chạy thử tại chỗ với các tiếp điểm liên động đã nghiệm thu.
 
 Gói Windows dùng `CAP_NHAT_CALIB_TEST_B24M.cmd` cạnh `LeHoangCloudServer.csproj` và payload tại `remote-updates/b24m-calib-test-20261202`. Dùng `/check` để xác minh gói. Chạy CMD bằng quyền quản trị khi robot và thang đang rảnh để cập nhật và khởi động lại dịch vụ Fleet. Sau đó tải lại web và dùng firmware mới để đọc IN8 và RFID DEC.
+
+## Thử ngõ ra thật trên bàn thử
+
+Áp dụng `b24m-bench-output.patch` sau `b24m-calib-test.patch` và build lại Fleet. Gói Windows dùng `CAP_NHAT_TEST_NGO_RA_B24M.cmd` cùng payload tại `remote-updates/b24m-bench-output-20261202`. CMD khởi động lại Fleet. Kiểm tra trước với `/check`.
+
+Chế độ bàn thử dành cho B24M có ngõ ra đã tách khỏi tủ thang và đang nối tải thử. Firmware bàn thử bật `kEnableBenchTests` và tắt `kEnablePhysicalOutputs`. Trên COM25, mở Serial Monitor ở 115200 baud, gửi `arm bench` với ký tự kết thúc dòng. Mã sáu chữ số vừa hiện có hiệu lực 60 giây và dùng cho một xung. Có thể gửi `disarm bench` để hủy mã và nhả ngõ ra.
+
+Mở **Thang Máy → Calib & Test B24M**, nhập mã và chọn tầng để thử DO tương ứng hoặc chọn **Mở cửa · DO24**. Mỗi lệnh phát một xung khoảng 1 giây, rồi tự nhả. Web hiển thị xác nhận từ B24M. Quan sát đèn hoặc tải thử để xác nhận ngõ ra vật lý. Khi đưa B24M trở lại tủ thang, nạp firmware vận hành với `kEnableBenchTests = false` trước khi đấu dây.
