@@ -9,6 +9,10 @@ Firmware dùng Ethernet W5500 và DHCP. Sau khi có địa chỉ IP và giờ UT
 3. Đặt `kTimingWebPassword` để bật trang cấu hình LAN. Sau khi cắm Ethernet, mở Serial Monitor 115200 để xem IP. Mở `http://<IP-B24M>/`, đăng nhập `admin`. Mặc định xung chọn tầng bật **1000 ms**, nghỉ **5000 ms**. Trang lưu hai giá trị vào NVS. Chỉ mở trang này trong LAN quản trị.
 4. Nạp bản cấu hình mặc định để kiểm tra Ethernet, binding và RFID. Mặc định B24M báo `NOT_READY` và mọi yêu cầu DO bị khóa. Ở chế độ này, `STATE.currentFloor` vẫn báo chuỗi tầng đọc được từ RFID, ví dụ `"1"`, hoặc `null` khi hết hạn dữ liệu. `doorState=UNKNOWN`, `carStopped=null` khi chưa có phản hồi tương ứng.
 
+Nếu Serial báo `Failed to verify certificate`, xuất chứng chỉ công khai từ nginx trên máy chủ. Thư mục `server/mqtt-certificate` có file CMD và PowerShell để kiểm tra SHA-256 của chứng chỉ đang cấu hình rồi xuất `B24M_MQTT_CA.pem`. Dán toàn bộ PEM vào chuỗi thô `kBrokerCaPem` theo dạng `R"PEM(...nội dung PEM...)PEM"`, gồm cả dòng `BEGIN CERTIFICATE` và `END CERTIFICATE`. Giữ xác minh TLS bật.
+
+Khi đổi ID cabin sau khi đã nạp cấu hình thử, firmware có thể cập nhật ID trong nhật ký NVS còn trống. Nếu nhật ký cũ có lượt hoặc ACK, firmware giữ dữ liệu và báo lỗi để kỹ thuật viên đối soát. Giữ tệp `partitions.csv` trong thư mục sketch để Arduino IDE tạo phân vùng `lift_state`.
+
 ## Phản hồi cabin và ngõ ra
 
 | Cấu hình | Tín hiệu tiếp điểm tại chỗ |

@@ -26,23 +26,60 @@ void LiftController::begin() {
                 identifier(config_.elevatorId) && config_.brokerUser[0] && config_.brokerPassword[0] &&
                 psa_crypto_init() == PSA_SUCCESS;
   snprintf(base_, sizeof(base_), "lh/elevator/v1/stores/%s/elevators/%s", config_.storeId, config_.elevatorId);
+  if (!settingsOk_) log_.println("Set device IDs and MQTT credentials in the sketch.");
+
   persistenceOk_ = storage_.begin("lift-v1", false, "lift_state");
-  if (persistenceOk_ && storage_.isKey("journal")) {
-    persistenceOk_ = storage_.getBytes("journal", &journal_, sizeof(journal_)) == sizeof(journal_) &&
-                     journal_.magic == kJournalMagic && same(journal_.moduleId, config_.moduleId) &&
-                     same(journal_.storeId, config_.storeId) && same(journal_.elevatorId, config_.elevatorId);
-  } else if (persistenceOk_) {
-    journal_.magic = kJournalMagic;
+  if (!persistenceOk_) {
+    log_.println("ERR journal: cannot open lift_state partition.");
+    return;
+  }
+
+  const auto saveIdentity = [this]() {
     copy(journal_.moduleId, config_.moduleId);
     copy(journal_.storeId, config_.storeId);
     copy(journal_.elevatorId, config_.elevatorId);
-    persist();
+    return persist();
+  };
+  if (!storage_.isKey("journal")) {
+    if (settingsOk_) {
+      journal_.magic = kJournalMagic;
+      saveIdentity();
+    } else {
+      persistenceOk_ = false;
+    }
+    return;
+  }
+
+  if (storage_.getBytes("journal", &journal_, sizeof(journal_)) != sizeof(journal_) ||
+      journal_.magic != kJournalMagic ||
+      !memchr(journal_.moduleId, '\0', sizeof(journal_.moduleId)) ||
+      !memchr(journal_.storeId, '\0', sizeof(journal_.storeId)) ||
+      !memchr(journal_.elevatorId, '\0', sizeof(journal_.elevatorId))) {
+    persistenceOk_ = false;
+    log_.println("ERR journal: unreadable or incompatible history; retained.");
+    return;
+  }
+
+  if (!same(journal_.moduleId, config_.moduleId) || !same(journal_.storeId, config_.storeId) ||
+      !same(journal_.elevatorId, config_.elevatorId)) {
+    bool empty = journal_.nextOrder == 0;
+    for (const Trip &trip : journal_.trips) {
+      empty &= trip.stage == Stage::Unused && trip.rev == 0 && trip.order == 0 &&
+               !trip.robotId[0] && !trip.requestId[0] && !trip.tripId[0];
+    }
+    for (const AckRecord &ack : journal_.acks) {
+      empty &= !ack.msgId[0] && !ack.ackId[0] && ack.acceptedAt == 0 && ack.snapshot.stage == Stage::Unused;
+    }
+    if (!empty || !settingsOk_) {
+      persistenceOk_ = false;
+      log_.println("ERR journal: identity differs; previous data retained.");
+      return;
+    }
+    if (saveIdentity()) log_.println("Journal: empty history rebound to configured cabin.");
   }
   if (persistenceOk_) {
     if (Trip *trip = activeTrip()) changeStage(*trip, Stage::Recovery, Reason::PositionUncertain);
   }
-  if (!persistenceOk_) log_.println("ERR journal");
-  if (!settingsOk_) log_.println("Set device IDs and MQTT credentials in the sketch.");
 }
 
 bool LiftController::persist() {
