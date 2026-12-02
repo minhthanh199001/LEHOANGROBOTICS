@@ -2,7 +2,8 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [string]$PackageRoot = $PSScriptRoot,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$DiagnosticsRelease
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,9 @@ $sourcePaths = @(
     'Services/MqttBrokerService.cs',
     'wwwroot/index.html'
 )
+if ($DiagnosticsRelease) {
+    $sourcePaths = @('Controllers/FleetApiController.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
+}
 $files = [ordered]@{}
 foreach ($relative in $sourcePaths) {
     $files["source/$relative"] = [IO.Path]::Combine($project, $relative)
@@ -58,6 +62,10 @@ if ($release -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\z') {
 }
 $packageHashes = Get-ManifestHashes $manifest.files @($files.Keys)
 $baseline = Get-ManifestHashes $manifest.baseline $sourcePaths
+$baselineRuntimeHash = if ($DiagnosticsRelease) { [string]$manifest.baselineRuntimeSha256 } else { '' }
+if ($DiagnosticsRelease -and $baselineRuntimeHash -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
+    throw 'The Fleet runtime baseline SHA-256 is invalid.'
+}
 foreach ($entry in $files.Keys) {
     Assert-FileHash (Join-Path $PackageRoot $entry) $packageHashes[$entry]
 }
@@ -67,7 +75,7 @@ if (!(Test-Same $packageHashes['source/wwwroot/index.html'] $packageHashes['runt
 $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path $PackageRoot 'runtime/LeHoangCloudServer.dll'))
 if ($assembly.Name -cne 'LeHoangCloudServer') { throw 'The package DLL is not LeHoangCloudServer.' }
 if ($CheckOnly) {
-    Write-Output "Package $release verified. Eight update files and six source baseline entries."
+    Write-Output "Package $release verified. $($files.Count) update files and $($sourcePaths.Count) source baseline entries."
     return
 }
 
@@ -91,7 +99,9 @@ function Assert-Baseline {
         Assert-FileHash ([IO.Path]::Combine($project, $relative)) $baseline[$relative]
     }
     Assert-FileHash $files['runtime/wwwroot/index.html'] $baseline['wwwroot/index.html']
-    if (!(Test-Path -LiteralPath $files['runtime/LeHoangCloudServer.dll'] -PathType Leaf)) {
+    if ($DiagnosticsRelease) {
+        Assert-FileHash $files['runtime/LeHoangCloudServer.dll'] $baselineRuntimeHash
+    } elseif (!(Test-Path -LiteralPath $files['runtime/LeHoangCloudServer.dll'] -PathType Leaf)) {
         throw 'The existing Fleet runtime assembly is missing.'
     }
 }
@@ -133,10 +143,10 @@ function Get-DashboardHash {
         finally { $sha.Dispose() }
     } finally { $response.Dispose() }
 }
-function Assert-ProtectedFleetApi {
-    $response = $http.GetAsync("$backend/api/fleet/elevators").GetAwaiter().GetResult()
+function Assert-ProtectedFleetApi([string]$Path = '/api/fleet/elevators') {
+    $response = $http.GetAsync("$backend$Path").GetAwaiter().GetResult()
     try {
-        if ([int]$response.StatusCode -ne 401) { throw 'The Fleet elevator API did not require authentication.' }
+        if ([int]$response.StatusCode -ne 401) { throw "The Fleet API at $Path did not require authentication." }
     } finally { $response.Dispose() }
 }
 function Assert-PairingRoute {
@@ -180,7 +190,10 @@ function Wait-FleetHealth($Process, [string]$ExpectedHash, [switch]$CheckPairing
             try {
                 if (Test-Same (Get-DashboardHash) $ExpectedHash) {
                     Assert-ProtectedFleetApi
-                    if ($CheckPairingRoute) { Assert-PairingRoute }
+                    if ($CheckPairingRoute) {
+                        Assert-PairingRoute
+                        if ($DiagnosticsRelease) { Assert-ProtectedFleetApi '/api/fleet/elevators/status' }
+                    }
                     return
                 }
             } catch { }

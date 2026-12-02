@@ -7,8 +7,11 @@ struct LiftInputs {
   uint8_t stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
 };
 
+enum class Input8State : uint8_t { Unknown, Off, On };
+
 struct LiftFeedback {
   bool valid, configured, stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
+  Input8State input8 = Input8State::Unknown;
 };
 
 class LiftPanel {
@@ -43,6 +46,7 @@ class LiftPanel {
   uint32_t previousSample_ = 0;
   uint32_t assertedInputs_ = 0;
   uint32_t lastReadAt_ = 0;
+  uint32_t lastSampleAt_ = 0;
   uint32_t lastOffAttemptAt_ = 0;
   uint32_t requestRenewedAt_ = 0;
   uint32_t pulseStartedAt_ = 0;

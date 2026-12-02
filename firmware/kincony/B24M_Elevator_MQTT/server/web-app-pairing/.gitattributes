@@ -1,3 +1,5 @@
 b24m-status-poll.patch -text
 b24m-cabin-save.patch -text
 CAP_NHAT_LUU_CABIN_B24M.cmd text eol=crlf
+b24m-calib-test.patch -text
+CAP_NHAT_CALIB_TEST_B24M.cmd text eol=crlf

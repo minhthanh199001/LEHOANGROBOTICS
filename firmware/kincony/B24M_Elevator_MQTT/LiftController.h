@@ -95,6 +95,7 @@ class LiftController {
   static constexpr uint32_t kStateIntervalMs = 2000;
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2500;
+  static constexpr uint64_t kNoRfid = UINT64_MAX;
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
@@ -117,6 +118,8 @@ class LiftController {
   uint32_t stageStartedAt_ = 0;
   uint32_t lastFloorAt_ = 0;
   uint32_t lastStateSignature_ = UINT32_MAX;
+  uint64_t lastRfidDec_ = kNoRfid;
+  uint64_t reportedRfidDec_ = kNoRfid;
   uint8_t floor_ = 0;
   bool floorConfirmed_ = false;
   bool hasClient_ = false;

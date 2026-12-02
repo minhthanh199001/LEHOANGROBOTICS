@@ -12,6 +12,7 @@ constexpr uint8_t kOutputAddress = 0x24;
 constexpr uint8_t kDoorOutput = 24;
 constexpr uint16_t kAllHigh = 0xFFFF;
 constexpr uint32_t kPollMs = 20;
+constexpr uint32_t kSampleFreshMs = 150;
 constexpr uint32_t kOffRetryMs = 250;
 constexpr uint32_t kRequestLeaseMs = 1000;
 
@@ -93,6 +94,8 @@ bool LiftPanel::sampleFeedback() {
   // Normalize the expander bit order so bit 0 corresponds to DI1.
   const uint32_t open = (first >> 8) | ((first & 0xFFu) << 8) | ((shared & 0xFFu) << 16);
   const uint32_t closed = open ^ 0xFFFFFFu;
+  feedback_.input8 = (closed & inputMask(8)) ? Input8State::On : Input8State::Off;
+  lastSampleAt_ = millis();
   // Confirm a closed contact on two samples and clear it on the first open sample.
   assertedInputs_ = closed & (assertedInputs_ | previousSample_);
   previousSample_ = closed;
@@ -217,7 +220,11 @@ void LiftPanel::releaseLocked(uint32_t now) {
 
 LiftFeedback LiftPanel::feedback() const {
   const std::lock_guard<std::mutex> lock(mutex_);
-  return feedback_;
+  LiftFeedback snapshot = feedback_;
+  if (faultLatched_ || elapsedAtLeast(millis(), lastSampleAt_, kSampleFreshMs)) {
+    snapshot.input8 = Input8State::Unknown;
+  }
+  return snapshot;
 }
 
 bool LiftPanel::healthy() const {

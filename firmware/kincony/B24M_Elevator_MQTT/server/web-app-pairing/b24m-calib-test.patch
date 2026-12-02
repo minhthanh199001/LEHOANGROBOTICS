@@ -1,0 +1,308 @@
+diff --git a/Controllers/FleetApiController.cs b/Controllers/FleetApiController.cs
+index 771c6f8..f812c3d 100644
+--- a/Controllers/FleetApiController.cs
++++ b/Controllers/FleetApiController.cs
+@@ -1331,33 +1331,42 @@ public class FleetApiController : ControllerBase
+     public IActionResult GetElevators([FromQuery] string? siteId = null)
+     {
+         var eff = ResolveEffectiveScope(null, siteId);
+-        var scope = GetCallerScope();
+-        object b24mRuntime;
+-        if (scope.isGlobalAdmin && (User.IsInRole("SuperAdmin") || User.IsInRole("Admin")))
+-        {
+-            b24mRuntime = _mqttBroker.GetB24mStatusSnapshot(eff.siteId);
+-        }
+-        else
+-        {
+-            string[] allowedSites = string.IsNullOrWhiteSpace(scope.orgId) && string.IsNullOrWhiteSpace(scope.siteId)
+-                ? Array.Empty<string>()
+-                : _db.GetSites(scope.orgId).Select(site => MqttIdHelper.Normalize(site.Id))
+-                    .Where(id => string.IsNullOrWhiteSpace(eff.siteId) || id == MqttIdHelper.Normalize(eff.siteId))
+-                    .ToArray();
+-            b24mRuntime = allowedSites.SelectMany(id =>
+-                ((System.Collections.IEnumerable)_mqttBroker.GetB24mStatusSnapshot(id)).Cast<object>()).ToArray();
+-        }
+-
+         return Ok(new
+         {
+             elevators = _db.GetElevators(eff.siteId),
+             bindings = _db.GetElevatorBindings(eff.siteId),
+             runtime = _elevatorCtrl.GetStatusSnapshot(eff.siteId),
+-            b24mRuntime,
++            b24mRuntime = GetScopedB24mRuntime(eff.siteId),
+             maps = _db.GetAvailableMapNames()
+         });
+     }
+ 
++    [HttpGet("elevators/status")]
++    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
++    public IActionResult GetElevatorStatus([FromQuery] string? siteId = null)
++    {
++        var eff = ResolveEffectiveScope(null, siteId);
++        return Ok(new { b24mRuntime = GetScopedB24mRuntime(eff.siteId) });
++    }
++
++    private object GetScopedB24mRuntime(string? effectiveSiteId)
++    {
++        var scope = GetCallerScope();
++        if (scope.isGlobalAdmin && (User.IsInRole("SuperAdmin") || User.IsInRole("Admin")))
++            return _mqttBroker.GetB24mStatusSnapshot(effectiveSiteId);
++
++        if (string.IsNullOrWhiteSpace(scope.orgId) && string.IsNullOrWhiteSpace(scope.siteId))
++            return Array.Empty<object>();
++
++        string? normalizedSiteId = string.IsNullOrWhiteSpace(effectiveSiteId)
++            ? null : MqttIdHelper.Normalize(effectiveSiteId);
++        return _db.GetSites(scope.orgId)
++            .Select(site => MqttIdHelper.Normalize(site.Id))
++            .Where(id => normalizedSiteId == null || id == normalizedSiteId)
++            .SelectMany(id => ((System.Collections.IEnumerable)_mqttBroker.GetB24mStatusSnapshot(id)).Cast<object>())
++            .ToArray();
++    }
++
+     [HttpPost("elevators")]
+     public async Task<IActionResult> SaveElevator([FromBody] ElevatorItem item)
+     {
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index faae79f..b83b5d6 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -41,7 +41,7 @@ public class MqttBrokerService
+     private sealed record B24mBindingRequest(string ControllerSessionId, string MessageId);
+     private sealed record B24mStatus(string StoreId, string ElevatorId, string ModuleId, bool Online,
+         string ControllerSessionId, uint StateSeq, string? CurrentFloor, string DoorState, bool? CarStopped,
+-        string ControllerStatus, string? FaultCode, DateTimeOffset UpdatedAt);
++        string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8, DateTimeOffset UpdatedAt);
+ 
+     // Track connected client sessions for ACL lookup & instant revocation
+     private sealed class MqttClientSessionInfo
+@@ -573,6 +573,28 @@ public class MqttBrokerService
+         await PublishAsync(topic, response);
+     }
+ 
++    private static string? ReadB24mRfidDecimal(JsonElement root)
++    {
++        const ulong MaxRfidNumber = 0x3FFFFFFFFFUL;
++        var value = ReadString(root, "rfidDec");
++        if (value is not { Length: >= 1 and <= 12 } ||
++            !ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number) ||
++            number > MaxRfidNumber || value != number.ToString(CultureInfo.InvariantCulture))
++            return null;
++        return value;
++    }
++
++    private static bool? ReadOptionalBoolean(JsonElement root, string field)
++    {
++        if (!root.TryGetProperty(field, out var property)) return null;
++        return property.ValueKind switch
++        {
++            JsonValueKind.True => true,
++            JsonValueKind.False => false,
++            _ => null
++        };
++    }
++
+     private static bool UpdateB24mStatus(ArraySegment<byte> payload, MqttClientSessionInfo session)
+     {
+         if (payload.Array == null || payload.Count is < 1 or > 2047 ||
+@@ -615,7 +637,8 @@ public class MqttBrokerService
+             session.Status = new B24mStatus(session.StoreId, session.ElevatorId, session.ClientId, true,
+                 request.ControllerSessionId, seq, currentFloor, doorState,
+                 stopped.ValueKind == JsonValueKind.Null ? null : stopped.GetBoolean(),
+-                controllerStatus, faultCode, stamp > now ? now : stamp);
++                controllerStatus, faultCode, ReadB24mRfidDecimal(root), ReadOptionalBoolean(root, "doorInput8"),
++                stamp > now ? now : stamp);
+             return true;
+         }
+         catch (JsonException)
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 1bc10a1..7309fa9 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -7793,7 +7793,7 @@
+       elevatorPollTimer = setTimeout(() => pollElevatorStatus(generation), delay);
+     }
+ 
+-    async function readElevatorSnapshot(generation, siteId) {
++    async function readElevatorSnapshot(generation, siteId, statusOnly = false) {
+       // A manual refresh or scope change cancels the old fetch before starting another.
+       if (elevatorSnapshotRequest) {
+         await elevatorSnapshotRequest.done.catch(() => {});
+@@ -7807,7 +7807,8 @@
+       request.done = (async () => {
+         try {
+           const query = siteId ? "?siteId=" + encodeURIComponent(siteId) : "";
+-          const response = await fetch("/api/fleet/elevators" + query, { cache: "no-store", signal: controller.signal });
++          const endpoint = statusOnly ? "/api/fleet/elevators/status" : "/api/fleet/elevators";
++          const response = await fetch(endpoint + query, { cache: "no-store", signal: controller.signal });
+           if (!response.ok) {
+             const error = new Error("HTTP " + response.status);
+             error.status = response.status;
+@@ -7846,7 +7847,7 @@
+ 
+       let retry = true;
+       try {
+-        const data = await readElevatorSnapshot(generation, siteId);
++        const data = await readElevatorSnapshot(generation, siteId, true);
+         if (data && isCurrentElevatorRefresh(generation, siteId)) updateB24mBadges(data.b24mRuntime);
+       } catch (error) {
+         if (isCurrentElevatorRefresh(generation, siteId)) updateB24mBadges([], true);
+@@ -8006,13 +8007,16 @@
+             </div>
+             <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">${floorBadges}</div>
+             ${renderB24mPairing(index)}
++            ${renderB24mCalibTest(index)}
+             <div style="display:flex; flex-direction:column; gap:6px;">${botChecks || '<span style="font-size:12px; color:#64748b;">Chưa có robot nào trong chi nhánh.</span>'}</div>
+           </div>
+         `;
+       }).join("");
+ 
+       container.querySelectorAll(".b24m-pair-form").forEach((form, index) => {
+-        bindB24mPairingForm(form, elevators[index], elevators, data);
++        const elevator = elevators[index];
++        bindB24mCalibTest(form.closest(".panel-card"), elevator);
++        bindB24mPairingForm(form, elevator, elevators, data);
+       });
+     }
+ 
+@@ -8054,6 +8058,116 @@
+       `;
+     }
+ 
++    function renderB24mCalibTest(index) {
++      return `
++        <details class="b24m-calib-test" hidden style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:12px;">
++          <summary style="cursor:pointer; font-weight:700;">Calib &amp; Test B24M</summary>
++          <p style="margin:8px 0 4px;"><b>Số đo từ B24M</b> · <span class="b24m-calib-status"></span></p>
++          <dl style="display:grid; grid-template-columns:max-content 1fr; column-gap:10px; row-gap:4px; margin:6px 0 10px;">
++            <dt>Tầng RFID hiện tại</dt><dd class="b24m-calib-rfid-floor" style="margin:0;">—</dd>
++            <dt>RFID DEC gần nhất</dt><dd class="b24m-calib-rfid-dec" style="margin:0; font-family:monospace; overflow-wrap:anywhere;">—</dd>
++            <dt>Cảm biến cửa IN8</dt><dd class="b24m-calib-door" style="margin:0;">—</dd>
++          </dl>
++          <p style="border-top:1px solid #e2e8f0; padding-top:8px; margin:0 0 6px;"><b>Mô phỏng trong trình duyệt</b> · Xung ảo 1 giây</p>
++          <label for="b24m-calib-floor-${index}" style="display:block; font-weight:600; margin-bottom:4px;">Tầng đã cấu hình</label>
++          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
++            <select id="b24m-calib-floor-${index}" class="form-control b24m-calib-floor-select" style="width:180px; font-size:12px;">
++              <option value="">Chọn tầng</option>
++            </select>
++            <button class="btn-tool b24m-calib-floor-test" type="button" disabled>Gọi tầng ảo</button>
++            <button class="btn-tool b24m-calib-door-test" type="button">Mở cửa ảo · DO24</button>
++          </div>
++          <p class="b24m-calib-test-result" role="status" style="margin:6px 0 0; font-weight:600;">Ngõ ra ảo đang tắt.</p>
++        </details>
++      `;
++    }
++
++    function canonicalB24mFloor(value) {
++      const code = String(value ?? "");
++      return /^(?:[1-9]|1[0-9]|2[0-3])$/.test(code) ? code : "";
++    }
++
++    function bindB24mCalibTest(card, elevator) {
++      const panel = card.querySelector(".b24m-calib-test");
++      const floorSelect = panel.querySelector(".b24m-calib-floor-select");
++      const floorButton = panel.querySelector(".b24m-calib-floor-test");
++      const doorButton = panel.querySelector(".b24m-calib-door-test");
++      const result = panel.querySelector(".b24m-calib-test-result");
++      const floors = new Map();
++
++      for (const configured of elevator.floors || []) {
++        const code = canonicalB24mFloor(configured);
++        if (code) floors.set(code, "Tầng " + code);
++      }
++      for (const mapping of elevator.floorMappings || []) {
++        const code = canonicalB24mFloor(mapping.floorId);
++        if (!code) continue;
++        const label = String(mapping.floorLabel ?? "").trim();
++        floors.set(code, label && label !== code ? label + " (" + code + ")" : "Tầng " + code);
++      }
++      for (const [code, label] of [...floors].sort(([a], [b]) => Number(a) - Number(b))) {
++        const option = document.createElement("option");
++        option.value = code;
++        option.textContent = label;
++        floorSelect.append(option);
++      }
++
++      floorSelect.disabled = floors.size === 0;
++      if (floors.size === 0) floorSelect.options[0].textContent = "Chưa có tầng 1–23";
++      let pulsing = false;
++      function updateButtons() {
++        floorButton.disabled = pulsing || !floors.has(floorSelect.value);
++        doorButton.disabled = pulsing;
++      }
++      function runVirtualPulse(output) {
++        if (pulsing) return;
++        pulsing = true;
++        updateButtons();
++        result.textContent = "Mô phỏng " + output + " · BẬT";
++        result.style.color = "#166534";
++        window.setTimeout(() => {
++          pulsing = false;
++          updateButtons();
++          result.textContent = "Mô phỏng " + output + " · TẮT";
++          result.style.color = "#475569";
++        }, 1000);
++      }
++
++      floorSelect.addEventListener("change", updateButtons);
++      floorButton.addEventListener("click", () => {
++        if (floors.has(floorSelect.value)) runVirtualPulse("DO" + floorSelect.value);
++      });
++      doorButton.addEventListener("click", () => runVirtualPulse("DO24"));
++      updateButtons();
++    }
++
++    function showB24mCalibHardware(card, moduleId, state, unavailable) {
++      const panel = card.querySelector(".b24m-calib-test");
++      panel.hidden = !moduleId;
++      if (!moduleId) return;
++      if (panel.dataset.moduleId !== moduleId) {
++        panel.dataset.moduleId = moduleId;
++        panel.dataset.hadSnapshot = "";
++      }
++      if (state && !unavailable) panel.dataset.hadSnapshot = "yes";
++
++      const online = !unavailable && state?.online === true;
++      const status = unavailable ? "Không cập nhật được"
++        : online ? "Đang kết nối"
++        : state?.online === false ? "Ngoại tuyến"
++        : panel.dataset.hadSnapshot ? "Dữ liệu hết hạn" : "Chờ dữ liệu";
++      panel.querySelector(".b24m-calib-status").textContent = status;
++
++      const floor = online ? canonicalB24mFloor(state.currentFloor) : "";
++      const rfidDec = online && typeof state.rfidDec === "string" && /^[0-9]+$/.test(state.rfidDec) ? state.rfidDec : "";
++      panel.querySelector(".b24m-calib-rfid-floor").textContent =
++        floor ? "Tầng " + floor : online ? (rfidDec ? "Chưa có tầng hợp lệ" : "Chưa đọc") : "—";
++      panel.querySelector(".b24m-calib-rfid-dec").textContent = rfidDec || (online ? "Chưa đọc" : "—");
++      panel.querySelector(".b24m-calib-door").textContent = !online ? "—"
++        : state.doorInput8 === true ? "Cửa mở · ON"
++        : state.doorInput8 === false ? "Cửa đóng · OFF" : "Chưa đọc";
++    }
++
+     function latestB24mState(elevator, states) {
+       let latest;
+       for (const state of states) {
+@@ -8078,9 +8192,10 @@
+       const useHardwareState = !!elevator.controllerModuleId && !elevator.useSimulator;
+       hardwareBadge.hidden = !useHardwareState;
+       fleetBadge.hidden = useHardwareState;
++      const state = useHardwareState ? latestB24mState(elevator, states) : null;
++      showB24mCalibHardware(card, elevator.controllerModuleId, state, unavailable);
+       if (!useHardwareState) return;
+ 
+-      const state = latestB24mState(elevator, states);
+       const online = state?.online === true;
+       hardwareBadge.style.background = online ? "#dcfce7" : "#f1f5f9";
+       hardwareBadge.style.color = online ? "#166534" : "#475569";
+@@ -8090,9 +8205,9 @@
+         return;
+       }
+ 
+-      const floor = String(state.currentFloor ?? "");
++      const floor = canonicalB24mFloor(state.currentFloor);
+       const details = [
+-        /^(?:[1-9]|1[0-9]|2[0-3])$/.test(floor) ? "Tầng " + floor : "",
++        floor ? "Tầng " + floor : "",
+         state.doorState ? "Cửa " + state.doorState : "",
+         state.controllerStatus || "",
+         typeof state.carStopped === "boolean" ? (state.carStopped ? "Cabin dừng" : "Cabin đang chạy") : "",

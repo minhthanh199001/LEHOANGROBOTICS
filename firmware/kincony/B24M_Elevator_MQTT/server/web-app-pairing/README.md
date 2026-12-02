@@ -35,3 +35,21 @@ Trên máy chủ Windows, đặt `CAP_NHAT_TRANG_THAI_B24M.cmd` và `Update-B24m
 Áp dụng `b24m-cabin-save.patch` sau `b24m-status-poll.patch`. Giao diện khóa Bộ gọi thang giả lập ở trạng thái tắt cho cabin đã ghép B24M. Nếu server từ chối lưu, thông báo hiển thị lỗi trả về và giữ nội dung đang nhập.
 
 Trên máy chủ Windows, đặt `CAP_NHAT_LUU_CABIN_B24M.cmd` và bản mới của `Update-B24mStatusWeb.ps1` cạnh `LeHoangCloudServer.csproj`. Đặt HTML đã vá tại `remote-updates/b24m-cabin-save-20261202/wwwroot/index.html`. Chạy `CAP_NHAT_LUU_CABIN_B24M.cmd /check`, sau đó chạy CMD không kèm tham số để cập nhật. Tải lại trang web sau khi cập nhật. Dùng `/rollback` với cùng CMD để quay lại bản tự cập nhật trạng thái.
+
+## Calib và test B24M
+
+Áp dụng `b24m-calib-test.patch` sau `b24m-cabin-save.patch`, rồi build lại server. `GET /api/fleet/elevators/status` trả trạng thái B24M theo quyền xem chi nhánh. Tab **Thang Máy** dùng endpoint này để cập nhật định kỳ.
+
+Với bản nguồn đang chạy trên Fleet Windows, dùng hai lệnh sau từ thư mục chứa `LeHoangCloudServer.csproj` để giữ kiểu xuống dòng của từng tệp.
+
+```powershell
+$patch = 'C:\Updates\b24m-calib-test.patch'
+git -c core.autocrlf=false apply --exclude=wwwroot/index.html --whitespace=nowarn $patch
+git -c core.autocrlf=true apply --include=wwwroot/index.html --whitespace=nowarn $patch
+```
+
+Trong cabin đã ghép, mở **Calib & Test B24M**. Tầng hiện tại lấy từ RFID hợp lệ đang đọc. **RFID DEC gần nhất** giữ số thập phân của frame gần nhất, kể cả mã nằm ngoài dải tầng 1–23. Theo quy ước cảm biến này, **IN8 ON** báo cửa mở, **IN8 OFF** báo cửa đóng. Giao diện báo chưa có dữ liệu khi firmware cũ hoặc mẫu IN8 mất hiệu lực.
+
+Các nút chọn tầng và mở cửa chạy mô phỏng một xung 1 giây trên trình duyệt. Chúng dùng các tầng B24M đã cấu hình và DO24 ảo. Để thử chuyển động thật, cần nhà cung cấp thang xác nhận giao diện nút cabin và chạy thử tại chỗ với các tiếp điểm liên động đã nghiệm thu.
+
+Gói Windows dùng `CAP_NHAT_CALIB_TEST_B24M.cmd` cạnh `LeHoangCloudServer.csproj` và payload tại `remote-updates/b24m-calib-test-20261202`. Dùng `/check` để xác minh gói. Chạy CMD bằng quyền quản trị khi robot và thang đang rảnh để cập nhật và khởi động lại dịch vụ Fleet. Sau đó tải lại web và dùng firmware mới để đọc IN8 và RFID DEC.

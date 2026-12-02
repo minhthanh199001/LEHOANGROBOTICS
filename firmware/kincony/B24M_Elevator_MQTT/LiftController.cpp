@@ -92,6 +92,7 @@ bool LiftController::persist() {
 }
 
 void LiftController::observeFloor(uint64_t number, uint32_t now) {
+  lastRfidDec_ = number;
   if (number < 1 || number > 23) {
     floor_ = 0;
     floorConfirmed_ = false;
@@ -761,8 +762,10 @@ void LiftController::reportState() {
   if (recovery) status = 4;
   else if (fault) status = 3;
   else if (ready()) status = trip ? 2 : 1;
-  const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9);
-  if (signature == lastStateSignature_ && now_ - lastStateAt_ < kStateIntervalMs) return;
+  const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
+                             (static_cast<uint8_t>(feedback.input8) << 12);
+  if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
+      now_ - lastStateAt_ < kStateIntervalMs) return;
 
   static const char *const statuses[] = {"NOT_READY", "READY", "BUSY", "ERROR", "RECOVERY"};
   cJSON *data = message("STATE");
@@ -774,9 +777,17 @@ void LiftController::reportState() {
   else cJSON_AddNullToObject(data, "carStopped");
   cJSON_AddStringToObject(data, "controllerStatus", statuses[status]);
   putOptional(data, "faultCode", recovery ? reasonText(trip->reason) : fault ? "CONTROLLER_FAULT" : nullptr);
+  char rfidDec[21];
+  if (lastRfidDec_ != kNoRfid) {
+    snprintf(rfidDec, sizeof(rfidDec), "%llu", static_cast<unsigned long long>(lastRfidDec_));
+  }
+  putOptional(data, "rfidDec", lastRfidDec_ == kNoRfid ? nullptr : rfidDec);
+  if (feedback.input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
+  else cJSON_AddBoolToObject(data, "doorInput8", feedback.input8 == Input8State::On);
   if (publish("state", data)) {
     lastStateAt_ = now_;
     lastStateSignature_ = signature;
+    reportedRfidDec_ = lastRfidDec_;
   }
 }
 
