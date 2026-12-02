@@ -23,3 +23,9 @@ Bản cập nhật bổ sung các trường nhận diện B24M và phiên bản 
 4. Khởi động lại B24M. Broker đối chiếu tài khoản cabin và MQTT Client ID với ID đã ghép. Thiết bị nhận danh sách robot được cấp binding qua MQTT và chỉ đăng ký topic của các robot đó.
 
 Cấu hình cabin hiện tại có thể dùng nhãn như **Tầng G**. Firmware B24M đang dùng mã tầng MQTT `"1"`–`"23"` khớp RFID và DO. Kiểm tra mã tầng, RFID và bản đồ robot trước khi bật yêu cầu ngõ ra vật lý.
+
+## Tự cập nhật trạng thái B24M
+
+Áp dụng `b24m-status-poll.patch` từ thư mục chứa `LeHoangCloudServer.csproj` sau khi đã áp dụng `b24m-pairing.patch`. Tab **Thang Máy** tải lại trạng thái mỗi 3 giây khi đang hiển thị và giữ dữ liệu đang nhập trong biểu mẫu. Khi B24M gửi `STATE` hợp lệ, web hiển thị **B24M ONLINE**, kèm số tầng RFID nếu firmware đã xác nhận số tầng. `NOT_READY` cho biết thiết bị đang gửi trạng thái và chưa sẵn sàng nhận lệnh điều khiển vật lý.
+
+Trên máy chủ Windows, đặt `CAP_NHAT_TRANG_THAI_B24M.cmd` và `Update-B24mStatusWeb.ps1` cạnh `LeHoangCloudServer.csproj`. Đặt `wwwroot/index.html` đã vá tại `remote-updates/b24m-status-poll-20261202/wwwroot/index.html` trong thư mục đó. Chạy `CAP_NHAT_TRANG_THAI_B24M.cmd /check` để kiểm tra các tệp, sau đó chạy CMD không kèm tham số để cập nhật. Script sao lưu hai tệp HTML và xác minh SHA-256. Tải lại trang web sau khi cập nhật. Để khôi phục bản HTML đã sao lưu, chạy `CAP_NHAT_TRANG_THAI_B24M.cmd /rollback`.

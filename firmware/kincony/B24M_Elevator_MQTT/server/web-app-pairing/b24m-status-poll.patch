@@ -1,0 +1,236 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -3088,6 +3088,7 @@
+     });
+ 
+     function switchMainView(viewName) {
++      if (currentMainView === 'elevators' && viewName !== 'elevators') stopElevatorStatusPolling();
+       currentMainView = viewName;
+       const adminMenu = document.getElementById("adminDropdownMenu");
+       if (adminMenu) adminMenu.style.display = "none";
+@@ -4159,6 +4160,10 @@
+       if (scope.siteId) return;
+       selectedSiteId = document.getElementById("selSite").value;
+       syncFilteredDashboard();
++      if (currentMainView === "elevators") {
++        updateB24mBadges([], true);
++        fetchElevators();
++      }
+     }
+ 
+     function syncFilteredDashboard() {
+@@ -7753,28 +7758,140 @@
+       }
+     }
+ 
+-    async function fetchElevators() {
+-      const selStore = document.getElementById("selElevStore");
+-      const scope = getUserScope();
+-      if (selStore) {
+-        const sites = scope.siteId ? fleetData.sites.filter(s => s.id === scope.siteId) : fleetData.sites;
+-        selStore.innerHTML = sites.map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join("");
+-        if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) selStore.value = selectedSiteId;
++    const elevatorPollMs = 3000;
++    let elevatorListSiteId = null;
++    let elevatorPollGeneration = 0;
++    let elevatorPollTimer = null;
++    let elevatorSnapshotRequest = null;
++
++    function selectedElevatorSiteId() {
++      return document.getElementById("selSite")?.value || getUserScope().siteId || "";
++    }
++
++    function canPollElevators() {
++      return currentMainView === "elevators" && document.visibilityState === "visible";
++    }
++
++    function isCurrentElevatorGeneration(generation) {
++      return canPollElevators() && generation === elevatorPollGeneration;
++    }
++
++    function isCurrentElevatorRefresh(generation, siteId) {
++      return isCurrentElevatorGeneration(generation) && siteId === selectedElevatorSiteId();
++    }
++
++    function stopElevatorStatusPolling() {
++      clearTimeout(elevatorPollTimer);
++      elevatorPollTimer = null;
++      elevatorSnapshotRequest?.controller.abort();
++      return ++elevatorPollGeneration;
++    }
++
++    function scheduleElevatorStatusPoll(generation, delay = elevatorPollMs) {
++      clearTimeout(elevatorPollTimer);
++      elevatorPollTimer = setTimeout(() => pollElevatorStatus(generation), delay);
++    }
++
++    async function readElevatorSnapshot(generation, siteId) {
++      // A manual refresh or scope change cancels the old fetch before starting another.
++      if (elevatorSnapshotRequest) {
++        await elevatorSnapshotRequest.done.catch(() => {});
++      }
++      if (!isCurrentElevatorRefresh(generation, siteId) || elevatorSnapshotRequest) return null;
++
++      const controller = new AbortController();
++      const request = { controller };
++      elevatorSnapshotRequest = request;
++      const timeout = setTimeout(() => controller.abort(), elevatorPollMs);
++      request.done = (async () => {
++        try {
++          const query = siteId ? "?siteId=" + encodeURIComponent(siteId) : "";
++          const response = await fetch("/api/fleet/elevators" + query, { cache: "no-store", signal: controller.signal });
++          if (!response.ok) {
++            const error = new Error("HTTP " + response.status);
++            error.status = response.status;
++            throw error;
++          }
++          return await response.json();
++        } finally {
++          clearTimeout(timeout);
++          if (elevatorSnapshotRequest === request) elevatorSnapshotRequest = null;
++        }
++      })();
++      return request.done;
++    }
++
++    function updateB24mBadges(states, unavailable = false) {
++      const data = currentElevatorsData;
++      const container = document.getElementById("elevatorsListContainer");
++      if (!data || !container) return;
++      data.b24mRuntime = Array.isArray(states) ? states : [];
++      data.b24mRuntimeUnavailable = unavailable;
++      const elevators = data.elevators || [];
++      container.querySelectorAll(".b24m-pair-form").forEach((form, index) => {
++        if (elevators[index]) {
++          showB24mState(form.closest(".panel-card"), elevators[index], data.b24mRuntime, unavailable);
++        }
++      });
++    }
++
++    async function pollElevatorStatus(generation) {
++      const siteId = selectedElevatorSiteId();
++      if (!isCurrentElevatorRefresh(generation, siteId)) return;
++      if (elevatorListSiteId !== siteId || !currentElevatorsData) {
++        await fetchElevators();
++        return;
+       }
+ 
++      let retry = true;
++      try {
++        const data = await readElevatorSnapshot(generation, siteId);
++        if (data && isCurrentElevatorRefresh(generation, siteId)) updateB24mBadges(data.b24mRuntime);
++      } catch (error) {
++        if (isCurrentElevatorRefresh(generation, siteId)) updateB24mBadges([], true);
++        retry = error.status !== 401 && error.status !== 403;
++      }
++      if (retry && isCurrentElevatorGeneration(generation)) scheduleElevatorStatusPoll(generation);
++    }
++
++    document.addEventListener("visibilitychange", () => {
++      const generation = stopElevatorStatusPolling();
++      if (canPollElevators()) {
++        updateB24mBadges([], true);
++        scheduleElevatorStatusPoll(generation, 0);
++      }
++    });
++
++    async function fetchElevators() {
++      const generation = stopElevatorStatusPolling();
++      if (!canPollElevators()) return;
++      const siteId = selectedElevatorSiteId();
+       const container = document.getElementById("elevatorsListContainer");
++      let retry = true;
+       try {
+-        const siteVal = document.getElementById("selSite")?.value || scope.siteId || "";
+-        const res = await fetch(`/api/fleet/elevators${siteVal ? "?siteId=" + encodeURIComponent(siteVal) : ""}`);
+-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+-        const data = await res.json();
++        const data = await readElevatorSnapshot(generation, siteId);
++        if (!data || !isCurrentElevatorRefresh(generation, siteId)) return;
++        const selStore = document.getElementById("selElevStore");
++        const scope = getUserScope();
++        if (selStore) {
++          const sites = scope.siteId ? fleetData.sites.filter(s => s.id === scope.siteId) : fleetData.sites;
++          selStore.innerHTML = sites.map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join("");
++          if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) selStore.value = selectedSiteId;
++        }
+         currentElevatorsData = data;
++        elevatorListSiteId = siteId;
+         availableCloudMaps = data.maps || [];
+         renderElevatorRobotChecklist();
+         ensureDefaultElevatorFloorRows();
+         renderElevatorsList(data);
+-      } catch (e) {
+-        if (container) container.innerHTML = `<div class="panel-card" style="padding:20px; color:#ef4444;">Lỗi tải thang máy: ${e.message}</div>`;
++      } catch (error) {
++        if (!isCurrentElevatorRefresh(generation, siteId)) return;
++        retry = error.status !== 401 && error.status !== 403;
++        currentElevatorsData = null;
++        elevatorListSiteId = null;
++        if (container) container.innerHTML = '<div class="panel-card" style="padding:20px; color:#ef4444;">Lỗi tải thang máy. Chọn Làm mới để thử lại.</div>';
++      } finally {
++        if (retry && isCurrentElevatorGeneration(generation)) scheduleElevatorStatusPoll(generation);
+       }
+     }
+ 
+@@ -7808,7 +7925,6 @@
+       const elevators = data.elevators || [];
+       const bindings = data.bindings || [];
+       const runtime = data.runtime || [];
+-      const b24mRuntime = Array.isArray(data.b24mRuntime) ? data.b24mRuntime : [];
+       const visibleBots = getFilteredRobots();
+ 
+       if (elevators.length === 0) {
+@@ -7864,7 +7980,7 @@
+       }).join("");
+ 
+       container.querySelectorAll(".b24m-pair-form").forEach((form, index) => {
+-        bindB24mPairingForm(form, elevators[index], elevators, b24mRuntime);
++        bindB24mPairingForm(form, elevators[index], elevators, data);
+       });
+     }
+ 
+@@ -7924,7 +8040,7 @@
+       return latest;
+     }
+ 
+-    function showB24mState(card, elevator, states) {
++    function showB24mState(card, elevator, states, unavailable = false) {
+       const hardwareBadge = card.querySelector(".cabin-b24m-status");
+       const fleetBadge = card.querySelector(".cabin-fleet-status");
+       const useHardwareState = !!elevator.controllerModuleId && !elevator.useSimulator;
+@@ -7938,12 +8054,13 @@
+       hardwareBadge.style.color = online ? "#166534" : "#475569";
+       hardwareBadge.title = "";
+       if (!state) {
+-        hardwareBadge.textContent = "B24M · Chờ kết nối";
++        hardwareBadge.textContent = unavailable ? "B24M · Không cập nhật được" : "B24M · Chờ kết nối";
+         return;
+       }
+ 
++      const floor = String(state.currentFloor ?? "");
+       const details = [
+-        Number.isInteger(state.currentFloor) && state.currentFloor > 0 ? "Tầng " + state.currentFloor : "",
++        /^(?:[1-9]|1[0-9]|2[0-3])$/.test(floor) ? "Tầng " + floor : "",
+         state.doorState ? "Cửa " + state.doorState : "",
+         state.controllerStatus || "",
+         typeof state.carStopped === "boolean" ? (state.carStopped ? "Cabin dừng" : "Cabin đang chạy") : "",
+@@ -7962,7 +8079,7 @@
+       }
+     }
+ 
+-    function bindB24mPairingForm(form, elevator, elevators, states) {
++    function bindB24mPairingForm(form, elevator, elevators, data) {
+       const panel = form.closest("details");
+       const card = panel.closest(".panel-card");
+       const moduleInput = form.elements.namedItem("moduleId");
+@@ -7980,7 +8097,7 @@
+         panel.querySelector(".b24m-pair-status").textContent = moduleId ? "Đã ghép " + moduleId : "Chưa ghép";
+         panel.querySelector(".b24m-module-id").textContent = moduleId || "Chưa ghép";
+         moduleInput.value = moduleId || "";
+-        showB24mState(card, elevator, states);
++        showB24mState(card, elevator, Array.isArray(data.b24mRuntime) ? data.b24mRuntime : [], data.b24mRuntimeUnavailable);
+       }
+ 
+       function showPassword(visible) {
