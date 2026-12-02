@@ -1,0 +1,1341 @@
+diff --git a/Controllers/FleetApiController.cs b/Controllers/FleetApiController.cs
+index 5107cc0686c3bd91ae9c8893a928fafc0d0f7ab8..771c6f8682c985f750e4e6b67f1d336e7cdfe6e5 100644
+--- a/Controllers/FleetApiController.cs
++++ b/Controllers/FleetApiController.cs
+@@ -1331,11 +1331,29 @@ public class FleetApiController : ControllerBase
+     public IActionResult GetElevators([FromQuery] string? siteId = null)
+     {
+         var eff = ResolveEffectiveScope(null, siteId);
++        var scope = GetCallerScope();
++        object b24mRuntime;
++        if (scope.isGlobalAdmin && (User.IsInRole("SuperAdmin") || User.IsInRole("Admin")))
++        {
++            b24mRuntime = _mqttBroker.GetB24mStatusSnapshot(eff.siteId);
++        }
++        else
++        {
++            string[] allowedSites = string.IsNullOrWhiteSpace(scope.orgId) && string.IsNullOrWhiteSpace(scope.siteId)
++                ? Array.Empty<string>()
++                : _db.GetSites(scope.orgId).Select(site => MqttIdHelper.Normalize(site.Id))
++                    .Where(id => string.IsNullOrWhiteSpace(eff.siteId) || id == MqttIdHelper.Normalize(eff.siteId))
++                    .ToArray();
++            b24mRuntime = allowedSites.SelectMany(id =>
++                ((System.Collections.IEnumerable)_mqttBroker.GetB24mStatusSnapshot(id)).Cast<object>()).ToArray();
++        }
++
+         return Ok(new
+         {
+             elevators = _db.GetElevators(eff.siteId),
+             bindings = _db.GetElevatorBindings(eff.siteId),
+             runtime = _elevatorCtrl.GetStatusSnapshot(eff.siteId),
++            b24mRuntime,
+             maps = _db.GetAvailableMapNames()
+         });
+     }
+@@ -1347,11 +1365,75 @@ public class FleetApiController : ControllerBase
+             return BadRequest(new { success = false, message = "Thiếu ElevatorId." });
+         var eff = ResolveEffectiveScope(null, item.StoreId);
+         if (!string.IsNullOrWhiteSpace(eff.siteId)) item.StoreId = eff.siteId;
+-        var saved = _db.SaveElevator(item);
++        var pairing = _db.GetElevatorHardwareBinding(item.StoreId, item.ElevatorId);
++        if (!string.IsNullOrEmpty(pairing?.ControllerModuleId) && !CanManageElevatorStore(item.StoreId))
++            return Forbid();
++        ElevatorItem saved;
++        try
++        {
++            saved = _db.SaveElevator(item);
++        }
++        catch (InvalidOperationException ex) when (ex.Message == "SIMULATOR_BLOCKED_WHILE_PAIRED")
++        {
++            return Conflict(new { code = ex.Message, error = "Cabin đã ghép B24M. Chế độ mô phỏng cần được giữ ở trạng thái tắt." });
++        }
+         await PushElevatorFloorsToBoundRobotsAsync(saved);
++        if (!string.IsNullOrEmpty(saved.ControllerModuleId))
++            await _mqttBroker.RefreshB24mBindingsAsync(saved.StoreId, saved.ElevatorId);
+         return Ok(new { success = true, elevator = saved });
+     }
+ 
++    public sealed record B24mPairRequest(string ModuleId);
++
++    [Authorize(Roles = "SuperAdmin,Admin,SiteManager")]
++    [HttpPost("elevators/{storeId}/{elevatorId}/b24m")]
++    public async Task<IActionResult> PairElevatorB24m(string storeId, string elevatorId, [FromBody] B24mPairRequest request)
++    {
++        if (!CanManageElevatorStore(storeId)) return Forbid();
++
++        string moduleId = request?.ModuleId?.Trim() ?? "";
++        if (!System.Text.RegularExpressions.Regex.IsMatch(moduleId, @"\A[a-z0-9][a-z0-9_-]{0,63}\z"))
++            return BadRequest(new { code = "INVALID_MODULE_ID", error = "ID B24M phải có 1–64 ký tự viết thường, gồm chữ, số, dấu gạch ngang hoặc gạch dưới." });
++
++        if (_elevatorCtrl.HasSimulatorRuntime(storeId, elevatorId))
++            return Conflict(new { code = "SIMULATOR_ACTIVE", error = "Kết thúc lượt đang chạy, tắt mô phỏng cabin và đợi vài giây trước khi ghép B24M." });
++
++        string? code = _db.PairElevatorB24m(storeId, elevatorId, moduleId);
++        if (code == null)
++        {
++            await _mqttBroker.RefreshB24mBindingsAsync(storeId, elevatorId);
++            return Ok(new { success = true, controllerModuleId = moduleId });
++        }
++        if (code == "CABIN_NOT_FOUND")
++            return NotFound(new { code, error = "Không tìm thấy cabin trong chi nhánh này." });
++
++        string error = code switch
++        {
++            "CABIN_DISABLED" => "Hãy bật cabin trước khi ghép B24M.",
++            "SIMULATOR_ENABLED" => "Tắt mô phỏng cabin trước khi ghép B24M.",
++            "CABIN_ALREADY_PAIRED" => "Cabin này đã ghép với một B24M khác.",
++            "MODULE_ALREADY_PAIRED" => "ID B24M này đã được ghép với một cabin khác.",
++            "TOO_MANY_ROBOTS" => "B24M hỗ trợ tối đa 8 robot được cấp binding cho cabin.",
++            _ => "Không thể ghép thiết bị với cabin."
++        };
++        return Conflict(new { code, error });
++    }
++
++    private bool CanManageElevatorStore(string storeId)
++    {
++        if (!(User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("SiteManager")))
++            return false;
++        string normalizedStore = MqttIdHelper.Normalize(storeId);
++        var scope = GetCallerScope();
++        if (!string.IsNullOrWhiteSpace(scope.siteId) &&
++            !string.Equals(normalizedStore, MqttIdHelper.Normalize(scope.siteId), StringComparison.Ordinal))
++            return false;
++        if (!scope.isGlobalAdmin && string.IsNullOrWhiteSpace(scope.orgId) && string.IsNullOrWhiteSpace(scope.siteId))
++            return false;
++        return _db.GetSites(scope.orgId).Any(site =>
++            string.Equals(MqttIdHelper.Normalize(site.Id), normalizedStore, StringComparison.Ordinal));
++    }
++
+     [HttpPost("elevators/{storeId}/{elevatorId}/sync-floors")]
+     public async Task<IActionResult> SyncElevatorFloorsToRobots(string storeId, string elevatorId)
+     {
+@@ -1397,8 +1479,15 @@ public class FleetApiController : ControllerBase
+         {
+             return Forbid();
+         }
+-        bool ok = _db.DeleteElevator(storeId, elevatorId);
+-        return Ok(new { success = ok });
++        try
++        {
++            bool ok = _db.DeleteElevator(storeId, elevatorId);
++            return Ok(new { success = ok });
++        }
++        catch (InvalidOperationException ex) when (ex.Message == "B24M_PAIRED")
++        {
++            return Conflict(new { code = ex.Message, error = "Cabin đang ghép B24M. Cần xử lý thiết bị tại chỗ trước khi xóa cabin." });
++        }
+     }
+ 
+     [HttpPost("elevators/sync-robot-maps")]
+@@ -1438,18 +1527,49 @@ public class FleetApiController : ControllerBase
+ 
+         var eff = ResolveEffectiveScope(null, req.StoreId);
+         string storeId = !string.IsNullOrWhiteSpace(eff.siteId) ? eff.siteId : req.StoreId;
+-        var saved = new List<ElevatorBindingItem>();
++        string[] robotIds = (req.RobotIds ?? new List<string>()).Where(id => !string.IsNullOrWhiteSpace(id))
++            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
++        var pairing = _db.GetElevatorHardwareBinding(storeId, req.ElevatorId);
++        bool hardwarePaired = !string.IsNullOrEmpty(pairing?.ControllerModuleId);
++        if (hardwarePaired)
++        {
++            if (!CanManageElevatorStore(storeId)) return Forbid();
++            if (req.Enabled)
++            {
++                string cabinStore = MqttIdHelper.Normalize(storeId);
++                if (robotIds.Any(id =>
++                {
++                    var robot = _db.GetRobotById(id);
++                    return robot == null || !string.Equals(robot.Id, id, StringComparison.OrdinalIgnoreCase) ||
++                           !string.Equals(MqttIdHelper.Normalize(robot.SiteId), cabinStore, StringComparison.Ordinal);
++                }))
++                    return BadRequest(new { code = "ROBOT_OUTSIDE_STORE", error = "Chỉ cấp binding cho robot thuộc chi nhánh của cabin." });
++                var alreadyEnabled = _db.GetElevatorBindings(storeId, req.ElevatorId).Where(item => item.Enabled).Select(item => item.RobotId);
++                if (alreadyEnabled.Union(robotIds.Select(id => MqttIdHelper.Normalize(id)), StringComparer.Ordinal).Count() > 8)
++                    return Conflict(new { code = "TOO_MANY_ROBOTS", error = "B24M hỗ trợ tối đa 8 robot được cấp binding cho cabin." });
++            }
++        }
+ 
+-        foreach (var rid in (req.RobotIds ?? new List<string>()).Distinct(StringComparer.OrdinalIgnoreCase))
++        var saved = new List<ElevatorBindingItem>();
++        foreach (var rid in robotIds)
+         {
+-            var binding = _db.SaveElevatorBinding(new ElevatorBindingItem
++            ElevatorBindingItem binding;
++            try
+             {
+-                StoreId = storeId,
+-                ElevatorId = req.ElevatorId,
+-                RobotId = rid,
+-                RawRobotId = rid,
+-                Enabled = req.Enabled
+-            });
++                binding = _db.SaveElevatorBinding(new ElevatorBindingItem
++                {
++                    StoreId = storeId,
++                    ElevatorId = req.ElevatorId,
++                    RobotId = rid,
++                    RawRobotId = rid,
++                    Enabled = req.Enabled
++                });
++            }
++            catch (InvalidOperationException ex) when (ex.Message == "TOO_MANY_ROBOTS")
++            {
++                if (saved.Count > 0) await _mqttBroker.RefreshB24mBindingsAsync(storeId, req.ElevatorId);
++                return Conflict(new { code = ex.Message, error = "B24M hỗ trợ tối đa 8 robot được cấp binding cho cabin." });
++            }
+             saved.Add(binding);
+ 
+             if (!req.Enabled)
+@@ -1487,6 +1607,7 @@ public class FleetApiController : ControllerBase
+             }
+         }
+ 
++        if (saved.Count > 0) await _mqttBroker.RefreshB24mBindingsAsync(storeId, req.ElevatorId);
+         return Ok(new { success = true, bindings = saved });
+     }
+ 
+diff --git a/Models/CloudModels.cs b/Models/CloudModels.cs
+index 7ff4184fddf52da3c51d85ad13d7360c7b8493b7..e986980083cdc942def121fe86b33d45c0cabf74 100644
+--- a/Models/CloudModels.cs
++++ b/Models/CloudModels.cs
+@@ -501,6 +501,8 @@ public class ElevatorItem
+     public List<ElevatorFloorMapping> FloorMappings { get; set; } = new();
+     public string ControllerUsername { get; set; } = string.Empty;
+     public string ControllerPassword { get; set; } = string.Empty;
++    public string? ControllerModuleId { get; set; }
++    public uint BindingRevision { get; set; } = 1;
+     public bool Enabled { get; set; } = true;
+     public bool UseSimulator { get; set; } = true;
+     public string UpdatedAt { get; set; } = string.Empty;
+diff --git a/Services/CloudDatabaseService.cs b/Services/CloudDatabaseService.cs
+index cd3a563f56c47e156090340b6761f92965672f7c..0df9e8af42601b9fdd0224b89b4ea653e4c1221e 100644
+--- a/Services/CloudDatabaseService.cs
++++ b/Services/CloudDatabaseService.cs
+@@ -210,6 +210,8 @@ public class CloudDatabaseService
+                 Enabled INTEGER NOT NULL DEFAULT 1,
+                 UseSimulator INTEGER NOT NULL DEFAULT 1,
+                 UpdatedAt TEXT NOT NULL DEFAULT '',
++                ControllerModuleId TEXT,
++                BindingRevision INTEGER NOT NULL DEFAULT 1 CHECK (BindingRevision BETWEEN 1 AND 4294967295),
+                 PRIMARY KEY (StoreId, ElevatorId)
+             );
+ 
+@@ -228,6 +230,7 @@ public class CloudDatabaseService
+ 
+         using var cmd = new SqliteCommand(ddl, conn);
+         cmd.ExecuteNonQuery();
++        EnsureElevatorHardwareSchema(conn);
+ 
+         // Ensure TargetRobotId column exists on AdMedia for existing databases
+         try
+@@ -2692,6 +2695,192 @@ public class CloudDatabaseService
+         return set.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+     }
+ 
++    private static void EnsureElevatorHardwareSchema(SqliteConnection connection)
++    {
++        using var transaction = connection.BeginTransaction(deferred: false);
++        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
++        using (var command = new SqliteCommand("PRAGMA table_info(Elevators);", connection, transaction))
++        using (var reader = command.ExecuteReader())
++        {
++            while (reader.Read()) columns.Add(reader.GetString(1));
++        }
++
++        if (!columns.Contains("ControllerModuleId"))
++        {
++            using var command = new SqliteCommand(
++                "ALTER TABLE Elevators ADD COLUMN ControllerModuleId TEXT;", connection, transaction);
++            command.ExecuteNonQuery();
++        }
++        if (!columns.Contains("BindingRevision"))
++        {
++            using var command = new SqliteCommand(@"
++                ALTER TABLE Elevators ADD COLUMN BindingRevision INTEGER NOT NULL DEFAULT 1
++                CHECK (BindingRevision BETWEEN 1 AND 4294967295);", connection, transaction);
++            command.ExecuteNonQuery();
++        }
++
++        using var constraints = new SqliteCommand(@"
++            CREATE UNIQUE INDEX IF NOT EXISTS ElevatorControllerModuleUnique
++            ON Elevators(ControllerModuleId) WHERE ControllerModuleId IS NOT NULL;
++
++            CREATE TRIGGER IF NOT EXISTS ElevatorBindingLimitInsert
++            BEFORE INSERT ON ElevatorBindings WHEN NEW.Enabled = 1 AND EXISTS (
++                SELECT 1 FROM Elevators WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId
++                AND ControllerModuleId IS NOT NULL
++            ) AND 8 <= (
++                SELECT COUNT(*) FROM ElevatorBindings WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId
++                AND Enabled = 1 AND RobotId <> NEW.RobotId
++            )
++            BEGIN
++                SELECT RAISE(ABORT, 'TOO_MANY_ROBOTS');
++            END;
++
++            CREATE TRIGGER IF NOT EXISTS ElevatorBindingLimitEnable
++            BEFORE UPDATE OF Enabled ON ElevatorBindings WHEN NEW.Enabled = 1 AND OLD.Enabled <> 1 AND EXISTS (
++                SELECT 1 FROM Elevators WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId
++                AND ControllerModuleId IS NOT NULL
++            ) AND 8 <= (
++                SELECT COUNT(*) FROM ElevatorBindings WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId
++                AND Enabled = 1 AND RobotId <> NEW.RobotId
++            )
++            BEGIN
++                SELECT RAISE(ABORT, 'TOO_MANY_ROBOTS');
++            END;
++
++            CREATE TRIGGER IF NOT EXISTS ElevatorBindingRevisionInsert
++            AFTER INSERT ON ElevatorBindings WHEN NEW.Enabled = 1
++            BEGIN
++                UPDATE Elevators SET BindingRevision = BindingRevision + 1
++                WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId;
++            END;
++
++            CREATE TRIGGER IF NOT EXISTS ElevatorBindingRevisionUpdate
++            AFTER UPDATE OF Enabled ON ElevatorBindings WHEN (OLD.Enabled = 1) != (NEW.Enabled = 1)
++            BEGIN
++                UPDATE Elevators SET BindingRevision = BindingRevision + 1
++                WHERE StoreId = NEW.StoreId AND ElevatorId = NEW.ElevatorId;
++            END;
++
++            CREATE TRIGGER IF NOT EXISTS ElevatorBindingRevisionDelete
++            AFTER DELETE ON ElevatorBindings WHEN OLD.Enabled = 1
++            BEGIN
++                UPDATE Elevators SET BindingRevision = BindingRevision + 1
++                WHERE StoreId = OLD.StoreId AND ElevatorId = OLD.ElevatorId;
++            END;", connection, transaction);
++        constraints.ExecuteNonQuery();
++        transaction.Commit();
++    }
++
++    public ElevatorItem? GetElevatorHardwareBinding(string storeId, string elevatorId)
++    {
++        using var connection = new SqliteConnection(_connectionString);
++        connection.Open();
++        return ReadElevatorHardwareBinding(connection, null,
++            MqttIdHelper.Normalize(storeId), MqttIdHelper.Normalize(elevatorId));
++    }
++
++    public (ElevatorItem? cabin, string[] robotIds) GetB24mBindingSnapshot(string storeId, string elevatorId)
++    {
++        using var connection = new SqliteConnection(_connectionString);
++        connection.Open();
++        using var transaction = connection.BeginTransaction(deferred: true);
++        string store = MqttIdHelper.Normalize(storeId);
++        string elevator = MqttIdHelper.Normalize(elevatorId);
++        var cabin = ReadElevatorHardwareBinding(connection, transaction, store, elevator);
++        if (cabin == null) return (null, Array.Empty<string>());
++
++        var robotIds = new List<string>();
++        using (var command = new SqliteCommand(@"
++            SELECT RobotId FROM ElevatorBindings
++            WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId AND Enabled = 1
++            ORDER BY RobotId;", connection, transaction))
++        {
++            command.Parameters.AddWithValue("@StoreId", store);
++            command.Parameters.AddWithValue("@ElevatorId", elevator);
++            using var reader = command.ExecuteReader();
++            while (reader.Read()) robotIds.Add(reader.GetString(0));
++        }
++        transaction.Commit();
++        return (cabin, robotIds.ToArray());
++    }
++
++    private static ElevatorItem? ReadElevatorHardwareBinding(
++        SqliteConnection connection, SqliteTransaction? transaction, string storeId, string elevatorId)
++    {
++        using var command = new SqliteCommand(@"
++            SELECT StoreId, ElevatorId, ControllerModuleId, BindingRevision, Enabled, UseSimulator
++            FROM Elevators WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId;", connection, transaction);
++        command.Parameters.AddWithValue("@StoreId", storeId);
++        command.Parameters.AddWithValue("@ElevatorId", elevatorId);
++        using var reader = command.ExecuteReader();
++        if (!reader.Read()) return null;
++        return new ElevatorItem
++        {
++            StoreId = reader.GetString(0),
++            ElevatorId = reader.GetString(1),
++            ControllerModuleId = reader.IsDBNull(2) ? null : reader.GetString(2),
++            BindingRevision = checked((uint)reader.GetInt64(3)),
++            Enabled = reader.GetInt32(4) == 1,
++            UseSimulator = reader.GetInt32(5) == 1
++        };
++    }
++
++    public string? PairElevatorB24m(string storeId, string elevatorId, string moduleId)
++    {
++        if (moduleId is null || !System.Text.RegularExpressions.Regex.IsMatch(moduleId, @"\A[a-z0-9][a-z0-9_-]{0,63}\z"))
++            return "INVALID_MODULE_ID";
++
++        using var connection = new SqliteConnection(_connectionString);
++        connection.Open();
++        using var transaction = connection.BeginTransaction(deferred: false);
++        string store = MqttIdHelper.Normalize(storeId);
++        string elevator = MqttIdHelper.Normalize(elevatorId);
++
++        using (var command = new SqliteCommand(@"
++            SELECT ControllerModuleId, Enabled, UseSimulator FROM Elevators
++            WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId;", connection, transaction))
++        {
++            command.Parameters.AddWithValue("@StoreId", store);
++            command.Parameters.AddWithValue("@ElevatorId", elevator);
++            using var reader = command.ExecuteReader();
++            if (!reader.Read()) return "CABIN_NOT_FOUND";
++            if (reader.GetInt32(1) != 1) return "CABIN_DISABLED";
++            if (reader.GetInt32(2) == 1) return "SIMULATOR_ENABLED";
++            if (!reader.IsDBNull(0))
++                return string.Equals(reader.GetString(0), moduleId, StringComparison.Ordinal)
++                    ? null : "CABIN_ALREADY_PAIRED";
++        }
++
++        using (var command = new SqliteCommand(@"
++            SELECT 1 FROM Elevators WHERE ControllerModuleId = @ModuleId LIMIT 1;", connection, transaction))
++        {
++            command.Parameters.AddWithValue("@ModuleId", moduleId);
++            if (command.ExecuteScalar() != null) return "MODULE_ALREADY_PAIRED";
++        }
++
++        using (var command = new SqliteCommand(@"
++            SELECT COUNT(*) FROM ElevatorBindings
++            WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId AND Enabled = 1;", connection, transaction))
++        {
++            command.Parameters.AddWithValue("@StoreId", store);
++            command.Parameters.AddWithValue("@ElevatorId", elevator);
++            if ((long)(command.ExecuteScalar() ?? 0L) > 8) return "TOO_MANY_ROBOTS";
++        }
++
++        using (var command = new SqliteCommand(@"
++            UPDATE Elevators SET ControllerModuleId = @ModuleId, UpdatedAt = @UpdatedAt
++            WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId;", connection, transaction))
++        {
++            command.Parameters.AddWithValue("@ModuleId", moduleId);
++            command.Parameters.AddWithValue("@UpdatedAt", DateTime.UtcNow.ToString("o"));
++            command.Parameters.AddWithValue("@StoreId", store);
++            command.Parameters.AddWithValue("@ElevatorId", elevator);
++            command.ExecuteNonQuery();
++        }
++        transaction.Commit();
++        return null;
++    }
++
+     public List<ElevatorItem> GetElevators(string? storeId = null)
+     {
+         var list = new List<ElevatorItem>();
+@@ -2708,13 +2897,13 @@ public class CloudDatabaseService
+         if (!string.IsNullOrWhiteSpace(storeId))
+         {
+             string normStore = MqttIdHelper.Normalize(storeId);
+-            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson FROM Elevators WHERE lower(StoreId) = lower(@StoreId) OR lower(StoreId) = lower(@RawStore) ORDER BY StoreId, ElevatorId;";
++            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson, ControllerModuleId, BindingRevision FROM Elevators WHERE lower(StoreId) = lower(@StoreId) OR lower(StoreId) = lower(@RawStore) ORDER BY StoreId, ElevatorId;";
+             cmd.Parameters.AddWithValue("@StoreId", normStore);
+             cmd.Parameters.AddWithValue("@RawStore", storeId.Trim());
+         }
+         else
+         {
+-            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson FROM Elevators ORDER BY StoreId, ElevatorId;";
++            cmd.CommandText = "SELECT StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson, ControllerModuleId, BindingRevision FROM Elevators ORDER BY StoreId, ElevatorId;";
+         }
+ 
+         using var r = cmd.ExecuteReader();
+@@ -2754,7 +2943,9 @@ public class CloudDatabaseService
+                 ControllerPassword = r.IsDBNull(5) ? "" : r.GetString(5),
+                 Enabled = r.GetInt32(6) == 1,
+                 UseSimulator = r.GetInt32(7) == 1,
+-                UpdatedAt = r.IsDBNull(8) ? "" : r.GetString(8)
++                UpdatedAt = r.IsDBNull(8) ? "" : r.GetString(8),
++                ControllerModuleId = r.IsDBNull(10) ? null : r.GetString(10),
++                BindingRevision = checked((uint)r.GetInt64(11))
+             });
+         }
+         return list;
+@@ -2809,6 +3000,29 @@ public class CloudDatabaseService
+         }
+         catch { }
+ 
++        using var transaction = conn.BeginTransaction(deferred: false);
++        string? pairedModule = null;
++        uint bindingRevision = 1;
++        using (var existing = new SqliteCommand(@"
++            SELECT ControllerModuleId, BindingRevision, ControllerUsername, ControllerPassword
++            FROM Elevators WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId;", conn, transaction))
++        {
++            existing.Parameters.AddWithValue("@StoreId", storeId);
++            existing.Parameters.AddWithValue("@ElevatorId", elevatorId);
++            using var reader = existing.ExecuteReader();
++            if (reader.Read())
++            {
++                pairedModule = reader.IsDBNull(0) ? null : reader.GetString(0);
++                bindingRevision = checked((uint)reader.GetInt64(1));
++                if (pairedModule != null)
++                {
++                    if (item.UseSimulator) throw new InvalidOperationException("SIMULATOR_BLOCKED_WHILE_PAIRED");
++                    if (string.IsNullOrWhiteSpace(item.ControllerUsername)) ctrlUser = reader.GetString(2);
++                    if (string.IsNullOrWhiteSpace(item.ControllerPassword)) ctrlPass = reader.GetString(3);
++                }
++            }
++        }
++
+         using var cmd = new SqliteCommand(@"
+             INSERT INTO Elevators (StoreId, ElevatorId, Name, FloorsJson, ControllerUsername, ControllerPassword, Enabled, UseSimulator, UpdatedAt, FloorMappingsJson)
+             VALUES (@StoreId, @ElevatorId, @Name, @FloorsJson, @CtrlUser, @CtrlPass, @Enabled, @UseSim, @UpdatedAt, @FloorMappingsJson)
+@@ -2820,7 +3034,7 @@ public class CloudDatabaseService
+                 Enabled = @Enabled,
+                 UseSimulator = @UseSim,
+                 UpdatedAt = @UpdatedAt,
+-                FloorMappingsJson = @FloorMappingsJson;", conn);
++                FloorMappingsJson = @FloorMappingsJson;", conn, transaction);
+         cmd.Parameters.AddWithValue("@StoreId", storeId);
+         cmd.Parameters.AddWithValue("@ElevatorId", elevatorId);
+         cmd.Parameters.AddWithValue("@Name", string.IsNullOrWhiteSpace(item.Name) ? elevatorId : item.Name.Trim());
+@@ -2832,6 +3046,7 @@ public class CloudDatabaseService
+         cmd.Parameters.AddWithValue("@UpdatedAt", now);
+         cmd.Parameters.AddWithValue("@FloorMappingsJson", System.Text.Json.JsonSerializer.Serialize(mappings));
+         cmd.ExecuteNonQuery();
++        transaction.Commit();
+ 
+         item.StoreId = storeId;
+         item.ElevatorId = elevatorId;
+@@ -2839,6 +3054,8 @@ public class CloudDatabaseService
+         item.FloorMappings = mappings;
+         item.ControllerUsername = ctrlUser;
+         item.ControllerPassword = ctrlPass;
++        item.ControllerModuleId = pairedModule;
++        item.BindingRevision = bindingRevision;
+         item.UpdatedAt = now;
+         return item;
+     }
+@@ -2849,16 +3066,27 @@ public class CloudDatabaseService
+         string e = MqttIdHelper.Normalize(elevatorId);
+         using var conn = new SqliteConnection(_connectionString);
+         conn.Open();
+-        using (var delB = new SqliteCommand("DELETE FROM ElevatorBindings WHERE StoreId = @S AND ElevatorId = @E;", conn))
++        using var transaction = conn.BeginTransaction(deferred: false);
++        using (var paired = new SqliteCommand(@"
++            SELECT 1 FROM Elevators WHERE StoreId = @S AND ElevatorId = @E
++            AND ControllerModuleId IS NOT NULL;", conn, transaction))
++        {
++            paired.Parameters.AddWithValue("@S", s);
++            paired.Parameters.AddWithValue("@E", e);
++            if (paired.ExecuteScalar() != null) throw new InvalidOperationException("B24M_PAIRED");
++        }
++        using (var delB = new SqliteCommand("DELETE FROM ElevatorBindings WHERE StoreId = @S AND ElevatorId = @E;", conn, transaction))
+         {
+             delB.Parameters.AddWithValue("@S", s);
+             delB.Parameters.AddWithValue("@E", e);
+             delB.ExecuteNonQuery();
+         }
+-        using var cmd = new SqliteCommand("DELETE FROM Elevators WHERE StoreId = @S AND ElevatorId = @E;", conn);
++        using var cmd = new SqliteCommand("DELETE FROM Elevators WHERE StoreId = @S AND ElevatorId = @E;", conn, transaction);
+         cmd.Parameters.AddWithValue("@S", s);
+         cmd.Parameters.AddWithValue("@E", e);
+-        return cmd.ExecuteNonQuery() > 0;
++        bool deleted = cmd.ExecuteNonQuery() > 0;
++        transaction.Commit();
++        return deleted;
+     }
+ 
+     public List<ElevatorBindingItem> GetElevatorBindings(string? storeId = null, string? elevatorId = null)
+@@ -2933,7 +3161,14 @@ public class CloudDatabaseService
+         cmd.Parameters.AddWithValue("@P", pass);
+         cmd.Parameters.AddWithValue("@En", b.Enabled ? 1 : 0);
+         cmd.Parameters.AddWithValue("@At", now);
+-        cmd.ExecuteNonQuery();
++        try
++        {
++            cmd.ExecuteNonQuery();
++        }
++        catch (SqliteException e) when (e.SqliteErrorCode == 19 && e.Message.Contains("TOO_MANY_ROBOTS", StringComparison.Ordinal))
++        {
++            throw new InvalidOperationException("TOO_MANY_ROBOTS", e);
++        }
+ 
+         b.StoreId = storeId;
+         b.ElevatorId = elevatorId;
+diff --git a/Services/ElevatorControllerService.cs b/Services/ElevatorControllerService.cs
+index c20244594956aa3fc3ecbf7537c0f8bcf3a1a43d..57d8139a85f5be6075d90c801d1a7c207872c0cf 100644
+--- a/Services/ElevatorControllerService.cs
++++ b/Services/ElevatorControllerService.cs
+@@ -106,6 +106,9 @@ public class ElevatorControllerService : IHostedService
+         }
+     }
+ 
++    public bool HasSimulatorRuntime(string storeId, string elevatorId)
++        => _cabins.ContainsKey($"{MqttIdHelper.Normalize(storeId)}/{MqttIdHelper.Normalize(elevatorId)}");
++
+     public object GetStatusSnapshot(string? storeId = null)
+     {
+         var normStore = string.IsNullOrWhiteSpace(storeId) ? null : MqttIdHelper.Normalize(storeId);
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 5b4f3778f35f4442a4f92487e6ece2a4a2997fe0..faae79f6f75aaf0388a9f0bc115259df533b4aa9 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -1,6 +1,11 @@
+ using System;
+ using System.Collections.Concurrent;
++using System.Collections;
++using System.Collections.Generic;
++using System.Globalization;
+ using System.Linq;
++using System.Security.Cryptography;
++using System.Text.RegularExpressions;
+ using System.Net;
+ using System.Text;
+ using System.Text.Json;
+@@ -10,6 +15,7 @@ using LeHoangCloudServer.Models;
+ using Microsoft.AspNetCore.SignalR;
+ using Microsoft.Extensions.Logging;
+ using MQTTnet;
++using MQTTnet.Formatter;
+ using MQTTnet.Protocol;
+ using MQTTnet.Server;
+ 
+@@ -23,6 +29,20 @@ public class MqttBrokerService
+     private readonly ILogger<MqttBrokerService> _logger;
+     private MqttServer? _mqttServer;
+ 
++    private const string ServerSenderId = "LeHoangCloudServer";
++    private const string BindingRequestKind = "binding-request";
++    private const string BindingsKind = "bindings";
++    private const int MaxB24mRobots = 8;
++    private static readonly object s_clientSessionKey = new();
++    private static readonly Regex s_mqttId = new(@"\A[a-z0-9][a-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant);
++    private static readonly string[] s_utcFormats =
++        { "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'" };
++
++    private sealed record B24mBindingRequest(string ControllerSessionId, string MessageId);
++    private sealed record B24mStatus(string StoreId, string ElevatorId, string ModuleId, bool Online,
++        string ControllerSessionId, uint StateSeq, string? CurrentFloor, string DoorState, bool? CarStopped,
++        string ControllerStatus, string? FaultCode, DateTimeOffset UpdatedAt);
++
+     // Track connected client sessions for ACL lookup & instant revocation
+     private sealed class MqttClientSessionInfo
+     {
+@@ -31,6 +51,11 @@ public class MqttBrokerService
+         public string StoreId { get; set; } = "";
+         public string ElevatorId { get; set; } = "";
+         public string RobotId { get; set; } = "";
++        public string Username { get; init; } = "";
++        public byte[]? B24mCredentialStamp { get; init; }
++        public bool IsB24m => B24mCredentialStamp != null;
++        public volatile B24mBindingRequest? BindingRequest;
++        public volatile B24mStatus? Status;
+     }
+ 
+     private readonly ConcurrentDictionary<string, MqttClientSessionInfo> _sessions = new(StringComparer.OrdinalIgnoreCase);
+@@ -59,14 +84,18 @@ public class MqttBrokerService
+         server.ValidatingConnectionAsync += args =>
+         {
+             string clientId = args.ClientId?.Trim() ?? "";
+-            if (string.IsNullOrWhiteSpace(clientId))
++            if (string.IsNullOrWhiteSpace(clientId) || clientId.Equals(ServerSenderId, StringComparison.OrdinalIgnoreCase))
+             {
+                 args.ReasonCode = MqttConnectReasonCode.ClientIdentifierNotValid;
+                 return Task.CompletedTask;
+             }
+ 
++            var cabins = _db.GetElevators();
++            var pairedCabin = cabins.FirstOrDefault(c => !string.IsNullOrEmpty(c.ControllerModuleId) &&
++                clientId.Equals(c.ControllerModuleId, StringComparison.OrdinalIgnoreCase));
++
+             // Internal Cloud simulator / bridge
+-            if (clientId.StartsWith("lh-internal-", StringComparison.OrdinalIgnoreCase) &&
++            if (pairedCabin == null && clientId.StartsWith("lh-internal-", StringComparison.OrdinalIgnoreCase) &&
+                 (args.Endpoint?.Contains("192.168.0.123") == true || args.Endpoint?.Contains("127.0.0.1") == true || args.Endpoint?.Contains("::1") == true || string.IsNullOrEmpty(args.Endpoint)))
+             {
+                 _sessions[clientId] = new MqttClientSessionInfo { ClientId = clientId, Role = "internal" };
+@@ -84,27 +113,52 @@ public class MqttBrokerService
+                 return Task.CompletedTask;
+             }
+ 
+-            _sessions[clientId] = new MqttClientSessionInfo
++            var cabin = auth.role == "controller"
++                ? cabins.FirstOrDefault(c => c.StoreId == auth.storeId && c.ElevatorId == auth.elevatorId)
++                : null;
++            bool isPaired = cabin != null && !string.IsNullOrEmpty(cabin.ControllerModuleId);
++            if ((pairedCabin != null && !ReferenceEquals(cabin, pairedCabin)) ||
++                (isPaired && (!cabin!.Enabled || cabin.UseSimulator || args.ClientId != cabin.ControllerModuleId ||
++                    cabin.ControllerUsername != user || !s_mqttId.IsMatch(clientId) || args.CleanSession != true ||
++                    args.ProtocolVersion != MqttProtocolVersion.V311)))
++            {
++                args.ReasonCode = MqttConnectReasonCode.NotAuthorized;
++                return Task.CompletedTask;
++            }
++
++            var session = new MqttClientSessionInfo
+             {
+                 ClientId = clientId,
+                 Role = auth.role,
+                 StoreId = auth.storeId,
+                 ElevatorId = auth.elevatorId,
+-                RobotId = auth.robotId
++                RobotId = auth.robotId,
++                Username = user,
++                B24mCredentialStamp = isPaired ? CredentialStamp(pass) : null
+             };
++            if (isPaired)
++                args.SessionItems[s_clientSessionKey] = session;
++            else
++                _sessions[clientId] = session;
+             args.ReasonCode = MqttConnectReasonCode.Success;
+             return Task.CompletedTask;
+         };
+ 
+         server.ClientConnectedAsync += args =>
+         {
++            if (args.SessionItems[s_clientSessionKey] is MqttClientSessionInfo session)
++                _sessions[session.ClientId] = session;
+             _logger.LogInformation("MQTT client connected: {ClientId} ({Endpoint})", args.ClientId, args.Endpoint);
+             return Task.CompletedTask;
+         };
+ 
+         server.ClientDisconnectedAsync += args =>
+         {
+-            _sessions.TryRemove(args.ClientId, out _);
++            if (args.SessionItems[s_clientSessionKey] is MqttClientSessionInfo session)
++                _sessions.TryRemove(new KeyValuePair<string, MqttClientSessionInfo>(session.ClientId, session));
++            else if (args.DisconnectType != MqttClientDisconnectType.Takeover &&
++                _sessions.TryGetValue(args.ClientId, out var legacy) && !legacy.IsB24m)
++                _sessions.TryRemove(new KeyValuePair<string, MqttClientSessionInfo>(legacy.ClientId, legacy));
+             _logger.LogInformation("MQTT client disconnected: {ClientId}", args.ClientId);
+             return Task.CompletedTask;
+         };
+@@ -112,12 +166,27 @@ public class MqttBrokerService
+         server.InterceptingSubscriptionAsync += args =>
+         {
+             string topic = args.TopicFilter?.Topic ?? "";
+-            if (!_sessions.TryGetValue(args.ClientId, out var session))
++            if (!TryGetSession(args.ClientId, args.SessionItems, out var session))
+             {
++                args.ProcessSubscription = false;
+                 args.Response.ReasonCode = MqttSubscribeReasonCode.NotAuthorized;
+                 return Task.CompletedTask;
+             }
+ 
++            if (TryParseElevatorTopic(topic, out var configStore, out var configElevator, out var configKind, out _) &&
++                configKind is BindingRequestKind or BindingsKind)
++            {
++                bool allowedConfig = configKind == BindingsKind &&
++                    args.TopicFilter?.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce &&
++                    InScope(session, configStore, configElevator) &&
++                    IsAuthorizedB24m(session, FindCabin(configStore, configElevator));
++                args.ProcessSubscription = allowedConfig;
++                args.Response.ReasonCode = allowedConfig
++                    ? MqttSubscribeReasonCode.GrantedQoS1
++                    : MqttSubscribeReasonCode.NotAuthorized;
++                return Task.CompletedTask;
++            }
++
+             if (session.Role == "internal")
+             {
+                 args.Response.ReasonCode = MqttSubscribeReasonCode.GrantedQoS1;
+@@ -128,12 +197,14 @@ public class MqttBrokerService
+             if (topic.Contains('+') || topic.Contains('#'))
+             {
+                 _logger.LogWarning("MQTT ACL denied wildcard subscribe {Topic} for {ClientId}", topic, args.ClientId);
++                args.ProcessSubscription = false;
+                 args.Response.ReasonCode = MqttSubscribeReasonCode.TopicFilterInvalid;
+                 return Task.CompletedTask;
+             }
+ 
+             if (!TryParseElevatorTopic(topic, out var storeId, out var elevatorId, out var subKind, out var robotId))
+             {
++                args.ProcessSubscription = false;
+                 args.Response.ReasonCode = MqttSubscribeReasonCode.NotAuthorized;
+                 return Task.CompletedTask;
+             }
+@@ -155,9 +226,8 @@ public class MqttBrokerService
+             }
+             else if (session.Role == "controller")
+             {
+-                if (subKind == "up" &&
+-                    string.Equals(storeId, session.StoreId, StringComparison.OrdinalIgnoreCase) &&
+-                    string.Equals(elevatorId, session.ElevatorId, StringComparison.OrdinalIgnoreCase) &&
++                if (subKind == "up" && InScope(session, storeId, elevatorId) &&
++                    CanUseController(session, FindCabin(storeId, elevatorId)) &&
+                     _db.IsElevatorBindingEnabled(storeId, elevatorId, robotId))
+                 {
+                     allowed = true;
+@@ -167,6 +237,7 @@ public class MqttBrokerService
+             if (!allowed)
+             {
+                 _logger.LogWarning("MQTT ACL denied subscribe {Topic} for {ClientId} (role={Role})", topic, args.ClientId, session.Role);
++                args.ProcessSubscription = false;
+                 args.Response.ReasonCode = MqttSubscribeReasonCode.NotAuthorized;
+                 return Task.CompletedTask;
+             }
+@@ -178,7 +249,7 @@ public class MqttBrokerService
+         server.InterceptingPublishAsync += async args =>
+         {
+             string topic = args.ApplicationMessage.Topic ?? "";
+-            if (string.Equals(args.ClientId, "LeHoangCloudServer", StringComparison.OrdinalIgnoreCase))
++            if (args.ClientId == ServerSenderId && ReferenceEquals(args.SessionItems, server.ServerSessionItems))
+             {
+                 return;
+             }
+@@ -195,7 +266,7 @@ public class MqttBrokerService
+                 return;
+             }
+ 
+-            if (!_sessions.TryGetValue(args.ClientId, out var session))
++            if (!TryGetSession(args.ClientId, args.SessionItems, out var session))
+             {
+                 args.ProcessPublish = false;
+                 return;
+@@ -215,6 +286,34 @@ public class MqttBrokerService
+                 return;
+             }
+ 
++            if (subKind is BindingRequestKind or BindingsKind)
++            {
++                // Consume validated requests here. Only broker-injected replies may use the response topic.
++                args.ProcessPublish = false;
++                if (subKind == BindingRequestKind && InScope(session, storeId, elevatorId) &&
++                    args.ApplicationMessage.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce &&
++                    IsAuthorizedB24m(session, FindCabin(storeId, elevatorId)) &&
++                    TryReadBindingRequest(segment, session, out var request))
++                {
++                    var previous = session.BindingRequest;
++                    if (previous == null || previous.ControllerSessionId == request.ControllerSessionId)
++                    {
++                        session.BindingRequest = request;
++                        await PublishB24mBindingsAsync(session, request);
++                        return;
++                    }
++                }
++                args.Response.ReasonCode = MqttPubAckReasonCode.NotAuthorized;
++                return;
++            }
++
++            if (session.Role == "internal" && (subKind is "presence" or "state" or "down") &&
++                UsesPhysicalB24m(FindCabin(storeId, elevatorId)))
++            {
++                args.ProcessPublish = false;
++                return;
++            }
++
+             if (session.Role != "internal")
+             {
+                 bool allowed = false;
+@@ -224,9 +323,8 @@ public class MqttBrokerService
+                 {
+                     allowed = true;
+                 }
+-                else if (session.Role == "controller" &&
+-                         string.Equals(storeId, session.StoreId, StringComparison.OrdinalIgnoreCase) &&
+-                         string.Equals(elevatorId, session.ElevatorId, StringComparison.OrdinalIgnoreCase))
++                else if (session.Role == "controller" && InScope(session, storeId, elevatorId) &&
++                         CanUseController(session, FindCabin(storeId, elevatorId)))
+                 {
+                     if (subKind == "presence" || subKind == "state")
+                         allowed = true;
+@@ -249,6 +347,34 @@ public class MqttBrokerService
+                 args.ProcessPublish = false;
+                 return;
+             }
++            if (session.IsB24m && subKind == "state" && !UpdateB24mStatus(segment, session))
++                args.ProcessPublish = false;
++        };
++
++        server.InterceptingClientEnqueueAsync += args =>
++        {
++            if (!TryParseElevatorTopic(args.ApplicationMessage.Topic, out var storeId, out var elevatorId,
++                    out var subKind, out var robotId))
++                return Task.CompletedTask;
++
++            _sessions.TryGetValue(args.ReceiverClientId, out var session);
++            if (subKind == BindingsKind)
++            {
++                args.AcceptEnqueue = args.SenderClientId == ServerSenderId && session != null &&
++                    InScope(session, storeId, elevatorId) &&
++                    IsAuthorizedB24m(session, FindCabin(storeId, elevatorId)) &&
++                    MatchesB24mBindingResponse(args.ApplicationMessage.PayloadSegment, session);
++            }
++            else if (subKind == "up" && session != null)
++            {
++                var cabin = FindCabin(storeId, elevatorId);
++                if (session.Role == "controller")
++                    args.AcceptEnqueue = InScope(session, storeId, elevatorId) &&
++                        CanUseController(session, cabin) && _db.IsElevatorBindingEnabled(storeId, elevatorId, robotId);
++                else if (session.Role == "internal" && UsesPhysicalB24m(cabin))
++                    args.AcceptEnqueue = false;
++            }
++            return Task.CompletedTask;
+         };
+     }
+ 
+@@ -271,6 +397,13 @@ public class MqttBrokerService
+             subKind = parts[7];
+             return true;
+         }
++        if (parts.Length == 9 && parts[7] == "config" && (parts[8] is BindingRequestKind or BindingsKind) &&
++            s_mqttId.IsMatch(storeId) && s_mqttId.IsMatch(elevatorId) &&
++            topic == $"lh/elevator/v1/stores/{storeId}/elevators/{elevatorId}/config/{parts[8]}")
++        {
++            subKind = parts[8];
++            return true;
++        }
+         if (parts.Length == 10 && parts[7] == "robots" && (parts[9] == "up" || parts[9] == "down"))
+         {
+             robotId = parts[8];
+@@ -306,6 +439,222 @@ public class MqttBrokerService
+         }
+     }
+ 
++    private bool TryGetSession(string clientId, IDictionary items, out MqttClientSessionInfo session)
++    {
++        if (!_sessions.TryGetValue(clientId, out session!))
++            return false;
++        // Paired controllers use a clean session and a connection-local authentication marker.
++        return !session.IsB24m || ReferenceEquals(items[s_clientSessionKey], session);
++    }
++
++    private ElevatorItem? FindCabin(string storeId, string elevatorId) =>
++        _db.GetElevators(storeId).FirstOrDefault(cabin =>
++            cabin.StoreId == MqttIdHelper.Normalize(storeId) &&
++            cabin.ElevatorId == MqttIdHelper.Normalize(elevatorId));
++
++    private static bool InScope(MqttClientSessionInfo session, string storeId, string elevatorId) =>
++        string.Equals(session.StoreId, storeId, StringComparison.OrdinalIgnoreCase) &&
++        string.Equals(session.ElevatorId, elevatorId, StringComparison.OrdinalIgnoreCase);
++
++    private static bool UsesPhysicalB24m(ElevatorItem? cabin) =>
++        cabin is { Enabled: true, UseSimulator: false } && !string.IsNullOrEmpty(cabin.ControllerModuleId);
++
++    private static byte[] CredentialStamp(string password) => SHA256.HashData(Encoding.UTF8.GetBytes(password));
++
++    private static bool IsAuthorizedB24m(MqttClientSessionInfo session, ElevatorItem? cabin) =>
++        session.Role == "controller" && session.B24mCredentialStamp is { } credential &&
++        UsesPhysicalB24m(cabin) && cabin!.ControllerModuleId == session.ClientId &&
++        cabin.ControllerUsername == session.Username &&
++        CryptographicOperations.FixedTimeEquals(credential, CredentialStamp(cabin.ControllerPassword));
++
++    private static bool CanUseController(MqttClientSessionInfo session, ElevatorItem? cabin) =>
++        session.IsB24m ? IsAuthorizedB24m(session, cabin) : string.IsNullOrEmpty(cabin?.ControllerModuleId);
++
++    private static string? ReadString(JsonElement value, string field) =>
++        value.TryGetProperty(field, out var property) && property.ValueKind == JsonValueKind.String
++            ? property.GetString() : null;
++
++    private static bool IsFresh(DateTimeOffset stamp, DateTimeOffset now, int maxAgeSeconds)
++    {
++        var age = now - stamp;
++        return age >= TimeSpan.FromSeconds(-2) && age <= TimeSpan.FromSeconds(maxAgeSeconds);
++    }
++
++    private static bool IsCanonicalUuid(string? value) =>
++        Guid.TryParseExact(value, "D", out var guid) && guid != Guid.Empty && guid.ToString("D") == value;
++
++    private static bool TryReadBindingRequest(ArraySegment<byte> payload, MqttClientSessionInfo session,
++        out B24mBindingRequest request)
++    {
++        request = null!;
++        if (payload.Array == null || payload.Count is < 1 or > 2047)
++            return false;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory(), new JsonDocumentOptions { MaxDepth = 8 });
++            var root = doc.RootElement;
++            if (root.ValueKind != JsonValueKind.Object)
++                return false;
++            var keys = new HashSet<string>(StringComparer.Ordinal);
++            if (root.EnumerateObject().Any(property => !keys.Add(property.Name)) ||
++                !root.TryGetProperty("v", out var version) || version.ValueKind != JsonValueKind.Number ||
++                !version.TryGetInt32(out var v) || v != 1 || ReadString(root, "type") != "BINDING_REQUEST" ||
++                ReadString(root, "storeId") != session.StoreId || ReadString(root, "elevatorId") != session.ElevatorId ||
++                ReadString(root, "moduleId") != session.ClientId)
++                return false;
++
++            var controllerSessionId = ReadString(root, "controllerSessionId");
++            var messageId = ReadString(root, "msgId");
++            if (!IsCanonicalUuid(controllerSessionId) || !IsCanonicalUuid(messageId) ||
++                !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
++                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var stamp) ||
++                !IsFresh(stamp, DateTimeOffset.UtcNow, 10))
++                return false;
++
++            request = new B24mBindingRequest(controllerSessionId!, messageId!);
++            return true;
++        }
++        catch (JsonException)
++        {
++            return false;
++        }
++    }
++
++    private static bool MatchesB24mBindingResponse(ArraySegment<byte> payload, MqttClientSessionInfo session)
++    {
++        if (payload.Array == null || session.BindingRequest is not { } request)
++            return false;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory());
++            return doc.RootElement.ValueKind == JsonValueKind.Object &&
++                ReadString(doc.RootElement, "moduleId") == session.ClientId &&
++                ReadString(doc.RootElement, "controllerSessionId") == request.ControllerSessionId;
++        }
++        catch (JsonException)
++        {
++            return false;
++        }
++    }
++
++    private async Task PublishB24mBindingsAsync(MqttClientSessionInfo session, B24mBindingRequest request)
++    {
++        var (cabin, robots) = _db.GetB24mBindingSnapshot(session.StoreId, session.ElevatorId);
++        if (!UsesPhysicalB24m(cabin) || cabin!.ControllerModuleId != session.ClientId ||
++            !IsAuthorizedB24m(session, FindCabin(session.StoreId, session.ElevatorId)) ||
++            _sessions.GetValueOrDefault(session.ClientId) != session ||
++            session.BindingRequest?.ControllerSessionId != request.ControllerSessionId)
++            return;
++
++        var revision = cabin!.BindingRevision;
++        if (revision == 0 || robots.Length > MaxB24mRobots ||
++            robots.Distinct(StringComparer.Ordinal).Count() != robots.Length ||
++            robots.Any(robot => !s_mqttId.IsMatch(robot)))
++        {
++            _logger.LogWarning("Invalid B24M binding set for {StoreId}/{ElevatorId}", session.StoreId, session.ElevatorId);
++            return;
++        }
++
++        var topic = $"lh/elevator/v1/stores/{session.StoreId}/elevators/{session.ElevatorId}/config/{BindingsKind}";
++        var response = JsonSerializer.Serialize(new
++        {
++            v = 1,
++            type = "BINDINGS",
++            storeId = session.StoreId,
++            elevatorId = session.ElevatorId,
++            moduleId = session.ClientId,
++            controllerSessionId = request.ControllerSessionId,
++            msgId = Guid.NewGuid().ToString("D"),
++            ts = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
++            replyTo = request.MessageId,
++            bindingRev = revision,
++            robotIds = robots
++        });
++        await PublishAsync(topic, response);
++    }
++
++    private static bool UpdateB24mStatus(ArraySegment<byte> payload, MqttClientSessionInfo session)
++    {
++        if (payload.Array == null || payload.Count is < 1 or > 2047 ||
++            session.BindingRequest is not { } request)
++            return false;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory(), new JsonDocumentOptions { MaxDepth = 8 });
++            var root = doc.RootElement;
++            var keys = new HashSet<string>(StringComparer.Ordinal);
++            if (root.ValueKind != JsonValueKind.Object ||
++                root.EnumerateObject().Any(property => !keys.Add(property.Name)) ||
++                ReadString(root, "type") != "STATE" ||
++                ReadString(root, "controllerSessionId") != request.ControllerSessionId ||
++                !IsCanonicalUuid(ReadString(root, "msgId")) ||
++                !root.TryGetProperty("stateSeq", out var sequence) || sequence.ValueKind != JsonValueKind.Number ||
++                !sequence.TryGetUInt32(out var seq) || seq == 0 ||
++                !root.TryGetProperty("carStopped", out var stopped) ||
++                stopped.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null) ||
++                !root.TryGetProperty("currentFloor", out var floor) ||
++                floor.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
++                return false;
++
++            var previous = session.Status;
++            if (previous != null && seq <= previous.StateSeq)
++                return false;
++            var doorState = ReadString(root, "doorState");
++            var controllerStatus = ReadString(root, "controllerStatus");
++            var faultCode = ReadString(root, "faultCode");
++            string? currentFloor = floor.GetString();
++            var now = DateTimeOffset.UtcNow;
++            if (doorState is not ("OPEN" or "CLOSED" or "OPENING" or "CLOSING" or "UNKNOWN") ||
++                controllerStatus is not ("READY" or "BUSY" or "NOT_READY" or "ERROR" or "RECOVERY") ||
++                currentFloor is { Length: > 64 } || faultCode is { Length: > 64 } ||
++                !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
++                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var stamp) ||
++                !IsFresh(stamp, now, 6))
++                return false;
++
++            session.Status = new B24mStatus(session.StoreId, session.ElevatorId, session.ClientId, true,
++                request.ControllerSessionId, seq, currentFloor, doorState,
++                stopped.ValueKind == JsonValueKind.Null ? null : stopped.GetBoolean(),
++                controllerStatus, faultCode, stamp > now ? now : stamp);
++            return true;
++        }
++        catch (JsonException)
++        {
++            return false;
++        }
++    }
++
++    public object GetB24mStatusSnapshot(string? storeId = null)
++    {
++        var now = DateTimeOffset.UtcNow;
++        string? normalized = string.IsNullOrWhiteSpace(storeId) ? null : MqttIdHelper.Normalize(storeId);
++        return _sessions.Values.Where(session => session.IsB24m &&
++                (normalized == null || session.StoreId == normalized))
++            .Where(session => IsAuthorizedB24m(session, FindCabin(session.StoreId, session.ElevatorId)))
++            .Select(session => session.Status)
++            .Where(status => status != null && now - status.UpdatedAt <= TimeSpan.FromSeconds(6)).ToArray();
++    }
++
++    public async Task RefreshB24mBindingsAsync(string storeId, string elevatorId)
++    {
++        if (_mqttServer is not { IsStarted: true } server)
++            return;
++
++        string store = MqttIdHelper.Normalize(storeId);
++        string elevator = MqttIdHelper.Normalize(elevatorId);
++        var cabin = FindCabin(store, elevator);
++        foreach (var session in _sessions.Values.Where(s => s.Role == "controller" && InScope(s, store, elevator)))
++        {
++            if (!CanUseController(session, cabin))
++            {
++                try { await server.DisconnectClientAsync(session.ClientId, MqttDisconnectReasonCode.NotAuthorized); }
++                catch (InvalidOperationException) { }
++            }
++            else if (session.IsB24m && session.BindingRequest is { } request)
++                await PublishB24mBindingsAsync(session, request);
++        }
++    }
++
+     public async Task RevokeRobotBindingAsync(string robotId)
+     {
+         if (_mqttServer == null) return;
+@@ -332,7 +681,7 @@ public class MqttBrokerService
+             .Build();
+         await _mqttServer.InjectApplicationMessage(new InjectedMqttApplicationMessage(msg)
+         {
+-            SenderClientId = "LeHoangCloudServer"
++            SenderClientId = ServerSenderId
+         });
+     }
+ 
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index f3795ac6a3cc4d09a70ea5243a7452970c145d03..255ee881fe5cf247c93fecb53bdade985fc70668 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -7808,6 +7808,7 @@
+       const elevators = data.elevators || [];
+       const bindings = data.bindings || [];
+       const runtime = data.runtime || [];
++      const b24mRuntime = Array.isArray(data.b24mRuntime) ? data.b24mRuntime : [];
+       const visibleBots = getFilteredRobots();
+ 
+       if (elevators.length === 0) {
+@@ -7815,7 +7816,7 @@
+         return;
+       }
+ 
+-      container.innerHTML = elevators.map(el => {
++      container.innerHTML = elevators.map((el, index) => {
+         const rt = runtime.find(r => r.storeId === el.storeId && r.elevatorId === el.elevatorId);
+         const elBindings = bindings.filter(b => b.storeId === el.storeId && b.elevatorId === el.elevatorId);
+         const statusBadge = rt
+@@ -7845,10 +7846,10 @@
+             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+               <div>
+                 <div style="font-size:15px; font-weight:800; color:#0f172a;">🛗 ${el.name} <span style="font-size:12px; color:#64748b;">(${el.storeId} / ${el.elevatorId})</span></div>
+-                <div style="font-size:11.5px; color:#64748b; margin-top:2px;">Controller User: <code>${el.controllerUsername}</code> / Pass: <code>${el.controllerPassword}</code></div>
+               </div>
+               <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+-                ${statusBadge}
++                <span class="cabin-fleet-status">${statusBadge}</span>
++                <span class="cabin-b24m-status" role="status" hidden style="padding:3px 8px; border-radius:6px; font-size:11.5px; font-weight:700;"></span>
+                 <button class="btn-tool" onclick="editElevatorConfig('${el.storeId}', '${el.elevatorId}')" style="font-size:11.5px;">✏️ Sửa</button>
+                 <button class="btn-tool" onclick="syncElevatorFloors('${el.storeId}', '${el.elevatorId}')" style="font-size:11.5px; color:#0284c7; font-weight:700;">📲 Đồng bộ Tầng</button>
+                 ${rt && rt.controllerStatus === 'RECOVERY' ? `<button class="btn-tool" onclick="recoverElevator('${el.storeId}', '${el.elevatorId}')" style="color:#dc2626; font-weight:700;">🛠️ Giải phóng RECOVERY</button>` : ''}
+@@ -7856,10 +7857,195 @@
+               </div>
+             </div>
+             <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">${floorBadges}</div>
++            ${renderB24mPairing(index)}
+             <div style="display:flex; flex-direction:column; gap:6px;">${botChecks || '<span style="font-size:12px; color:#64748b;">Chưa có robot nào trong chi nhánh.</span>'}</div>
+           </div>
+         `;
+       }).join("");
++
++      container.querySelectorAll(".b24m-pair-form").forEach((form, index) => {
++        bindB24mPairingForm(form, elevators[index], elevators, b24mRuntime);
++      });
++    }
++
++    const b24mModuleIdPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
++
++    function renderB24mPairing(index) {
++      return `
++        <details style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:12px;">
++          <summary style="cursor:pointer; font-weight:700;">Ghép B24M · <span class="b24m-pair-status"></span></summary>
++          <p style="margin:8px 0 4px;">Chế độ cabin: <b class="b24m-pair-mode"></b></p>
++          <p id="b24m-pair-help-${index}" style="margin:4px 0; color:#475569;">
++            Để ghép, chọn <b>Sửa</b>, bỏ chọn <b>Bật Bộ gọi thang giả lập</b> rồi chọn <b>Lưu Cabin Thang</b>. Chờ kết thúc chuyến đang chạy.
++          </p>
++          <form class="b24m-pair-form">
++            <label for="b24m-module-id-${index}" style="display:block; margin:8px 0 4px; font-weight:700;">Mã thiết bị (moduleId)</label>
++            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
++              <input id="b24m-module-id-${index}" name="moduleId" class="form-control" maxlength="64" required
++                placeholder="b24m-01" autocomplete="off" autocapitalize="none" spellcheck="false"
++                aria-describedby="b24m-module-hint-${index} b24m-pair-help-${index}" style="width:220px; max-width:100%; font-size:12px;">
++              <button type="submit" class="btn-primary" style="height:34px; padding:0 12px;">Ghép B24M</button>
++            </div>
++            <div id="b24m-module-hint-${index}" style="margin-top:4px; color:#475569;">
++              Tối đa 64 ký tự. Bắt đầu bằng chữ thường hoặc số, sau đó có thể dùng dấu gạch ngang hoặc gạch dưới.
++            </div>
++            <div class="b24m-pair-result" role="status" style="margin-top:5px; font-weight:600;"></div>
++          </form>
++          <p style="margin:10px 0 4px; font-weight:700;">Thông số nạp firmware</p>
++          <div style="display:flex; gap:6px 12px; flex-wrap:wrap; overflow-wrap:anywhere;">
++            <span>kStoreId <code class="b24m-store-id"></code></span>
++            <span>kElevatorId <code class="b24m-elevator-id"></code></span>
++            <span>kModuleId <code class="b24m-module-id"></code></span>
++            <span>MQTT User <code class="b24m-mqtt-user"></code></span>
++            <span>MQTT Pass <code class="b24m-mqtt-pass"></code>
++              <button class="btn-tool b24m-toggle-password" type="button" aria-pressed="false">Hiện mật khẩu MQTT</button>
++            </span>
++          </div>
++          <p style="margin:8px 0 0; color:#475569;">Mã tầng B24M là số từ 1 đến 23. Nhãn tầng có thể là G.</p>
++        </details>
++      `;
++    }
++
++    function latestB24mState(elevator, states) {
++      let latest;
++      for (const state of states) {
++        if (state.storeId !== elevator.storeId || state.elevatorId !== elevator.elevatorId ||
++            state.moduleId !== elevator.controllerModuleId) continue;
++        if (!latest) {
++          latest = state;
++          continue;
++        }
++        const sameSession = state.controllerSessionId && state.controllerSessionId === latest.controllerSessionId;
++        const newer = sameSession && state.stateSeq !== latest.stateSeq
++          ? state.stateSeq > latest.stateSeq
++          : (Date.parse(state.updatedAt) || 0) >= (Date.parse(latest.updatedAt) || 0);
++        if (newer) latest = state;
++      }
++      return latest;
++    }
++
++    function showB24mState(card, elevator, states) {
++      const hardwareBadge = card.querySelector(".cabin-b24m-status");
++      const fleetBadge = card.querySelector(".cabin-fleet-status");
++      const useHardwareState = !!elevator.controllerModuleId && !elevator.useSimulator;
++      hardwareBadge.hidden = !useHardwareState;
++      fleetBadge.hidden = useHardwareState;
++      if (!useHardwareState) return;
++
++      const state = latestB24mState(elevator, states);
++      const online = state?.online === true;
++      hardwareBadge.style.background = online ? "#dcfce7" : "#f1f5f9";
++      hardwareBadge.style.color = online ? "#166534" : "#475569";
++      hardwareBadge.title = "";
++      if (!state) {
++        hardwareBadge.textContent = "B24M · Chờ kết nối";
++        return;
++      }
++
++      const details = [
++        Number.isInteger(state.currentFloor) && state.currentFloor > 0 ? "Tầng " + state.currentFloor : "",
++        state.doorState ? "Cửa " + state.doorState : "",
++        state.controllerStatus || "",
++        typeof state.carStopped === "boolean" ? (state.carStopped ? "Cabin dừng" : "Cabin đang chạy") : "",
++        state.faultCode && state.faultCode !== "NONE" ? "Lỗi " + state.faultCode : ""
++      ].filter(Boolean);
++      if (state.faultCode && state.faultCode !== "NONE" && online) {
++        hardwareBadge.style.background = "#fee2e2";
++        hardwareBadge.style.color = "#991b1b";
++      }
++      const connectionStatus = online ? "B24M ONLINE" : "B24M OFFLINE";
++      hardwareBadge.textContent = details.length
++        ? connectionStatus + (online ? " · " : " · Lần cuối: ") + details.join(" · ")
++        : connectionStatus;
++      if (Number.isFinite(Date.parse(state.updatedAt))) {
++        hardwareBadge.title = "Cập nhật lúc " + new Date(state.updatedAt).toLocaleString("vi-VN");
++      }
++    }
++
++    function bindB24mPairingForm(form, elevator, elevators, states) {
++      const panel = form.closest("details");
++      const card = panel.closest(".panel-card");
++      const moduleInput = form.elements.namedItem("moduleId");
++      const submit = form.querySelector('button[type="submit"]');
++      const result = form.querySelector(".b24m-pair-result");
++      const passwordValue = panel.querySelector(".b24m-mqtt-pass");
++      const passwordButton = panel.querySelector(".b24m-toggle-password");
++
++      function showResult(message, error = false) {
++        result.textContent = message;
++        result.style.color = error ? "#b91c1c" : "#166534";
++      }
++
++      function showPairing(moduleId) {
++        panel.querySelector(".b24m-pair-status").textContent = moduleId ? "Đã ghép " + moduleId : "Chưa ghép";
++        panel.querySelector(".b24m-module-id").textContent = moduleId || "Chưa ghép";
++        moduleInput.value = moduleId || "";
++        showB24mState(card, elevator, states);
++      }
++
++      function showPassword(visible) {
++        passwordValue.textContent = visible ? elevator.controllerPassword : (elevator.controllerPassword ? "••••••••" : "Chưa cấp");
++        passwordButton.setAttribute("aria-pressed", String(visible));
++        passwordButton.textContent = visible ? "Ẩn mật khẩu MQTT" : "Hiện mật khẩu MQTT";
++      }
++
++      const canPair = elevator.enabled && !elevator.useSimulator;
++      panel.querySelector(".b24m-pair-mode").textContent = elevator.useSimulator ? "Giả lập" : "Phần cứng";
++      panel.querySelector(".b24m-store-id").textContent = elevator.storeId;
++      panel.querySelector(".b24m-elevator-id").textContent = elevator.elevatorId;
++      panel.querySelector(".b24m-mqtt-user").textContent = elevator.controllerUsername || "Chưa cấp";
++      moduleInput.disabled = !canPair;
++      submit.disabled = !canPair;
++      showPairing(elevator.controllerModuleId);
++      showPassword(false);
++      passwordButton.hidden = !elevator.controllerPassword;
++      passwordButton.addEventListener("click", () => {
++        showPassword(passwordButton.getAttribute("aria-pressed") !== "true");
++      });
++      panel.addEventListener("toggle", () => {
++        if (!panel.open) showPassword(false);
++      });
++
++      form.addEventListener("submit", async event => {
++        event.preventDefault();
++        if (!canPair || submit.disabled) return;
++        const moduleId = moduleInput.value.trim();
++        if (!b24mModuleIdPattern.test(moduleId)) {
++          showResult("Mã thiết bị chỉ dùng chữ thường, số, dấu gạch ngang hoặc gạch dưới theo hướng dẫn.", true);
++          moduleInput.focus();
++          return;
++        }
++        if (elevators.some(other => other !== elevator && other.controllerModuleId === moduleId)) {
++          showResult("Mã thiết bị đã được ghép với cabin khác.", true);
++          moduleInput.focus();
++          return;
++        }
++
++        submit.disabled = true;
++        moduleInput.readOnly = true;
++        showResult("Đang ghép B24M…");
++        try {
++          const path = `/api/fleet/elevators/${encodeURIComponent(elevator.storeId)}/${encodeURIComponent(elevator.elevatorId)}/b24m`;
++          const response = await fetch(path, {
++            method: "POST",
++            headers: { "Content-Type": "application/json" },
++            body: JSON.stringify({ moduleId })
++          });
++          const data = await response.json().catch(() => ({}));
++          if (!response.ok || !data?.success) {
++            showResult(data?.error || "Ghép B24M thất bại. Làm mới danh sách rồi thử lại.", true);
++            return;
++          }
++          elevator.controllerModuleId = data.controllerModuleId || moduleId;
++          showPairing(elevator.controllerModuleId);
++          showResult("Đã lưu ghép nối. Dùng các mã firmware bên dưới.");
++        } catch {
++          showResult("Lỗi kết nối. Làm mới danh sách để kiểm tra trước khi thử lại.", true);
++        } finally {
++          submit.disabled = false;
++          moduleInput.readOnly = false;
++        }
++      });
+     }
+ 
+     async function saveElevatorConfig() {
