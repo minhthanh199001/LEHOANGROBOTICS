@@ -29,3 +29,9 @@ Cấu hình cabin hiện tại có thể dùng nhãn như **Tầng G**. Firmware
 Áp dụng `b24m-status-poll.patch` từ thư mục chứa `LeHoangCloudServer.csproj` sau khi đã áp dụng `b24m-pairing.patch`. Tab **Thang Máy** tải lại trạng thái mỗi 3 giây khi đang hiển thị và giữ dữ liệu đang nhập trong biểu mẫu. Khi B24M gửi `STATE` hợp lệ, web hiển thị **B24M ONLINE**, kèm số tầng RFID nếu firmware đã xác nhận số tầng. `NOT_READY` cho biết thiết bị đang gửi trạng thái và chưa sẵn sàng nhận lệnh điều khiển vật lý.
 
 Trên máy chủ Windows, đặt `CAP_NHAT_TRANG_THAI_B24M.cmd` và `Update-B24mStatusWeb.ps1` cạnh `LeHoangCloudServer.csproj`. Đặt `wwwroot/index.html` đã vá tại `remote-updates/b24m-status-poll-20261202/wwwroot/index.html` trong thư mục đó. Chạy `CAP_NHAT_TRANG_THAI_B24M.cmd /check` để kiểm tra các tệp, sau đó chạy CMD không kèm tham số để cập nhật. Script sao lưu hai tệp HTML và xác minh SHA-256. Tải lại trang web sau khi cập nhật. Để khôi phục bản HTML đã sao lưu, chạy `CAP_NHAT_TRANG_THAI_B24M.cmd /rollback`.
+
+## Lưu cấu hình cabin đã ghép B24M
+
+Áp dụng `b24m-cabin-save.patch` sau `b24m-status-poll.patch`. Giao diện khóa Bộ gọi thang giả lập ở trạng thái tắt cho cabin đã ghép B24M. Nếu server từ chối lưu, thông báo hiển thị lỗi trả về và giữ nội dung đang nhập.
+
+Trên máy chủ Windows, đặt `CAP_NHAT_LUU_CABIN_B24M.cmd` và bản mới của `Update-B24mStatusWeb.ps1` cạnh `LeHoangCloudServer.csproj`. Đặt HTML đã vá tại `remote-updates/b24m-cabin-save-20261202/wwwroot/index.html`. Chạy `CAP_NHAT_LUU_CABIN_B24M.cmd /check`, sau đó chạy CMD không kèm tham số để cập nhật. Tải lại trang web sau khi cập nhật. Dùng `/rollback` với cùng CMD để quay lại bản tự cập nhật trạng thái.

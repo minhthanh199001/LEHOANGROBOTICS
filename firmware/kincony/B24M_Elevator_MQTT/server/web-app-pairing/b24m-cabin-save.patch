@@ -1,0 +1,189 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 29c44cd..1bc10a1 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -2533,11 +2533,11 @@
+           <div style="display:flex; flex-direction:column; gap:10px;">
+             <div>
+               <label style="font-size:12px; font-weight:700; color:#334155;">Store / Chi nhánh (storeId)</label>
+-              <select id="selElevStore" class="form-control" onchange="renderElevatorRobotChecklist()" style="font-size:12.5px;"></select>
++              <select id="selElevStore" class="form-control" onchange="renderElevatorRobotChecklist(); syncElevatorSimulatorAvailability()" style="font-size:12.5px;"></select>
+             </div>
+             <div>
+               <label style="font-size:12px; font-weight:700; color:#334155;">Mã Cabin (elevatorId)</label>
+-              <input id="inpElevId" class="form-control" value="lift-01" placeholder="lift-01" style="font-size:12.5px;">
++              <input id="inpElevId" class="form-control" value="lift-01" placeholder="lift-01" oninput="syncElevatorSimulatorAvailability()" style="font-size:12.5px;">
+             </div>
+             <div>
+               <label style="font-size:12px; font-weight:700; color:#334155;">Tên hiển thị</label>
+@@ -2562,7 +2562,8 @@
+             <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer;">
+               <input type="checkbox" id="chkElevSim" checked> Bật Bộ gọi thang giả lập tích hợp (Simulator v1)
+             </label>
+-            <button class="btn-primary" onclick="saveElevatorConfig()" style="height:36px; justify-content:center;">💾 Lưu Cabin Thang</button>
++            <small id="chkElevSimPairedHint" style="color:#475569;" hidden>Cabin đã ghép B24M. Chế độ giả lập được giữ ở trạng thái tắt.</small>
++            <button id="btnSaveElevator" type="button" class="btn-primary" onclick="saveElevatorConfig()" style="height:36px; justify-content:center;">💾 Lưu Cabin Thang</button>
+           </div>
+         </div>
+ 
+@@ -7879,6 +7880,7 @@
+           if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) selStore.value = selectedSiteId;
+         }
+         currentElevatorsData = data;
++        syncElevatorSimulatorAvailability();
+         elevatorListSiteId = siteId;
+         availableCloudMaps = data.maps || [];
+         renderElevatorRobotChecklist();
+@@ -7895,17 +7897,47 @@
+       }
+     }
+ 
++    let unpairedElevatorSimulatorChoice = true;
++
++    function normalizeElevatorFormId(value, fallback) {
++      return String(value ?? "").trim().toLowerCase()
++        .replace(/[ .:]/g, "-").replace(/[^a-z0-9_-]/g, "")
++        .replace(/^[-_]+|[-_]+$/g, "").slice(0, 64) || fallback;
++    }
++
++    function syncElevatorSimulatorAvailability(editedCabin) {
++      const checkbox = document.getElementById("chkElevSim");
++      if (!checkbox) return;
++      const storeId = getUserScope().siteId || document.getElementById("selElevStore")?.value || "site-default";
++      const cabinId = document.getElementById("inpElevId")?.value?.trim();
++      const cabin = editedCabin || (cabinId && (currentElevatorsData?.elevators || []).find(candidate =>
++        candidate.storeId === normalizeElevatorFormId(storeId, "site-default") &&
++        candidate.elevatorId === normalizeElevatorFormId(cabinId, "lift-01")));
++      const paired = Boolean(cabin?.controllerModuleId);
++      if (!checkbox.disabled) unpairedElevatorSimulatorChoice = checkbox.checked;
++      if (editedCabin && !paired) unpairedElevatorSimulatorChoice = Boolean(editedCabin.useSimulator);
++      checkbox.checked = !paired && unpairedElevatorSimulatorChoice;
++      checkbox.disabled = paired;
++
++      const hint = document.getElementById("chkElevSimPairedHint");
++      if (hint) {
++        hint.hidden = !paired;
++        if (paired) checkbox.setAttribute("aria-describedby", hint.id);
++        else checkbox.removeAttribute("aria-describedby");
++      }
++    }
++
+     function editElevatorConfig(storeId, elevatorId) {
+       const el = (currentElevatorsData?.elevators || []).find(x => x.storeId === storeId && x.elevatorId === elevatorId);
+       if (!el) return;
+       const selStore = document.getElementById("selElevStore");
+       if (selStore) {
+-        const matchOpt = Array.from(selStore.options).find(o => o.value.toLowerCase() === el.storeId.toLowerCase() || o.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') === el.storeId.toLowerCase());
++        const matchOpt = Array.from(selStore.options).find(o => normalizeElevatorFormId(o.value, "site-default") === el.storeId);
+         if (matchOpt) selStore.value = matchOpt.value;
+       }
+       document.getElementById("inpElevId").value = el.elevatorId;
+       document.getElementById("inpElevName").value = el.name || el.elevatorId;
+-      document.getElementById("chkElevSim").checked = !!el.useSimulator;
++      syncElevatorSimulatorAvailability(el);
+       const boundIds = (currentElevatorsData?.bindings || [])
+         .filter(b => b.storeId === el.storeId && b.elevatorId === el.elevatorId && b.enabled)
+         .map(b => b.rawRobotId || b.robotId);
+@@ -8154,6 +8186,7 @@
+             return;
+           }
+           elevator.controllerModuleId = data.controllerModuleId || moduleId;
++          syncElevatorSimulatorAvailability();
+           showPairing(elevator.controllerModuleId);
+           showResult("Đã lưu ghép nối. Dùng các mã firmware bên dưới.");
+         } catch {
+@@ -8165,10 +8198,45 @@
+       });
+     }
+ 
++    async function postElevatorConfig(url, body) {
++      const options = { method: "POST" };
++      if (body !== undefined) {
++        options.headers = { "Content-Type": "application/json" };
++        options.body = JSON.stringify(body);
++      }
++      let response;
++      try {
++        response = await fetch(url, options);
++      } catch {
++        throw new Error("Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.");
++      }
++      const data = await response.json().catch(() => null);
++      if (response.ok && data?.success === true) return data;
++
++      const validation = data?.errors && typeof data.errors === "object"
++        ? Object.values(data.errors).flat().filter(value => typeof value === "string" && value.trim()).join(" ")
++        : "";
++      const message = [data?.error, data?.message, validation, data?.detail, data?.title]
++        .find(value => typeof value === "string" && value.trim());
++      const fallback = response.status === 403 ? "Bạn không có quyền thực hiện thao tác này."
++        : response.status === 401 ? "Hãy đăng nhập lại để tiếp tục."
++        : "Máy chủ không xác nhận thao tác (HTTP " + response.status + ").";
++      throw new Error(message || fallback);
++    }
++
+     async function saveElevatorConfig() {
++      const saveButton = document.getElementById("btnSaveElevator");
++      if (saveButton?.disabled) return;
+       const storeId = document.getElementById("selElevStore")?.value || "site-default";
+-      const elevatorId = document.getElementById("inpElevId")?.value || "lift-01";
++      const idInput = document.getElementById("inpElevId");
++      const elevatorId = idInput?.value?.trim() || "";
++      if (!elevatorId) {
++        showToast("❌ Nhập mã cabin trước khi lưu.");
++        idInput?.focus();
++        return;
++      }
+       const name = document.getElementById("inpElevName")?.value || elevatorId;
++      syncElevatorSimulatorAvailability();
+       const useSimulator = document.getElementById("chkElevSim")?.checked ?? true;
+       const floorMappings = Array.from(document.querySelectorAll("#elevFloorRows .elev-floor-row")).map(row => ({
+         floorId: row.querySelector(".ef-id")?.value?.trim() || "",
+@@ -8178,24 +8246,31 @@
+         insideCabinPoint: row.querySelector(".ef-in")?.value?.trim() || "TrongThangMay"
+       })).filter(m => m.floorId);
+       const floors = floorMappings.map(m => m.floorId);
+-
+-      const res = await fetch("/api/fleet/elevators", {
+-        method: "POST",
+-        headers: { "Content-Type": "application/json" },
+-        body: JSON.stringify({ storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator })
+-      });
+-      const data = await res.json();
+       const checkedBotIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+-      if (data.success && checkedBotIds.length > 0) {
+-        await fetch("/api/fleet/elevators/bindings", {
+-          method: "POST",
+-          headers: { "Content-Type": "application/json" },
+-          body: JSON.stringify({ storeId, elevatorId, robotIds: checkedBotIds, enabled: true })
+-        });
+-        await fetch(`/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/sync-floors`, { method: "POST" });
++
++      if (saveButton) saveButton.disabled = true;
++      let failureStep = "Lưu cabin";
++      let successMessage = "Đã lưu cấu hình cabin thang máy.";
++      try {
++        await postElevatorConfig("/api/fleet/elevators", { storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator });
++
++        if (checkedBotIds.length > 0) {
++          failureStep = "Đã lưu cabin. Lỗi cấp binding";
++          await postElevatorConfig("/api/fleet/elevators/bindings", { storeId, elevatorId, robotIds: checkedBotIds, enabled: true });
++          failureStep = "Đã lưu cabin và binding. Lỗi đồng bộ tầng";
++          const syncPath = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/sync-floors`;
++          const syncResult = await postElevatorConfig(syncPath);
++          successMessage = syncResult.sentCount === 0
++            ? "Đã lưu cabin và binding. Chưa gửi được cấu hình tầng tới robot."
++            : "Đã lưu cabin và binding. " + (syncResult.message || "Máy chủ đã xác nhận đồng bộ tầng.");
++        }
++        showToast("🛗 " + successMessage);
++        fetchElevators();
++      } catch (error) {
++        showToast("❌ " + failureStep + ": " + error.message);
++      } finally {
++        if (saveButton) saveButton.disabled = false;
+       }
+-      showToast(data.success ? "🛗 Đã lưu cấu hình thang máy, binding robot & gán map theo tầng!" : ("❌ " + data.message));
+-      fetchElevators();
+     }
+ 
+     async function syncRobotMapsForElevator() {

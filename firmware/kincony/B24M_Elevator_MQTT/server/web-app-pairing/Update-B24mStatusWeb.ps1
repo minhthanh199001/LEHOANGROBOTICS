@@ -1,7 +1,8 @@
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
-    [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback
+    [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
+    [ValidateSet('StatusPoll', 'CabinSave')][string]$Release = 'StatusPoll'
 )
 
 Set-StrictMode -Version Latest
@@ -9,7 +10,13 @@ $ErrorActionPreference = 'Stop'
 
 $beforeSha = 'E73B25DEA63F790EAB3714BD6584BF6713DFD5DCFCAC8F5A3E76138833EC55BE'
 $afterSha = '80375BE56DE7AF70F17C126BE70A71705BA805E01F1B88B8204B15807BBE3081'
-$releaseRoot = Join-Path $PSScriptRoot 'remote-updates\b24m-status-poll-20261202'
+$releaseFolder = 'b24m-status-poll-20261202'
+if ($Release -eq 'CabinSave') {
+    $beforeSha = $afterSha
+    $afterSha = '8F2EBBFD9251129BA71250A328001B1AC1C9384B9E5B181DEB0AA783235F9B07'
+    $releaseFolder = 'b24m-cabin-save-20261202'
+}
+$releaseRoot = Join-Path (Join-Path $PSScriptRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'
 $backupRoot = Join-Path $releaseRoot 'backup'
 
