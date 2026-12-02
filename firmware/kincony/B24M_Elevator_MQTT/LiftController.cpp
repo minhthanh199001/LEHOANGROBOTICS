@@ -1,0 +1,800 @@
+#include "LiftController.h"
+
+#include <psa/crypto.h>
+
+using namespace LiftProtocol;
+
+namespace {
+constexpr uint32_t kJournalMagic = 0x4c483101;
+constexpr uint32_t kBindingRetryMs = 5000;
+constexpr uint32_t kRetryMs = 4000;
+constexpr uint32_t kConnectTimeoutMs = 15000;
+constexpr int64_t kMessageAgeMs = 10000;
+const char kBindingTopic[] = "config/bindings";
+const char kBindingRequestTopic[] = "config/binding-request";
+
+void robotTopic(char (&out)[80], const char *robotId, const char *direction) {
+  snprintf(out, sizeof(out), "robots/%s/%s", robotId, direction);
+}
+}  // namespace
+
+LiftController::LiftController(const LiftConfig &config, LiftPanel &panel, Stream &log)
+    : config_(config), panel_(panel), log_(log) {}
+
+void LiftController::begin() {
+  settingsOk_ = identifier(config_.moduleId) && identifier(config_.storeId) &&
+                identifier(config_.elevatorId) && config_.brokerUser[0] && config_.brokerPassword[0] &&
+                psa_crypto_init() == PSA_SUCCESS;
+  snprintf(base_, sizeof(base_), "lh/elevator/v1/stores/%s/elevators/%s", config_.storeId, config_.elevatorId);
+  persistenceOk_ = storage_.begin("lift-v1", false, "lift_state");
+  if (persistenceOk_ && storage_.isKey("journal")) {
+    persistenceOk_ = storage_.getBytes("journal", &journal_, sizeof(journal_)) == sizeof(journal_) &&
+                     journal_.magic == kJournalMagic && same(journal_.moduleId, config_.moduleId) &&
+                     same(journal_.storeId, config_.storeId) && same(journal_.elevatorId, config_.elevatorId);
+  } else if (persistenceOk_) {
+    journal_.magic = kJournalMagic;
+    copy(journal_.moduleId, config_.moduleId);
+    copy(journal_.storeId, config_.storeId);
+    copy(journal_.elevatorId, config_.elevatorId);
+    persist();
+  }
+  if (persistenceOk_) {
+    if (Trip *trip = activeTrip()) changeStage(*trip, Stage::Recovery, Reason::PositionUncertain);
+  }
+  if (!persistenceOk_) log_.println("ERR journal");
+  if (!settingsOk_) log_.println("Set device IDs and MQTT credentials in the sketch.");
+}
+
+bool LiftController::persist() {
+  if (!persistenceOk_) return false;
+  if (storage_.putBytes("journal", &journal_, sizeof(journal_)) == sizeof(journal_)) return true;
+  persistenceOk_ = false;
+  panel_.release();
+  log_.println("ERR journal commit. Outputs released.");
+  return false;
+}
+
+void LiftController::observeFloor(uint64_t number, uint32_t now) {
+  if (number < 1 || number > 23) {
+    floor_ = 0;
+    floorConfirmed_ = false;
+    return;
+  }
+  floorConfirmed_ = floor_ == number && now - lastFloorAt_ <= kFloorFreshMs;
+  floor_ = number;
+  lastFloorAt_ = now;
+}
+
+void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
+  now_ = now;
+  if (!networkReady || !clockReady || transportFault_) {
+    if (hasClient_) disconnect();
+    return;
+  }
+  if (!hasClient_) {
+    if (settingsOk_ && static_cast<int32_t>(now_ - reconnectAt_) >= 0) startLink();
+    return;
+  }
+  if (!connected_ && now_ - connectStartedAt_ > kConnectTimeoutMs) {
+    disconnect();
+    return;
+  }
+  for (uint8_t count = 0; count < 6 && mqtt_.poll(event_); ++count) {
+    handleEvent();
+    if (transportFault_) {
+      disconnect();
+      return;
+    }
+  }
+  if (bindingSubscribed_ && bindingRequestId_[0] && now_ - lastBindingRequestAt_ >= kBindingRetryMs) {
+    askForBinding();
+  }
+  updateOnline();
+  if (online_) {
+    serviceTrips();
+    reportState();
+  }
+}
+
+void LiftController::startLink() {
+  newUuid(session_);
+  cJSON *will = message("PRESENCE");
+  if (!will) return;
+  cJSON_AddBoolToObject(will, "online", false);
+  const bool willReady = cJSON_PrintPreallocated(will, will_, sizeof(will_), false);
+  cJSON_Delete(will);
+  char topic[256];
+  snprintf(topic, sizeof(topic), "%s/presence", base_);
+  hasClient_ = willReady && mqtt_.start(config_.brokerUri, config_.moduleId, config_.brokerUser,
+                                      config_.brokerPassword, config_.brokerCaPem, topic, will_);
+  connectStartedAt_ = now_;
+  reconnectAt_ = now_ + kRetryMs;
+  if (!hasClient_) log_.println("ERR MQTT start");
+}
+
+void LiftController::disconnect() {
+  panel_.release();
+  abortActive(Reason::ControllerFault);
+  mqtt_.stop();
+  hasClient_ = connected_ = online_ = bindingSubscribed_ = transportFault_ = false;
+  bindingSub_ = -1;
+  bindingRequestId_[0] = '\0';
+  bindingRevision_ = stateSeq_ = 0;
+  lastStateSignature_ = UINT32_MAX;
+  memset(robots_, 0, sizeof(robots_));
+  reconnectAt_ = now_ + kRetryMs;
+  log_.println("MQTT offline");
+}
+
+void LiftController::handleEvent() {
+  switch (event_.kind) {
+    case MqttLink::Kind::Connected: {
+      char topic[256];
+      snprintf(topic, sizeof(topic), "%s/%s", base_, kBindingTopic);
+      bindingSub_ = mqtt_.subscribe(topic);
+      connected_ = true;
+      transportFault_ = bindingSub_ < 0;
+      break;
+    }
+    case MqttLink::Kind::SubscribeAck:
+      if (!event_.accepted) {
+        transportFault_ = true;
+      } else if (event_.id == bindingSub_) {
+        bindingSubscribed_ = true;
+        askForBinding();
+      } else {
+        for (Robot &robot : robots_) {
+          if (robot.id[0] && robot.subId == event_.id) robot.subscribed = true;
+        }
+      }
+      break;
+    case MqttLink::Kind::Data:
+      if (!event_.retained) handleData(event_.topic, event_.payload);
+      break;
+    case MqttLink::Kind::Disconnected:
+    case MqttLink::Kind::Fault:
+      transportFault_ = true;
+      break;
+    case MqttLink::Kind::UnsubscribeAck:
+      break;
+  }
+}
+
+cJSON *LiftController::message(const char *type, const char *robotId, const char *robotSession) const {
+  cJSON *data = cJSON_CreateObject();
+  if (!data) return nullptr;
+  char id[37], ts[25];
+  newUuid(id);
+  formatTime(utcMs(), ts);
+  cJSON_AddNumberToObject(data, "v", 1);
+  cJSON_AddStringToObject(data, "type", type);
+  cJSON_AddStringToObject(data, "msgId", id);
+  cJSON_AddStringToObject(data, "ts", ts);
+  cJSON_AddStringToObject(data, "storeId", config_.storeId);
+  cJSON_AddStringToObject(data, "elevatorId", config_.elevatorId);
+  cJSON_AddStringToObject(data, "controllerSessionId", session_);
+  if (robotId) cJSON_AddStringToObject(data, "robotId", robotId);
+  if (robotSession) cJSON_AddStringToObject(data, "robotSessionId", robotSession);
+  return data;
+}
+
+bool LiftController::publish(const char *suffix, cJSON *data, bool retain) {
+  if (!data) return false;
+  char topic[280];
+  snprintf(topic, sizeof(topic), "%s/%s", base_, suffix);
+  char *payload = cJSON_PrintUnformatted(data);
+  const bool sent = payload && mqtt_.publish(topic, payload, retain);
+  cJSON_free(payload);
+  cJSON_Delete(data);
+  if (!sent) transportFault_ = true;
+  return sent;
+}
+
+void LiftController::askForBinding() {
+  cJSON *data = message("BINDING_REQUEST");
+  if (!data) return;
+  copy(bindingRequestId_, string(data, "msgId"));
+  cJSON_AddStringToObject(data, "moduleId", config_.moduleId);
+  lastBindingRequestAt_ = bindingRequestedAt_ = now_;
+  publish(kBindingRequestTopic, data);
+}
+
+void LiftController::applyBinding(const cJSON *data) {
+  if (!same(string(data, "type"), "BINDINGS") || !same(string(data, "moduleId"), config_.moduleId) ||
+      !same(string(data, "controllerSessionId"), session_) ||
+      !fresh(parseTime(string(data, "ts")), utcMs(), kMessageAgeMs)) return;
+  const cJSON *revision = field(data, "bindingRev");
+  const cJSON *list = field(data, "robotIds");
+  if (!cJSON_IsNumber(revision) || revision->valuedouble < 1 || revision->valuedouble > UINT32_MAX ||
+      !cJSON_IsArray(list) || cJSON_GetArraySize(list) > static_cast<int>(kRobotLimit)) return;
+  const auto rev = static_cast<uint32_t>(revision->valuedouble);
+  if (rev != revision->valuedouble || rev < bindingRevision_) return;
+  if (!bindingRevision_ && (!bindingRequestId_[0] || !same(string(data, "replyTo"), bindingRequestId_) ||
+                           now_ - bindingRequestedAt_ > kMessageAgeMs)) return;
+
+  Robot updated[kRobotLimit]{};
+  size_t count = 0;
+  for (const cJSON *item = list->child; item; item = item->next) {
+    const char *id = cJSON_GetStringValue(item);
+    if (!identifier(id)) return;
+    for (size_t i = 0; i < count; ++i) if (same(updated[i].id, id)) return;
+    if (const Robot *prior = findRobot(id)) updated[count] = *prior;
+    else copy(updated[count].id, id);
+    ++count;
+  }
+  if (rev == bindingRevision_) return;
+  for (const Robot &old : robots_) {
+    if (!old.id[0]) continue;
+    bool kept = false;
+    for (size_t i = 0; i < count; ++i) kept |= same(old.id, updated[i].id);
+    if (kept) continue;
+    for (Trip &trip : journal_.trips) {
+      if (trip.stage == Stage::Unused || finished(trip.stage) || !same(trip.robotId, old.id)) continue;
+      if (trip.stage == Stage::Queued) changeStage(trip, Stage::Skipped, Reason::BindingRevoked);
+      else {
+        panel_.release();
+        changeStage(trip, Stage::Recovery, Reason::BindingRevoked);
+      }
+    }
+    char suffix[80], topic[280];
+    robotTopic(suffix, old.id, "up");
+    snprintf(topic, sizeof(topic), "%s/%s", base_, suffix);
+    if (mqtt_.unsubscribe(topic) < 0) transportFault_ = true;
+  }
+  memcpy(robots_, updated, sizeof(robots_));
+  if (!bindingRevision_) for (uint32_t &since : queuedSince_) since = now_;
+  bindingRevision_ = rev;
+  bindingRequestId_[0] = '\0';
+  for (Robot &robot : robots_) {
+    if (!robot.id[0] || robot.subId > 0) continue;
+    char suffix[80], topic[280];
+    robotTopic(suffix, robot.id, "up");
+    snprintf(topic, sizeof(topic), "%s/%s", base_, suffix);
+    robot.subId = mqtt_.subscribe(topic);
+    if (robot.subId < 0) transportFault_ = true;
+  }
+}
+
+void LiftController::updateOnline() {
+  if (!connected_ || !bindingRevision_ || online_) return;
+  for (const Robot &robot : robots_) if (robot.id[0] && !robot.subscribed) return;
+  cJSON *data = message("PRESENCE");
+  if (!data) return;
+  cJSON_AddBoolToObject(data, "online", true);
+  online_ = publish("presence", data, true);
+  if (online_) log_.println("MQTT online; binding accepted");
+}
+
+void LiftController::handleData(const char *topic, const char *payload) {
+  const size_t prefix = strlen(base_);
+  if (strncmp(topic, base_, prefix) != 0 || topic[prefix] != '/') return;
+  const char *suffix = topic + prefix + 1;
+  if (!boundedJson(payload)) return;
+  cJSON *data = cJSON_ParseWithOpts(payload, nullptr, true);
+  if (!data) return;
+  if (objectWithUniqueKeys(data) && same(string(data, "storeId"), config_.storeId) &&
+      same(string(data, "elevatorId"), config_.elevatorId) && uuid(string(data, "msgId"))) {
+    const cJSON *version = field(data, "v");
+    if (same(suffix, kBindingTopic) && bindingSubscribed_) {
+      if (cJSON_IsNumber(version) && version->valuedouble == 1) applyBinding(data);
+    } else if (online_) {
+      if (Robot *robot = findRobot(string(data, "robotId")); robot && robot->subscribed) {
+        char expected[80];
+        robotTopic(expected, robot->id, "up");
+        if (same(suffix, expected)) handleRobot(*robot, data, payload);
+      }
+    }
+  }
+  cJSON_Delete(data);
+}
+
+void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *payload) {
+  const char *robotSession = string(data, "robotSessionId");
+  const char *msgId = string(data, "msgId");
+  const char *type = string(data, "type");
+  if (!uuid(robotSession)) return;
+  Robot reply = robot;
+  copy(reply.session, robotSession);
+  const cJSON *version = field(data, "v");
+  if (!cJSON_IsNumber(version) || version->valuedouble != 1) {
+    sendAck(reply, msgId, Result::UnsupportedVersion);
+    return;
+  }
+  const bool sync = same(type, "SYNC");
+  const bool ping = same(type, "PING");
+  if (!sync && (!same(robot.session, robotSession) || !same(string(data, "controllerSessionId"), session_))) {
+    if (!ping) sendAck(reply, msgId, Result::NotSynced);
+    return;
+  }
+  const int64_t utc = utcMs();
+  const int64_t timestamp = parseTime(string(data, "ts"));
+  if (ping) {
+    if (fresh(timestamp, utc, kPingTimeoutMs) && timestamp > robot.pingAt && timestamp >= robot.syncAt) {
+      robot.pingAt = timestamp;
+      robot.lastPingMs = now_;
+    }
+    return;
+  }
+  uint8_t digest[32];
+  size_t digestLen = 0;
+  if (psa_hash_compute(PSA_ALG_SHA_256, reinterpret_cast<const uint8_t *>(payload), strlen(payload),
+                       digest, sizeof(digest), &digestLen) != PSA_SUCCESS || digestLen != sizeof(digest)) return;
+  AckRecord *newRecord = nullptr;
+  for (AckRecord &record : journal_.acks) {
+    const Trip *associated = record.snapshot.requestId[0] ? findTrip(record.robotId, record.snapshot.requestId) : nullptr;
+    const int64_t expiryStart = associated ? associated->completedAt : record.acceptedAt;
+    if (!record.msgId[0] || (expiryStart > 0 && utc - expiryStart >= kHistoryMs)) {
+      if (!newRecord) newRecord = &record;
+      continue;
+    }
+    if (!same(record.robotId, robot.id) || !same(record.msgId, msgId)) continue;
+    if (memcmp(record.digest, digest, sizeof(digest)) != 0) {
+      sendAck(reply, msgId, Result::IdConflict);
+    } else if (!same(record.controllerSession, session_) || !same(robot.session, robotSession)) {
+      sendAck(reply, msgId, Result::NotSynced);
+    } else {
+      sendAck(reply, msgId, record.result, record.snapshot.stage == Stage::Unused ? nullptr : &record.snapshot, &record);
+    }
+    return;
+  }
+  if (!fresh(timestamp, utc, kMessageAgeMs)) {
+    sendAck(reply, msgId, timestamp ? Result::Expired : Result::BadPayload);
+    return;
+  }
+  if (!newRecord || !persistenceOk_) {
+    sendAck(reply, msgId, Result::NotReady);
+    return;
+  }
+
+  const char *requestId = string(data, "requestId");
+  Trip *trip = nullptr;
+  bool changed = false;
+  Result result = Result::BadPayload;
+  if (sync) {
+    const cJSON *requestField = field(data, "requestId");
+    if (cJSON_IsNull(requestField) || uuid(requestId)) {
+      if (robot.session[0] && timestamp <= robot.syncAt) {
+        sendAck(reply, msgId, Result::Expired);
+        return;
+      }
+      Trip *active = activeTrip();
+      if (!same(robot.session, robotSession)) {
+        int retiredSlot = -1;
+        for (size_t i = 0; i < sizeof(robot.retiredUntil) / sizeof(robot.retiredUntil[0]); ++i) {
+          if (robot.retiredUntil[i] <= utc) retiredSlot = i;
+          else if (same(robot.retiredSessions[i], robotSession)) {
+            sendAck(reply, msgId, Result::NotSynced);
+            return;
+          }
+        }
+        if (robot.session[0]) {
+          if (retiredSlot < 0) {
+            sendAck(reply, msgId, Result::NotReady);
+            return;
+          }
+          copy(robot.retiredSessions[retiredSlot], robot.session);
+          robot.retiredUntil[retiredSlot] = INT64_MAX;
+          if (active && same(active->robotId, robot.id)) {
+            panel_.release();
+            setStage(*active, Stage::Recovery, Reason::PositionUncertain);
+          }
+        }
+        robot.pingAt = 0;
+        robot.lastPingMs = 0;
+      }
+      copy(robot.session, robotSession);
+      robot.syncAt = timestamp;
+      if (requestId) {
+        trip = findTrip(robot.id, requestId);
+      } else {
+        for (Trip &candidate : journal_.trips) {
+          if (candidate.stage == Stage::Unused || finished(candidate.stage) || !same(candidate.robotId, robot.id)) continue;
+          trip = &candidate;
+          break;
+        }
+      }
+      result = Result::Ok;
+    }
+  } else if (same(type, "CALL") && uuid(requestId) && same(string(data, "status"), "WAITING")) {
+    const uint8_t pickup = floorNumber(data, "pickupFloor");
+    const uint8_t destination = floorNumber(data, "destinationFloor");
+    Trip *previous = findTrip(robot.id, requestId);
+    if (!pickup || !destination || pickup == destination) {
+      result = Result::InvalidFloor;
+    } else if (previous) {
+      result = (previous->pickup == pickup && previous->destination == destination) ? Result::Ok : Result::IdConflict;
+      if (result == Result::Ok) trip = previous;
+    } else if (!ready()) {
+      result = Result::NotReady;
+    } else {
+      Trip *slot = nullptr;
+      result = Result::NotReady;
+      for (Trip &candidate : journal_.trips) {
+        if (candidate.stage != Stage::Unused && !finished(candidate.stage) && same(candidate.robotId, robot.id)) {
+          result = Result::RobotBusy;
+          break;
+        }
+        if (!slot && (candidate.stage == Stage::Unused ||
+                      (finished(candidate.stage) && utc - candidate.completedAt >= kHistoryMs))) slot = &candidate;
+      }
+      if (slot && result != Result::RobotBusy) {
+        trip = slot;
+        *trip = {};
+        copy(trip->robotId, robot.id);
+        copy(trip->requestId, requestId);
+        newUuid(trip->tripId);
+        trip->createdAt = utc;
+        trip->order = ++journal_.nextOrder;
+        trip->pickup = pickup;
+        trip->destination = destination;
+        setStage(*trip, Stage::Queued);
+        changed = true;
+        result = Result::Ok;
+      }
+    }
+  } else if (same(type, "ROBOT_STATUS") && uuid(requestId) && uuid(string(data, "tripId"))) {
+    Trip *matched = findTrip(robot.id, requestId);
+    if (!matched || !same(matched->tripId, string(data, "tripId"))) {
+      result = Result::UnknownTrip;
+    } else {
+      result = handleStatus(data, *matched, robot, changed);
+      if (result == Result::Ok) trip = matched;
+    }
+  }
+  durableAck(*newRecord, reply, msgId, digest, result, trip, changed);
+}
+
+void LiftController::durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
+                                Result result, const Trip *trip, bool changed) {
+  record = {};
+  copy(record.msgId, msgId);
+  newUuid(record.ackId);
+  copy(record.robotId, robot.id);
+  copy(record.controllerSession, session_);
+  memcpy(record.digest, digest, sizeof(record.digest));
+  record.result = result;
+  record.acceptedAt = utcMs();
+  if (trip) record.snapshot = *trip;
+  if (persist()) {
+    sendAck(robot, msgId, result, trip, &record);
+    if (changed && trip) reportTrip(*trip);
+  } else {
+    sendAck(robot, msgId, Result::NotReady);
+  }
+}
+
+LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &trip, const Robot &robot, bool &changed) {
+  const char *status = string(data, "status");
+  const char *grant = string(data, "grantId");
+  if ((!uuid(grant) && !cJSON_IsNull(field(data, "grantId"))) || !string(data, "phase") || !status) return Result::BadPayload;
+  if (&trip != activeTrip() || !same(phase(trip), string(data, "phase"))) return Result::OutOfOrder;
+  const LiftFeedback feedback = panel_.feedback();
+  if (!linked(&robot)) return Result::Unsafe;
+  if (trip.stage == Stage::Recovery && !trip.crossingConfirmed && same(trip.acceptedGrant, grant) &&
+      same(status, trip.dropoff ? "EXITED" : "ENTERED")) {
+    if (!arrival(trip, feedback) || !feedback.thresholdClear || feedback.cabinClear != trip.dropoff) return Result::Unsafe;
+    trip.crossingConfirmed = true;
+    ++trip.rev;
+    changed = true;
+    return Result::Ok;
+  }
+  if (same(status, "CANNOT_ENTER") && !trip.dropoff) {
+    const char *reason = string(data, "reason");
+    if (!same(reason, "BLOCKED") && !same(reason, "ROBOT_FAULT") && !same(reason, "TIMEOUT")) return Result::BadPayload;
+    if (trip.stage != Stage::Calling && trip.stage != Stage::Arrived && trip.stage != Stage::DoorOpened && trip.stage != Stage::Entering) {
+      return Result::OutOfOrder;
+    }
+    if (trip.grantId[0] ? !same(trip.grantId, grant) : grant != nullptr) return Result::OutOfOrder;
+    panel_.release();
+    const bool clear = feedback.valid && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
+    setStage(trip, clear ? Stage::Skipped : Stage::Recovery, Reason::CannotEnter);
+  } else {
+    if (!same(grant, trip.grantId)) return Result::OutOfOrder;
+    const bool starting = same(status, trip.dropoff ? "EXITING" : "ENTERING");
+    if (starting && trip.stage == Stage::DoorOpened) {
+      if (utcMs() >= trip.grantUntil) return Result::GrantExpired;
+      if (!arrival(trip, feedback) || !feedback.doorOpen || !feedback.thresholdClear || !panel_.outputActive(24)) {
+        return Result::Unsafe;
+      }
+      copy(trip.acceptedGrant, trip.grantId);
+      setStage(trip, trip.dropoff ? Stage::Exiting : Stage::Entering);
+    } else if (same(status, trip.dropoff ? "EXITED" : "ENTERED") &&
+               trip.stage == (trip.dropoff ? Stage::Exiting : Stage::Entering)) {
+      if (!arrival(trip, feedback)) return Result::Unsafe;
+      trip.crossingConfirmed = true;
+      setStage(trip, trip.dropoff ? Stage::Exited : Stage::Entered);
+    } else {
+      return Result::OutOfOrder;
+    }
+  }
+  changed = true;
+  return Result::Ok;
+}
+
+void LiftController::sendAck(const Robot &robot, const char *replyTo, Result result, const Trip *trip, const AckRecord *saved) {
+  static const char *const codes[] = {
+    nullptr, "BAD_PAYLOAD", "UNSUPPORTED_VERSION", "EXPIRED", "NOT_BOUND", "NOT_SYNCED", "INVALID_FLOOR", "NOT_READY",
+    "ROBOT_BUSY", "UNKNOWN_TRIP", "OUT_OF_ORDER", "GRANT_EXPIRED", "UNSAFE", "ID_CONFLICT"
+  };
+  cJSON *data = message("ACK", robot.id, robot.session);
+  if (!data) return;
+  if (saved) {
+    char ts[25];
+    formatTime(saved->acceptedAt, ts);
+    cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(data, "msgId"), saved->ackId);
+    cJSON_SetValuestring(cJSON_GetObjectItemCaseSensitive(data, "ts"), ts);
+  }
+  cJSON_AddStringToObject(data, "replyTo", replyTo);
+  cJSON_AddStringToObject(data, "result", result == Result::Ok ? "OK" : "REJECTED");
+  putOptional(data, "code", codes[static_cast<uint8_t>(result)]);
+  addTrip(data, trip);
+  char suffix[80];
+  robotTopic(suffix, robot.id, "down");
+  publish(suffix, data);
+}
+
+void LiftController::reportTrip(const Trip &trip) {
+  const Robot *robot = findRobot(trip.robotId);
+  if (!robot || !robot->subscribed || !robot->session[0]) return;
+  cJSON *data = message("TRIP_STATE", robot->id, robot->session);
+  if (!data) return;
+  addTrip(data, &trip);
+  char suffix[80];
+  robotTopic(suffix, robot->id, "down");
+  publish(suffix, data);
+}
+
+void LiftController::addTrip(cJSON *data, const Trip *trip) {
+  if (!trip) {
+    cJSON_AddNullToObject(data, "trip");
+    return;
+  }
+  static const char *const stages[] = {
+    "", "QUEUED", "CALLING", "ARRIVED", "DOOR_OPENED", "ENTERING", "ENTERED",
+    "EXITING", "EXITED", "COMPLETED", "SKIPPED", "FAILED", "RECOVERY"
+  };
+  cJSON *details = cJSON_AddObjectToObject(data, "trip");
+  if (!details) return;
+  cJSON_AddStringToObject(details, "requestId", trip->requestId);
+  cJSON_AddStringToObject(details, "tripId", trip->tripId);
+  cJSON_AddNumberToObject(details, "tripRev", trip->rev);
+  putFloor(details, "pickupFloor", trip->pickup);
+  putFloor(details, "destinationFloor", trip->destination);
+  cJSON_AddStringToObject(details, "phase", phase(*trip));
+  putFloor(details, "targetFloor", target(*trip));
+  cJSON_AddStringToObject(details, "stage", stages[static_cast<uint8_t>(trip->stage)]);
+  putOptional(details, "grantId", trip->grantId);
+  if (trip->grantId[0]) {
+    char until[25];
+    formatTime(trip->grantUntil, until);
+    cJSON_AddStringToObject(details, "grantExpiresAt", until);
+  } else {
+    cJSON_AddNullToObject(details, "grantExpiresAt");
+  }
+  putOptional(details, "reason", reasonText(trip->reason));
+}
+
+void LiftController::serviceTrips() {
+  const int64_t utc = utcMs();
+  for (Trip &pending : journal_.trips) {
+    if (pending.stage != Stage::Queued) continue;
+    const Robot *robot = findRobot(pending.robotId);
+    if (!robot) {
+      changeStage(pending, Stage::Skipped, Reason::BindingRevoked);
+    } else if (!linked(robot)) {
+      const size_t slot = &pending - journal_.trips;
+      if (now_ - queuedSince_[slot] >= kPingTimeoutMs) changeStage(pending, Stage::Skipped, Reason::RobotLinkLost);
+    }
+  }
+  Trip *trip = activeTrip();
+  const LiftFeedback feedback = panel_.feedback();
+  if (!trip) {
+    if (!ready() || !feedback.thresholdClear || !feedback.cabinClear) return;
+    Trip *first = nullptr;
+    for (Trip &pending : journal_.trips) {
+      if (pending.stage == Stage::Queued && (!first || pending.order < first->order)) first = &pending;
+    }
+    if (first && linked(findRobot(first->robotId))) changeStage(*first, Stage::Calling);
+    return;
+  }
+  if (trip->stage == Stage::Recovery) return;
+  if (!ready()) {
+    abortActive(Reason::ControllerFault);
+    return;
+  }
+  if (!linked(findRobot(trip->robotId))) {
+    abortActive(Reason::RobotLinkLost);
+    return;
+  }
+  const bool atTarget = arrival(*trip, feedback);
+  if (trip->stage == Stage::Calling) {
+    if (atTarget) {
+      panel_.release();
+      changeStage(*trip, Stage::Arrived);
+    } else if (now_ - stageStartedAt_ >= config_.arrivalTimeoutMs) {
+      abortActive(trip->dropoff ? Reason::ControllerFault : Reason::PickupTimeout);
+    } else if (currentFloor(feedback) == target(*trip)) {
+      // In the target zone, wait for an independent stopped confirmation.
+      panel_.release();
+    } else {
+      panel_.request(target(*trip), false);
+    }
+    return;
+  }
+  if (!atTarget) {
+    abortActive(Reason::PositionUncertain);
+    return;
+  }
+  if (now_ - stageStartedAt_ >= config_.boardingTimeoutMs) {
+    abortActive(trip->dropoff ? Reason::PositionUncertain : Reason::PickupTimeout);
+    return;
+  }
+  if ((trip->stage == Stage::Entering || trip->stage == Stage::Exiting) && !feedback.doorOpen) {
+    abortActive(Reason::PositionUncertain);
+    return;
+  }
+  if (trip->stage == Stage::Entered && feedback.thresholdClear) {
+    if (feedback.cabinClear) {
+      abortActive(Reason::PositionUncertain);
+      return;
+    }
+    panel_.release();
+    trip->dropoff = true;
+    trip->acceptedGrant[0] = '\0';
+    trip->crossingConfirmed = false;
+    changeStage(*trip, Stage::Calling);
+    return;
+  }
+  if (trip->stage == Stage::Exited && feedback.thresholdClear && feedback.cabinClear) {
+    panel_.release();
+    changeStage(*trip, Stage::Completed);
+    return;
+  }
+  panel_.request(0, true);
+  if (trip->stage == Stage::Arrived && feedback.doorOpen && feedback.thresholdClear && panel_.outputActive(24)) {
+    newUuid(trip->grantId);
+    trip->grantUntil = utc + kGrantMs;
+    changeStage(*trip, Stage::DoorOpened);
+  } else if (trip->stage == Stage::DoorOpened && (!feedback.doorOpen || !feedback.thresholdClear)) {
+    changeStage(*trip, Stage::Arrived);
+  } else if (trip->stage == Stage::DoorOpened && utc >= trip->grantUntil) {
+    abortActive(trip->dropoff ? Reason::PositionUncertain : Reason::PickupTimeout);
+  }
+}
+
+void LiftController::setStage(Trip &trip, Stage stage, Reason reason) {
+  trip.stage = stage;
+  trip.reason = reason;
+  ++trip.rev;
+  if (stage == Stage::Queued) queuedSince_[&trip - journal_.trips] = now_;
+  else stageStartedAt_ = now_;
+  if (stage != Stage::DoorOpened && stage != Stage::Entering && stage != Stage::Exiting) {
+    if (stage != Stage::Entered && stage != Stage::Exited) {
+      trip.grantId[0] = '\0';
+      trip.grantUntil = 0;
+    }
+  }
+  if (finished(stage)) trip.completedAt = utcMs();
+}
+
+void LiftController::changeStage(Trip &trip, Stage stage, Reason reason) {
+  if (trip.stage == stage && trip.reason == reason) return;
+  setStage(trip, stage, reason);
+  if (persist() && online_) reportTrip(trip);
+}
+
+void LiftController::abortActive(Reason reason) {
+  panel_.release();
+  Trip *trip = activeTrip();
+  if (!trip || trip->stage == Stage::Recovery) return;
+  const LiftFeedback feedback = panel_.feedback();
+  const bool beforeEntry = trip->stage == Stage::Calling || trip->stage == Stage::Arrived || trip->stage == Stage::DoorOpened;
+  const bool outside = !trip->dropoff && beforeEntry && feedback.valid && feedback.permit &&
+                       feedback.thresholdClear && feedback.cabinClear;
+  if (outside && (reason == Reason::RobotLinkLost || reason == Reason::PickupTimeout)) {
+    changeStage(*trip, Stage::Skipped, reason);
+  } else {
+    changeStage(*trip, Stage::Recovery, reason);
+  }
+}
+
+void LiftController::locallyClearRecovery() {
+  Trip *trip = activeTrip();
+  const LiftFeedback feedback = panel_.feedback();
+  if (!trip || trip->stage != Stage::Recovery || !persistenceOk_ || !panel_.healthy() ||
+      !feedback.valid || !feedback.configured || !feedback.stopped || !feedback.permit ||
+      !feedback.thresholdClear || !feedback.cabinClear || utcMs() < 1704067200000LL) {
+    log_.println("RECOVERY retained; verify feedback and clock locally.");
+    return;
+  }
+  panel_.release();
+  changeStage(*trip, Stage::Failed, trip->reason);
+}
+
+void LiftController::reportState() {
+  const LiftFeedback feedback = panel_.feedback();
+  const uint8_t reportedFloor = currentFloor(feedback);
+  const bool feedbackKnown = feedback.valid && feedback.configured;
+  const uint8_t door = feedbackKnown && feedback.doorOpen ? 1 : feedbackKnown && feedback.doorClosed ? 2 : 0;
+  const uint8_t stopped = feedbackKnown ? (feedback.stopped ? 1 : 2) : 0;
+  const Trip *trip = activeTrip();
+  const bool recovery = trip && trip->stage == Stage::Recovery;
+  const bool fault = !persistenceOk_ || !panel_.healthy();
+  uint8_t status = 0;
+  if (recovery) status = 4;
+  else if (fault) status = 3;
+  else if (ready()) status = trip ? 2 : 1;
+  const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9);
+  if (signature == lastStateSignature_ && now_ - lastStateAt_ < kStateIntervalMs) return;
+
+  static const char *const statuses[] = {"NOT_READY", "READY", "BUSY", "ERROR", "RECOVERY"};
+  cJSON *data = message("STATE");
+  if (!data) return;
+  cJSON_AddNumberToObject(data, "stateSeq", ++stateSeq_);
+  putFloor(data, "currentFloor", reportedFloor);
+  cJSON_AddStringToObject(data, "doorState", door == 1 ? "OPEN" : door == 2 ? "CLOSED" : "UNKNOWN");
+  if (stopped) cJSON_AddBoolToObject(data, "carStopped", stopped == 1);
+  else cJSON_AddNullToObject(data, "carStopped");
+  cJSON_AddStringToObject(data, "controllerStatus", statuses[status]);
+  putOptional(data, "faultCode", recovery ? reasonText(trip->reason) : fault ? "CONTROLLER_FAULT" : nullptr);
+  if (publish("state", data)) {
+    lastStateAt_ = now_;
+    lastStateSignature_ = signature;
+  }
+}
+
+LiftController::Trip *LiftController::activeTrip() {
+  for (Trip &trip : journal_.trips) {
+    if (trip.stage != Stage::Unused && trip.stage != Stage::Queued && !finished(trip.stage)) return &trip;
+  }
+  return nullptr;
+}
+
+LiftController::Trip *LiftController::findTrip(const char *robotId, const char *requestId) {
+  for (Trip &trip : journal_.trips) {
+    if (trip.stage != Stage::Unused && same(trip.robotId, robotId) && same(trip.requestId, requestId)) return &trip;
+  }
+  return nullptr;
+}
+
+LiftController::Robot *LiftController::findRobot(const char *robotId) {
+  for (Robot &robot : robots_) if (robot.id[0] && same(robot.id, robotId)) return &robot;
+  return nullptr;
+}
+
+bool LiftController::linked(const Robot *robot) const {
+  return robot && robot->session[0] && robot->pingAt && now_ - robot->lastPingMs < kPingTimeoutMs;
+}
+
+bool LiftController::ready() const {
+  if (!config_.outputsEnabled || !persistenceOk_ || transportFault_ || !panel_.healthy()) return false;
+  const LiftFeedback feedback = panel_.feedback();
+  if (!feedback.configured || !feedback.valid || !feedback.permit) return false;
+  for (const Trip &trip : journal_.trips) if (trip.stage == Stage::Recovery) return false;
+  return true;
+}
+
+bool LiftController::arrival(const Trip &trip, const LiftFeedback &feedback) const {
+  return feedback.valid && feedback.configured && feedback.permit && feedback.stopped &&
+         floorConfirmed_ && currentFloor(feedback) == target(trip);
+}
+
+uint8_t LiftController::currentFloor(const LiftFeedback &feedback) const {
+  if ((feedback.valid && feedback.configured && !feedback.stopped) || now_ - lastFloorAt_ > kFloorFreshMs) return 0;
+  return floor_;
+}
+
+bool LiftController::finished(Stage stage) {
+  return stage == Stage::Completed || stage == Stage::Skipped || stage == Stage::Failed;
+}
+
+uint8_t LiftController::target(const Trip &trip) { return trip.dropoff ? trip.destination : trip.pickup; }
+
+const char *LiftController::phase(const Trip &trip) { return trip.dropoff ? "DROPOFF" : "PICKUP"; }
+
+const char *LiftController::reasonText(Reason reason) {
+  static const char *const reasons[] = {
+    nullptr, "CANNOT_ENTER", "PICKUP_TIMEOUT", "ROBOT_LINK_LOST", "CONTROLLER_FAULT", "BINDING_REVOKED", "POSITION_UNCERTAIN"
+  };
+  return reasons[static_cast<uint8_t>(reason)];
+}

@@ -1,0 +1,51 @@
+#pragma once
+
+#include <mutex>
+#include <stdint.h>
+
+struct LiftInputs {
+  uint8_t stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
+};
+
+struct LiftFeedback {
+  bool valid, configured, stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
+};
+
+class LiftPanel {
+ public:
+  LiftPanel(LiftInputs pins, bool enablePhysicalOutputs);
+  bool begin();
+  void tick(uint32_t now, uint32_t onMs, uint32_t offMs);
+  void request(uint8_t floor, bool holdDoor);
+  void release();
+  LiftFeedback feedback() const;
+  bool healthy() const;
+  bool outputActive(uint8_t channel) const;
+
+ private:
+  bool sampleFeedback();
+  void releaseLocked(uint32_t now);
+  bool writeAllOff(uint32_t now);
+  void endPulse(uint32_t now);
+  void latchFault(uint32_t now);
+  bool permitsOutput(uint8_t output) const;
+
+  const LiftInputs pins_;
+  const bool enablePhysicalOutputs_;
+  mutable std::mutex mutex_;
+  LiftFeedback feedback_{};
+  bool busReady_ = false;
+  bool faultLatched_ = false;
+  bool outputsOff_ = false;
+  bool waitingOff_ = false;
+  uint8_t requestedOutput_ = 0;
+  uint8_t activeOutput_ = 0;
+  uint32_t previousSample_ = 0;
+  uint32_t assertedInputs_ = 0;
+  uint32_t lastReadAt_ = 0;
+  uint32_t lastOffAttemptAt_ = 0;
+  uint32_t requestRenewedAt_ = 0;
+  uint32_t pulseStartedAt_ = 0;
+  uint32_t pulseDuration_ = 0;
+  uint32_t offStartedAt_ = 0;
+};

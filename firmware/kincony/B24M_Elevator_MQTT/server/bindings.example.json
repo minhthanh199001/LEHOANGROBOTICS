@@ -1,0 +1,9 @@
+[
+  {
+    "storeId": "hn-01",
+    "elevatorId": "lift-01",
+    "moduleId": "b24m-01",
+    "bindingRev": 1,
+    "robotIds": ["orion-01", "orion-02"]
+  }
+]
