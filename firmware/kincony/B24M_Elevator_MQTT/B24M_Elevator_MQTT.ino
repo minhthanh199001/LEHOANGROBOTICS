@@ -107,7 +107,7 @@ void setup() {
 
   SPI.begin(1, 41, 2);
   if (!ETH.begin(ETH_PHY_W5500, 1, 42, 43, 44, SPI)) usbConsole.println("ERR Ethernet W5500.");
-  if (kEnableBenchTests) usbConsole.println("Bench mode; use arm bench for one pulse.");
+  if (kEnableBenchTests) usbConsole.println("Bench mode; use arm bench for a 60 s test session.");
   else if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
 }
 

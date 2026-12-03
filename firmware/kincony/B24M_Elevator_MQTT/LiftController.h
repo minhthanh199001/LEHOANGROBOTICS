@@ -100,7 +100,7 @@ class LiftController {
   static constexpr uint32_t kFloorFreshMs = 2500;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
   static constexpr uint32_t kBenchArmMs = 60000;
-  enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected };
+  enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
@@ -138,7 +138,9 @@ class LiftController {
   int benchSub_ = -1;
   bool benchSubscribed_ = false;
   uint32_t benchArmedAt_ = 0;
-  char benchArmCode_[7]{};
+  char benchWindowId_[37]{};
+  int64_t lastBenchCommandAt_ = 0;
+  int64_t lastBenchStopAt_ = 0;
   char benchAckId_[37]{};
   uint8_t benchChannel_ = 0;
   BenchResult benchResult_ = BenchResult::None;
@@ -154,6 +156,7 @@ class LiftController {
   void handleData(const char *topic, const char *payload);
   bool benchEnabled() const;
   bool benchArmed(uint32_t now) const;
+  bool benchAtTarget() const;
   void serviceBench();
   void handleBenchPulse(const cJSON *data);
   bool publish(const char *suffix, cJSON *message, bool retain = false);

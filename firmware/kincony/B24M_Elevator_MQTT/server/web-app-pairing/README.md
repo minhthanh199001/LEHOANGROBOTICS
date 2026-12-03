@@ -61,3 +61,9 @@ Gói Windows dùng `CAP_NHAT_CALIB_TEST_B24M.cmd` cạnh `LeHoangCloudServer.csp
 Chế độ bàn thử dành cho B24M có ngõ ra đã tách khỏi tủ thang và đang nối tải thử. Firmware bàn thử bật `kEnableBenchTests` và tắt `kEnablePhysicalOutputs`. Trên COM25, mở Serial Monitor ở 115200 baud, gửi `arm bench` với ký tự kết thúc dòng. Mã sáu chữ số vừa hiện có hiệu lực 60 giây và dùng cho một xung. Có thể gửi `disarm bench` để hủy mã và nhả ngõ ra.
 
 Mở **Thang Máy → Calib & Test B24M**, nhập mã và chọn tầng để thử DO tương ứng hoặc chọn **Mở cửa · DO24**. Mỗi lệnh phát một xung khoảng 1 giây, rồi tự nhả. Web hiển thị xác nhận từ B24M. Quan sát đèn hoặc tải thử để xác nhận ngõ ra vật lý. Khi đưa B24M trở lại tủ thang, nạp firmware vận hành với `kEnableBenchTests = false` trước khi đấu dây.
+
+### Nút tầng theo chu kỳ Auto
+
+Sau bản thử một xung, áp dụng `b24m-auto-bench.patch` và nạp firmware mới. Gói Windows dùng `CAP_NHAT_TEST_TANG_AUTO_B24M.cmd` với `remote-updates/b24m-auto-bench-20261204`. Dùng `/check` để kiểm tra gói. Chạy bằng quyền quản trị khi có thể khởi động lại Fleet.
+
+Gửi `arm bench` qua Serial một lần để mở cửa sổ nhận lệnh trong 60 giây. Sau đó bấm trực tiếp nút tầng trên Fleet. B24M lặp đúng thời gian ON/OFF Auto đã cài trên thiết bị và nhả DO khi hai lần đọc RFID hợp lệ xác nhận tầng đích hoặc khi nhận lệnh **Tắt**. Phiên nhận lệnh hết hạn không dừng chu kỳ đang chạy. Nếu RFID đã xác nhận đúng tầng thì không phát xung. Nút DO24 phát một xung thử riêng. Dùng `disarm bench` để dừng tại chỗ. Thiết bị cũng nhả ngõ ra theo cơ chế bảo vệ khi mất MQTT hoặc lỗi I²C.

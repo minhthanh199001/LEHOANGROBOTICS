@@ -22,6 +22,8 @@ class LiftPanel {
   void request(uint8_t floor, bool holdDoor);
   void release();
   bool startBenchPulse(uint8_t channel, uint32_t now);
+  bool startBenchFloor(uint8_t floor, uint32_t now);
+  void renewBenchFloor(uint32_t now);
   void stopBenchPulse();
   bool benchPulseActive() const;
   bool benchPulseCompleted() const;
@@ -36,6 +38,7 @@ class LiftPanel {
   void endPulse(uint32_t now);
   void latchFault(uint32_t now);
   bool permitsOutput(uint8_t output) const;
+  bool queueBenchOutput(uint8_t channel, uint32_t now, bool repeat);
 
   const LiftInputs pins_;
   const bool enablePhysicalOutputs_;
@@ -47,6 +50,7 @@ class LiftPanel {
   bool outputsOff_ = false;
   bool waitingOff_ = false;
   bool benchCompleted_ = false;
+  bool benchRepeat_ = false;
   uint8_t requestedOutput_ = 0;
   uint8_t benchOutput_ = 0;
   uint8_t activeOutput_ = 0;
