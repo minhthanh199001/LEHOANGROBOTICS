@@ -153,7 +153,7 @@ void LiftController::startLink() {
 }
 
 void LiftController::disconnect() {
-  locallyDisarmBench();
+  disableBenchOutputs();
   panel_.release();
   abortActive(Reason::ControllerFault);
   mqtt_.stop();
@@ -217,23 +217,11 @@ bool LiftController::benchEnabled() const {
   return config_.benchTestsEnabled && !config_.outputsEnabled;
 }
 
-bool LiftController::benchArmed(uint32_t now) const {
-  return benchWindowId_[0] && now - benchArmedAt_ < kBenchArmMs;
+bool LiftController::benchArmed() const {
+  return benchWindowId_[0] != '\0';
 }
 
-void LiftController::locallyArmBench() {
-  if (!benchEnabled() || !benchSubscribed_ || !online_ || !panel_.healthy() ||
-      panel_.feedback().input8 == Input8State::Unknown || panel_.benchPulseActive()) {
-    log_.println("ERR BENCH: wait for the bench controller to connect and be idle.");
-    return;
-  }
-  newUuid(benchWindowId_);
-  benchArmedAt_ = millis();
-  lastStateSignature_ = UINT32_MAX;
-  log_.println("BENCH armed for 60 s. Select an output in Fleet.");
-}
-
-void LiftController::locallyDisarmBench() {
+void LiftController::disableBenchOutputs() {
   if (!benchEnabled()) return;
   benchWindowId_[0] = '\0';
   panel_.stopBenchPulse();
@@ -243,7 +231,7 @@ void LiftController::locallyDisarmBench() {
 }
 
 void LiftController::serviceBench() {
-  if (benchWindowId_[0] && (!benchArmed(now_) || !panel_.healthy())) benchWindowId_[0] = '\0';
+  if (benchArmed() && !panel_.healthy()) disableBenchOutputs();
   if (benchResult_ == BenchResult::Pulsing && benchChannel_ < 24) {
     if (!panel_.benchPulseActive()) {
       benchResult_ = BenchResult::Rejected;
@@ -279,22 +267,39 @@ void LiftController::handleBenchPulse(const cJSON *data) {
       !same(string(data, "controllerSessionId"), session_) || same(messageId, benchAckId_) ||
       timestamp <= lastBenchStopAt_ || !fresh(timestamp, utcMs(), 7000)) return;
 
-  if (same(type, "BENCH_STOP")) {
+  const bool disable = same(type, "BENCH_DISABLE");
+  if (disable || same(type, "BENCH_STOP")) {
     if (timestamp < lastBenchCommandAt_) return;
     lastBenchStopAt_ = timestamp;
-    panel_.stopBenchPulse();
+    if (disable) disableBenchOutputs();
+    else panel_.stopBenchPulse();
     benchResult_ = panel_.healthy() ? BenchResult::Stopped : BenchResult::Rejected;
     copy(benchAckId_, messageId);
     lastStateSignature_ = UINT32_MAX;
     return;
   }
 
+  if (timestamp <= lastBenchCommandAt_ || panel_.benchPulseActive()) return;
+  if (same(type, "BENCH_ENABLE")) {
+    lastBenchCommandAt_ = timestamp;
+    if (panel_.healthy() && panel_.feedback().input8 != Input8State::Unknown) {
+      if (!benchArmed()) newUuid(benchWindowId_);
+      benchResult_ = BenchResult::Enabled;
+    } else {
+      disableBenchOutputs();
+      benchResult_ = BenchResult::Rejected;
+    }
+    copy(benchAckId_, messageId);
+    lastStateSignature_ = UINT32_MAX;
+    return;
+  }
+
   const cJSON *channel = field(data, "channel");
-  if (!same(type, "BENCH_PULSE") || timestamp <= lastBenchCommandAt_ || panel_.benchPulseActive() ||
+  if (!same(type, "BENCH_PULSE") ||
       !cJSON_IsNumber(channel) || channel->valueint < 1 || channel->valueint > 24 ||
       channel->valuedouble != channel->valueint) return;
 
-  const bool allowed = benchArmed(now_) && same(string(data, "benchWindowId"), benchWindowId_);
+  const bool allowed = benchArmed() && same(string(data, "benchWindowId"), benchWindowId_);
   if (allowed) lastBenchCommandAt_ = timestamp;
   copy(benchAckId_, messageId);
   benchChannel_ = static_cast<uint8_t>(channel->valueint);
@@ -879,7 +884,7 @@ void LiftController::reportState() {
   else if (ready()) status = trip ? 2 : 1;
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
                              (static_cast<uint8_t>(feedback.input8) << 12) |
-                             (benchArmed(now_) << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
+                             (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
                              (benchSubscribed_ << 18);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
       now_ - lastStateAt_ < kStateIntervalMs) return;
@@ -902,11 +907,12 @@ void LiftController::reportState() {
   if (feedback.input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
   else cJSON_AddBoolToObject(data, "doorInput8", feedback.input8 == Input8State::On);
   if (benchEnabled()) {
-    static const char *const benchResults[] = {nullptr, nullptr, "PULSING", "DONE", "REJECTED", "STOPPED"};
+    static const char *const benchResults[] = {nullptr, nullptr, "PULSING", "DONE", "REJECTED", "STOPPED", "ENABLED"};
     cJSON_AddBoolToObject(data, "benchMode", benchSubscribed_);
     cJSON_AddBoolToObject(data, "benchDirect", true);
-    cJSON_AddBoolToObject(data, "benchArmed", benchArmed(now_));
-    putOptional(data, "benchWindowId", benchArmed(now_) ? benchWindowId_ : nullptr);
+    cJSON_AddBoolToObject(data, "benchWebControl", true);
+    cJSON_AddBoolToObject(data, "benchArmed", benchArmed());
+    putOptional(data, "benchWindowId", benchWindowId_);
     putOptional(data, "benchAckId", benchAckId_);
     putOptional(data, "benchResult", benchResults[static_cast<uint8_t>(benchResult_)]);
   }

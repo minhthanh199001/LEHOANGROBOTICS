@@ -1,0 +1,507 @@
+diff --git a/Controllers/FleetApiController.cs b/Controllers/FleetApiController.cs
+index 33fe2ab..a6e74c5 100644
+--- a/Controllers/FleetApiController.cs
++++ b/Controllers/FleetApiController.cs
+@@ -1474,6 +1474,30 @@ public class FleetApiController : ControllerBase
+         };
+     }
+ 
++    public sealed record B24mBenchModeRequest(bool? Enabled);
++
++    [Authorize(Roles = "SuperAdmin,Admin,SiteManager")]
++    [HttpPost("elevators/{storeId}/{elevatorId}/bench-mode")]
++    public async Task<IActionResult> RequestB24mBenchMode(string storeId, string elevatorId,
++        [FromBody] B24mBenchModeRequest request)
++    {
++        if (!CanManageElevatorStore(storeId)) return Forbid();
++        if (request?.Enabled is not bool enabled)
++            return BadRequest(new { error = "Trường enabled phải là true hoặc false." });
++
++        var (commandId, code) = await _mqttBroker.RequestB24mBenchModeAsync(storeId, elevatorId, enabled);
++        if (commandId != null) return Accepted(new { success = true, commandId });
++
++        return code switch
++        {
++            "CABIN_NOT_FOUND" => NotFound(new { code, error = "Không tìm thấy cabin trong chi nhánh này." }),
++            "BENCH_DELIVERY_UNCERTAIN" => StatusCode(503, new { code, error = "Chưa xác nhận được lệnh đổi chế độ. Kiểm tra trạng thái B24M." }),
++            "BENCH_COMMAND_SUPERSEDED" => Conflict(new { code, error = "Lệnh đổi chế độ đã được thay thế. Kiểm tra trạng thái B24M." }),
++            "BENCH_COMMAND_PENDING" => Conflict(new { code, error = "B24M đang chờ kết quả lệnh trước. Kiểm tra trạng thái thiết bị." }),
++            _ => Conflict(new { code, error = "B24M chưa kết nối đúng cabin hoặc firmware chưa hỗ trợ Test DO từ web." })
++        };
++    }
++
+     private bool CanManageElevatorStore(string storeId)
+     {
+         if (!(User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("SiteManager")))
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 6996d1d..7c39fed 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -35,6 +35,8 @@ public class MqttBrokerService
+     private const string BenchPulseKind = "bench-pulse";
+     private const string BenchPulseType = "BENCH_PULSE";
+     private const string BenchStopType = "BENCH_STOP";
++    private const string BenchEnableType = "BENCH_ENABLE";
++    private const string BenchDisableType = "BENCH_DISABLE";
+     private static readonly TimeSpan s_benchPulseLifetime = TimeSpan.FromSeconds(7);
+     // Allow seven seconds for delivery, two seconds for clock skew, and settling
+     // time. A fresh device report of an active run blocks recovery beyond this window.
+@@ -47,11 +49,11 @@ public class MqttBrokerService
+ 
+     private sealed record B24mBindingRequest(string ControllerSessionId, string MessageId);
+     private sealed record B24mBenchPulse(string CommandId, string ControllerSessionId, DateTimeOffset ExpiresAt,
+-        long CreatedTimestamp, uint RequestedAtStateSeq, string? BenchWindowId, bool IsStop);
++        long CreatedTimestamp, uint RequestedAtStateSeq, string? BenchWindowId, string Type);
+     private sealed record B24mStatus(string StoreId, string ElevatorId, string ModuleId, bool Online,
+         string ControllerSessionId, uint StateSeq, string? CurrentFloor, string DoorState, bool? CarStopped,
+         string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8,
+-        bool? BenchMode, bool? BenchArmed, bool? BenchDirect, string? BenchWindowId, string? BenchAckId,
++        bool? BenchMode, bool? BenchArmed, bool? BenchDirect, bool? BenchWebControl, string? BenchWindowId, string? BenchAckId,
+         string? BenchResult, DateTimeOffset UpdatedAt);
+ 
+     // Track connected client sessions for ACL lookup & instant revocation
+@@ -667,9 +669,10 @@ public class MqttBrokerService
+                 request.ControllerSessionId, seq, currentFloor, doorState,
+                 stopped.ValueKind == JsonValueKind.Null ? null : stopped.GetBoolean(),
+                 controllerStatus, faultCode, ReadB24mRfidDecimal(root), ReadOptionalBoolean(root, "doorInput8"),
+-                ReadOptionalBoolean(root, "benchMode"), benchArmed, benchDirect, validWindow ? benchWindowId : null,
++                ReadOptionalBoolean(root, "benchMode"), benchArmed, benchDirect,
++                ReadOptionalBoolean(root, "benchWebControl"), validWindow ? benchWindowId : null,
+                 IsCanonicalUuid(benchAckId) ? benchAckId : null,
+-                benchResult is "PULSING" or "DONE" or "REJECTED" or "TIMEOUT" or "STOPPED" ? benchResult : null,
++                benchResult is "PULSING" or "DONE" or "REJECTED" or "TIMEOUT" or "STOPPED" or "ENABLED" ? benchResult : null,
+                 stamp > now ? now : stamp);
+             lock (session.BenchLock)
+             {
+@@ -677,8 +680,7 @@ public class MqttBrokerService
+                     return false;
+                 session.Status = status;
+                 if (session.PendingBenchPulse is { } pending && status.BenchAckId == pending.CommandId &&
+-                    (pending.IsStop ? status.BenchResult is "STOPPED" or "REJECTED"
+-                                    : status.BenchResult is "DONE" or "REJECTED" or "TIMEOUT"))
++                    BenchCommandCompleted(pending, status))
+                     session.PendingBenchPulse = null;
+             }
+             return true;
+@@ -711,6 +713,35 @@ public class MqttBrokerService
+         session.BindingRequest is { } binding && status.ControllerSessionId == binding.ControllerSessionId &&
+         IsFresh(status.UpdatedAt, now, 6);
+ 
++    private static bool CanUseWebBench(MqttClientSessionInfo session, DateTimeOffset now) =>
++        session.Status?.BenchWebControl == true && CanStopBench(session, now);
++
++    private static bool IsBenchRunning(MqttClientSessionInfo session, DateTimeOffset now) =>
++        session.Status is { BenchResult: "PULSING" } running && IsFresh(running.UpdatedAt, now, 6);
++
++    private static bool WebBenchIsDisarmed(B24mStatus status) =>
++        status is { BenchWebControl: true, BenchArmed: false, BenchWindowId: null };
++
++    private static bool BenchCommandCompleted(B24mBenchPulse pending, B24mStatus status) =>
++        pending.Type switch
++        {
++            BenchPulseType => status.BenchResult is "DONE" or "REJECTED" or "TIMEOUT",
++            BenchStopType => status.BenchResult is "STOPPED" or "REJECTED",
++            BenchEnableType => status.BenchResult == "REJECTED" ||
++                (status.BenchResult == "ENABLED" && status is { BenchWebControl: true, BenchArmed: true, BenchWindowId: not null }),
++            BenchDisableType => status.BenchResult == "STOPPED" && WebBenchIsDisarmed(status),
++            _ => false
++        };
++
++    private static bool HasBlockingBenchCommand(MqttClientSessionInfo session)
++    {
++        if (session.PendingBenchPulse is not { } previous) return false;
++        return session.Status is not { } latest || latest.StateSeq <= previous.RequestedAtStateSeq ||
++            latest.UpdatedAt < previous.ExpiresAt ||
++            System.Diagnostics.Stopwatch.GetElapsedTime(previous.CreatedTimestamp) < s_benchRecoveryDelay ||
++            (previous.Type == BenchDisableType && !WebBenchIsDisarmed(latest));
++    }
++
+     private static bool BenchCommandLeaseActive(B24mBenchPulse pending, DateTimeOffset now) =>
+         now < pending.ExpiresAt &&
+         System.Diagnostics.Stopwatch.GetElapsedTime(pending.CreatedTimestamp) < s_benchPulseLifetime;
+@@ -732,12 +763,22 @@ public class MqttBrokerService
+                     ReadString(message, "msgId") != pending.CommandId ||
+                     ReadString(message, "controllerSessionId") != pending.ControllerSessionId)
+                     return false;
+-                var type = ReadString(message, "type");
+-                if (pending.IsStop)
+-                    return type == BenchStopType && CanStopBench(session, now) &&
+-                           !message.TryGetProperty("benchWindowId", out _) &&
+-                           !message.TryGetProperty("armCode", out _) && !message.TryGetProperty("channel", out _);
+-                if (type != BenchPulseType || !IsBenchArmed(session, now)) return false;
++                if (ReadString(message, "type") != pending.Type) return false;
++                if (pending.Type != BenchPulseType)
++                {
++                    if (message.TryGetProperty("benchWindowId", out _) ||
++                        message.TryGetProperty("armCode", out _) || message.TryGetProperty("channel", out _) ||
++                        message.TryGetProperty("enabled", out _))
++                        return false;
++                    return pending.Type switch
++                    {
++                        BenchStopType => CanStopBench(session, now),
++                        BenchEnableType => CanUseWebBench(session, now) && !IsBenchRunning(session, now),
++                        BenchDisableType => CanUseWebBench(session, now),
++                        _ => false
++                    };
++                }
++                if (!IsBenchArmed(session, now)) return false;
+                 return pending.BenchWindowId != null
+                     ? session.Status!.BenchDirect == true && session.Status.BenchWindowId == pending.BenchWindowId &&
+                       ReadString(message, "benchWindowId") == pending.BenchWindowId &&
+@@ -775,13 +816,9 @@ public class MqttBrokerService
+             created = DateTimeOffset.UtcNow;
+             if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session))
+                 return (null, "BENCH_UNAVAILABLE");
+-            if (session.Status is { BenchResult: "PULSING" } running && IsFresh(running.UpdatedAt, created, 6))
+-                return (null, "BENCH_COMMAND_PENDING");
+             bool armed = IsBenchArmed(session, created);
+-            if (session.PendingBenchPulse is { } previous &&
+-                (!armed || session.Status is not { } latest || latest.StateSeq <= previous.RequestedAtStateSeq ||
+-                 latest.UpdatedAt < previous.ExpiresAt ||
+-                 System.Diagnostics.Stopwatch.GetElapsedTime(previous.CreatedTimestamp) < s_benchRecoveryDelay))
++            if (IsBenchRunning(session, created) || HasBlockingBenchCommand(session) ||
++                (!armed && session.PendingBenchPulse != null))
+                 return (null, "BENCH_COMMAND_PENDING");
+             if (!armed || session.BindingRequest is not { } binding)
+                 return (null, "BENCH_NOT_ARMED");
+@@ -790,20 +827,28 @@ public class MqttBrokerService
+                 return (null, "BENCH_ARM_CODE_REQUIRED");
+             pending = new B24mBenchPulse(Guid.NewGuid().ToString("D"), binding.ControllerSessionId,
+                 created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), status.StateSeq,
+-                status.BenchWindowId, IsStop: false);
++                status.BenchWindowId, BenchPulseType);
+             session.PendingBenchPulse = pending;
+         }
+         return await PublishBenchCommandAsync(server, session, pending, created, channel, armCode);
+     }
+ 
+-    public async Task<(string? commandId, string? error)> RequestB24mBenchStopAsync(string storeId, string elevatorId)
++    public Task<(string? commandId, string? error)> RequestB24mBenchStopAsync(string storeId, string elevatorId) =>
++        RequestB24mBenchControlAsync(storeId, elevatorId, BenchStopType);
++
++    public Task<(string? commandId, string? error)> RequestB24mBenchModeAsync(string storeId, string elevatorId, bool enabled) =>
++        RequestB24mBenchControlAsync(storeId, elevatorId, enabled ? BenchEnableType : BenchDisableType);
++
++    private async Task<(string? commandId, string? error)> RequestB24mBenchControlAsync(
++        string storeId, string elevatorId, string type)
+     {
++        string unavailable = type == BenchStopType ? "BENCH_STOP_UNAVAILABLE" : "BENCH_MODE_UNAVAILABLE";
+         var cabin = FindCabin(storeId, elevatorId);
+         if (cabin == null)
+             return (null, "CABIN_NOT_FOUND");
+         if (FindAuthorizedBenchSession(cabin) is not { } session ||
+             _mqttServer is not { IsStarted: true } server)
+-            return (null, "BENCH_STOP_UNAVAILABLE");
++            return (null, unavailable);
+ 
+         B24mBenchPulse pending;
+         DateTimeOffset created;
+@@ -811,14 +856,24 @@ public class MqttBrokerService
+         {
+             created = DateTimeOffset.UtcNow;
+             if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session) ||
+-                !CanStopBench(session, created) || session.BindingRequest is not { } binding)
+-                return (null, "BENCH_STOP_UNAVAILABLE");
+-            if (session.PendingBenchPulse is { IsStop: true } previous && BenchCommandLeaseActive(previous, created))
++                session.BindingRequest is not { } binding)
++                return (null, unavailable);
++
++            var previous = session.PendingBenchPulse;
++            // Stop must not replace a pending Disable and leave the bench window open.
++            if (type == BenchStopType && previous?.Type == BenchDisableType)
++                type = BenchDisableType;
++            if (type == BenchStopType ? !CanStopBench(session, created) : !CanUseWebBench(session, created))
++                return (null, unavailable);
++            var status = session.Status!;
++            if (previous != null && previous.Type == type && BenchCommandLeaseActive(previous, created) &&
++                !(status.BenchAckId == previous.CommandId && status.BenchResult == "REJECTED"))
+                 return (previous.CommandId, null);
++            if (type == BenchEnableType && (IsBenchRunning(session, created) || HasBlockingBenchCommand(session)))
++                return (null, "BENCH_COMMAND_PENDING");
+ 
+             pending = new B24mBenchPulse(Guid.NewGuid().ToString("D"), binding.ControllerSessionId,
+-                created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), session.Status!.StateSeq,
+-                BenchWindowId: null, IsStop: true);
++                created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), status.StateSeq, null, type);
+             session.PendingBenchPulse = pending;
+         }
+         return await PublishBenchCommandAsync(server, session, pending, created);
+@@ -836,7 +891,7 @@ public class MqttBrokerService
+             var envelope = new Dictionary<string, object>
+             {
+                 ["v"] = 1,
+-                ["type"] = pending.IsStop ? BenchStopType : BenchPulseType,
++                ["type"] = pending.Type,
+                 ["msgId"] = pending.CommandId,
+                 ["ts"] = created.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                 ["storeId"] = session.StoreId,
+@@ -844,7 +899,7 @@ public class MqttBrokerService
+                 ["moduleId"] = session.ClientId,
+                 ["controllerSessionId"] = pending.ControllerSessionId
+             };
+-            if (!pending.IsStop)
++            if (pending.Type == BenchPulseType)
+             {
+                 envelope["channel"] = channel!.Value;
+                 if (pending.BenchWindowId != null) envelope["benchWindowId"] = pending.BenchWindowId;
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index c526127..7f7dc72 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8077,17 +8077,20 @@
+           <p class="b24m-bench-unavailable" style="border-top:1px solid #e2e8f0; padding-top:8px; margin:0; color:#475569;">Kiểm tra ngõ ra chỉ khả dụng ở chế độ bàn thử</p>
+           <div class="b24m-bench-controls" hidden style="border-top:1px solid #e2e8f0; padding-top:8px;">
+             <p style="margin:0 0 4px;"><b>Kiểm tra ngõ ra bàn thử</b> · <span class="b24m-bench-ready-status"></span></p>
+-            <p class="b24m-bench-legacy-hint" hidden style="margin:0 0 6px; color:#475569;">Cập nhật firmware B24M để dùng nút bấm trực tiếp.</p>
+-            <p class="b24m-bench-arm-hint" hidden style="margin:0 0 6px; color:#475569;">Nhập <code>arm bench</code> qua Serial để mở phiên bàn thử 60 giây.</p>
++            <p class="b24m-bench-legacy-hint" hidden style="margin:0 0 6px; color:#475569;">Cập nhật firmware B24M để bật Test DO từ web.</p>
++            <p class="b24m-bench-permission-hint" hidden style="margin:0 0 6px; color:#475569;">Tài khoản chỉ xem trạng thái bàn thử.</p>
++            <button class="btn-tool b24m-bench-mode-switch" type="button" role="switch" aria-label="Test DO" aria-checked="false" hidden disabled style="margin-bottom:6px; font-weight:700;">Test DO · Tắt</button>
+             <div class="b24m-bench-actions" hidden>
+-              <p style="margin:0 0 6px; color:#475569;">Nhấn tầng để lặp xung theo thời gian ON/OFF đã cấu hình. B24M dừng khi đọc RFID đúng tầng hoặc khi bấm Tắt. DO24 chạy một xung.</p>
+-              <p style="margin:0 0 4px; font-weight:600;">Tầng đã cấu hình</p>
+-              <div class="b24m-bench-floor-buttons" role="group" aria-label="Các tầng bàn thử" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
+-              <button class="btn-tool b24m-bench-door-test" type="button" disabled style="margin-top:6px;">Test DO24 cửa</button>
+-              <button class="btn-tool b24m-bench-stop" type="button" disabled style="margin-top:6px; color:#b91c1c; font-weight:700;">Tắt</button>
++              <div class="b24m-bench-start-controls">
++                <p style="margin:0 0 6px; color:#475569;">Nhấn tầng để lặp xung theo thời gian ON/OFF đã cấu hình. B24M dừng khi đọc RFID đúng tầng hoặc khi bấm Tắt. DO24 chạy một xung.</p>
++                <p style="margin:0 0 4px; font-weight:600;">Tầng đã cấu hình</p>
++                <div class="b24m-bench-floor-buttons" role="group" aria-label="Các tầng bàn thử" style="display:flex; gap:6px; flex-wrap:wrap;"></div>
++                <button class="btn-tool b24m-bench-door-test" type="button" disabled style="margin-top:6px;">Test DO24 cửa</button>
++              </div>
++              <button class="btn-tool b24m-bench-stop" type="button" disabled style="margin-top:6px; color:#b91c1c; font-weight:700;">Tắt ngõ ra</button>
+             </div>
+-            <p class="b24m-bench-result" role="status" style="margin:6px 0 0; font-weight:600;"></p>
+           </div>
++          <p class="b24m-bench-result" role="status" hidden style="margin:6px 0 0; font-weight:600;"></p>
+         </details>
+       `;
+     }
+@@ -8131,32 +8134,68 @@
+       return view.state?.benchResult === "PULSING" && b24mBenchStateFresh(view);
+     }
+ 
++    function b24mBenchMayManage(view) {
++      const scope = getUserScope();
++      return !!currentUser && scope.canPair &&
++        (!scope.siteId || normalizeElevatorFormId(scope.siteId, "site-default") === view.elevator.storeId);
++    }
++
++    function b24mBenchWebCapable(state) {
++      return state?.benchMode === true && state.benchDirect === true && state.benchWebControl === true;
++    }
++
+     function b24mBenchSessionReady(view) {
+-      const state = view.state;
+-      return state?.benchMode === true && state.benchDirect === true && state.benchArmed === true &&
+-        b24mBenchStateFresh(view);
++      return b24mBenchMayManage(view) && b24mBenchWebCapable(view.state) &&
++        view.state.benchArmed === true && b24mBenchStateFresh(view);
+     }
+ 
+     function b24mBenchCanStop(view, operation) {
+       const state = view.state;
+-      const sendingStop = operation?.kind === "stop" && ["submitting", "waiting"].includes(operation.phase);
+-      return state?.benchMode === true && state.benchDirect === true && b24mBenchDeviceBusy(view) && !sendingStop;
++      const stopping = ["stop", "mode-off"].includes(operation?.kind) &&
++        ["submitting", "waiting"].includes(operation.phase);
++      return b24mBenchMayManage(view) && state?.benchMode === true && state.benchDirect === true &&
++        b24mBenchDeviceBusy(view) && !stopping;
++    }
++
++    function b24mBenchNextMode(view, operation) {
++      const state = view.state;
++      if (!b24mBenchMayManage(view) || !b24mBenchWebCapable(state) || !b24mBenchStateFresh(view) ||
++          typeof state.benchArmed !== "boolean") return null;
++      const pending = b24mBenchOperationPending(operation);
++      if (operation?.kind === "mode-off" && ["submitting", "waiting"].includes(operation.phase)) return null;
++      if (state.benchArmed || b24mBenchDeviceBusy(view) ||
++          (pending && ["mode-on", "pulse"].includes(operation.kind))) return false;
++      return pending ? null : true;
+     }
+ 
+     function refreshB24mBenchView(view) {
+       const key = b24mBenchKey(view.elevator);
+       const state = view.state;
+       const enabled = !!key && state?.benchMode === true;
+-      const direct = enabled && state.benchDirect === true;
+-      const armed = direct && b24mBenchSessionReady(view);
++      const mayManage = b24mBenchMayManage(view);
++      const webCapable = enabled && b24mBenchWebCapable(state);
++      const fresh = b24mBenchStateFresh(view);
++      const armed = fresh && state?.benchArmed === true;
+       const operation = b24mBenchOperations.get(key);
+ 
+-      if (enabled && b24mBenchStateFresh(view) && b24mBenchOperationPending(operation)) {
++      if (key && fresh && b24mBenchOperationPending(operation)) {
+         if (state.controllerSessionId !== operation.sessionId) {
+           operation.phase = "session-changed";
+           operation.message = "B24M đã sang phiên mới. Kiểm tra tải để xác nhận kết quả lệnh trước.";
+         } else if (operation.id && state.benchAckId === operation.id) {
+-          if (operation.kind === "stop") {
++          if (operation.kind === "mode-on" || operation.kind === "mode-off") {
++            const turningOn = operation.kind === "mode-on";
++            const confirmed = turningOn
++              ? state.benchResult === "ENABLED" && state.benchArmed === true
++              : state.benchResult === "STOPPED" && state.benchArmed === false;
++            if (confirmed) {
++              operation.phase = "done";
++              operation.message = turningOn ? "B24M xác nhận đã bật Test DO." : "B24M xác nhận đã tắt Test DO và ngõ ra thử.";
++            } else if (state.benchResult === "REJECTED") {
++              operation.phase = "rejected";
++              operation.message = turningOn ? "B24M từ chối bật Test DO." : "B24M từ chối tắt Test DO. Kiểm tra trạng thái ngõ ra.";
++            }
++          } else if (operation.kind === "stop") {
+             if (state.benchResult === "STOPPED") {
+               operation.phase = "stopped";
+               operation.message = "B24M xác nhận đã tắt ngõ ra thử.";
+@@ -8179,51 +8218,68 @@
+         }
+       }
+ 
+-      const running = direct && b24mBenchDeviceBusy(view);
+-      const busy = running || b24mBenchOperationPending(operation);
+-      const ready = armed && !busy;
++      const running = enabled && b24mBenchDeviceBusy(view);
++      const pending = b24mBenchOperationPending(operation);
++      const ready = mayManage && webCapable && armed && !running && !pending;
++      const canStop = enabled && b24mBenchCanStop(view, operation);
++      const nextMode = webCapable ? b24mBenchNextMode(view, operation) : null;
+       view.section.hidden = !enabled;
+       view.unavailable.hidden = enabled;
+-      view.legacyHint.hidden = direct;
+-      view.armHint.hidden = !direct || armed || busy;
+-      view.actions.hidden = !direct;
+-      view.ready.textContent = !direct ? "Firmware cần cập nhật"
+-        : running ? "B24M đang thử ngõ ra"
+-        : armed ? "Phiên bàn thử đang mở" : "Phiên bàn thử đóng";
++      view.legacyHint.hidden = webCapable || !mayManage;
++      view.permissionHint.hidden = mayManage;
++      view.modeSwitch.hidden = !webCapable || !mayManage;
++      view.modeSwitch.disabled = nextMode === null;
++      view.modeSwitch.setAttribute("aria-checked", String(armed));
++      view.modeSwitch.title = nextMode === false ? "Tắt Test DO" : nextMode === true ? "Bật Test DO" : "Chờ xác nhận trạng thái";
++      view.modeSwitch.textContent = operation?.kind === "mode-on" && pending ? "Test DO · Đang bật"
++        : operation?.kind === "mode-off" && pending ? "Test DO · Đang tắt"
++        : "Test DO · " + (armed ? "Bật" : "Tắt");
++      view.actions.hidden = !mayManage || (!webCapable && !canStop);
++      view.startControls.hidden = !webCapable;
++      view.ready.textContent = running ? "B24M đang thử ngõ ra"
++        : !webCapable ? "Firmware cần cập nhật"
++        : !fresh ? "Chờ trạng thái mới"
++        : armed ? "Test DO đang bật" : "Test DO đang tắt";
+       for (const button of view.floorButtons) button.disabled = !ready;
+       view.doorButton.disabled = !ready;
+-      view.stopButton.disabled = !enabled || !b24mBenchCanStop(view, operation);
+-      view.result.textContent = operation?.message || "";
++      view.stopButton.disabled = !canStop;
++      const message = operation?.message || "";
++      view.result.hidden = !message;
++      view.result.textContent = pending && !fresh ? "Chưa nhận xác nhận từ B24M. " + message : message;
+     }
+ 
+-    async function submitB24mBenchCommand(view, channel) {
++    async function submitB24mBenchCommand(view, kind, channel) {
+       refreshB24mBenchView(view);
+-      const stopping = channel === null;
+       const key = b24mBenchKey(view.elevator);
+       const state = view.state;
+       const previous = b24mBenchOperations.get(key);
++      const changingMode = kind === "mode-on" || kind === "mode-off";
+       if (!key) return;
+-      if (stopping) {
++      if (changingMode) {
++        if (b24mBenchNextMode(view, previous) !== (kind === "mode-on")) return;
++      } else if (kind === "stop") {
+         if (!b24mBenchCanStop(view, previous)) return;
+       } else if ((channel !== 24 && !view.floors.has(String(channel))) ||
+                  !b24mBenchSessionReady(view) || b24mBenchDeviceBusy(view) ||
+                  b24mBenchOperationPending(previous)) return;
+ 
+-      // A stop supersedes a local start, including a start whose HTTP response is still in flight.
++      // Disarming supersedes an earlier enable, pulse or stop command.
++      const label = kind === "mode-on" ? "bật Test DO" : kind === "mode-off" ? "tắt Test DO"
++        : kind === "stop" ? "Tắt ngõ ra" : "kiểm tra DO" + channel;
+       const operation = {
+-        kind: stopping ? "stop" : "pulse", phase: "submitting", channel, sessionId: state.controllerSessionId, id: null,
+-        message: stopping ? "Đang gửi lệnh Tắt…" : "Đang gửi yêu cầu kiểm tra DO" + channel + "…"
++        kind, phase: "submitting", channel, sessionId: state.controllerSessionId, id: null,
++        message: "Đang gửi yêu cầu " + label + "…"
+       };
+       b24mBenchOperations.set(key, operation);
+       refreshB24mBenchView(view);
+       try {
+         const { storeId, elevatorId } = view.elevator;
+-        const action = stopping ? "bench-stop" : "bench-pulse";
++        const action = changingMode ? "bench-mode" : kind === "stop" ? "bench-stop" : "bench-pulse";
+         const endpoint = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/${action}`;
+         const options = { method: "POST" };
+-        if (!stopping) {
++        if (kind !== "stop") {
+           options.headers = { "Content-Type": "application/json" };
+-          options.body = JSON.stringify({ channel });
++          options.body = JSON.stringify(changingMode ? { enabled: kind === "mode-on" } : { channel });
+         }
+         const response = await fetch(endpoint, options);
+         const payload = await response.json().catch(() => null);
+@@ -8231,22 +8287,19 @@
+         if (response.status === 202 && payload?.success === true && b24mBenchCommandPattern.test(payload.commandId)) {
+           operation.id = payload.commandId;
+           operation.phase = "waiting";
+-          operation.message = stopping ? "Đã gửi lệnh Tắt. Chờ B24M xác nhận."
+-            : "Đã gửi yêu cầu DO" + channel + ". Chờ B24M xác nhận.";
++          operation.message = "Đã gửi yêu cầu " + label + ". Chờ B24M xác nhận.";
+         } else if (response.status >= 400 && response.status < 500) {
+           operation.phase = "rejected";
+           const error = typeof payload?.error === "string" ? payload.error : "";
+           operation.message = error || ("Yêu cầu bị từ chối (HTTP " + response.status + ").");
+         } else {
+           operation.phase = "uncertain";
+-          operation.message = stopping ? "Chưa xác nhận lệnh Tắt. Kiểm tra trạng thái ngõ ra trước khi thử lại."
+-            : "Chưa xác nhận được yêu cầu. Kiểm tra tải, mở lại phiên qua Serial rồi làm mới trang.";
++          operation.message = "Chưa xác nhận yêu cầu " + label + ". Kiểm tra trạng thái B24M trước khi thử lại.";
+         }
+       } catch {
+         if (b24mBenchOperations.get(key) !== operation || operation.phase !== "submitting") return;
+         operation.phase = "uncertain";
+-        operation.message = stopping ? "Mất kết nối khi gửi lệnh Tắt. Kiểm tra trạng thái ngõ ra."
+-          : "Mất kết nối khi gửi. Kiểm tra tải, mở lại phiên qua Serial rồi làm mới trang.";
++        operation.message = "Mất kết nối khi gửi yêu cầu " + label + ". Kiểm tra trạng thái ngõ ra.";
+       } finally {
+         refreshB24mBenchView(view);
+       }
+@@ -8261,8 +8314,10 @@
+         unavailable: panel.querySelector(".b24m-bench-unavailable"),
+         ready: panel.querySelector(".b24m-bench-ready-status"),
+         legacyHint: panel.querySelector(".b24m-bench-legacy-hint"),
+-        armHint: panel.querySelector(".b24m-bench-arm-hint"),
++        permissionHint: panel.querySelector(".b24m-bench-permission-hint"),
++        modeSwitch: panel.querySelector(".b24m-bench-mode-switch"),
+         actions: panel.querySelector(".b24m-bench-actions"),
++        startControls: panel.querySelector(".b24m-bench-start-controls"),
+         doorButton: panel.querySelector(".b24m-bench-door-test"),
+         stopButton: panel.querySelector(".b24m-bench-stop"),
+         result: panel.querySelector(".b24m-bench-result"),
+@@ -8286,14 +8341,19 @@
+         button.type = "button";
+         button.textContent = label;
+         button.title = "Test DO" + code;
+-        button.addEventListener("click", () => submitB24mBenchCommand(view, Number(code)));
++        button.addEventListener("click", () => submitB24mBenchCommand(view, "pulse", Number(code)));
+         view.floorButtons.push(button);
+         floorGroup.append(button);
+       }
+       if (view.floorButtons.length === 0) floorGroup.textContent = "Chưa có tầng 1–23.";
+       b24mBenchViews.set(card, view);
+-      view.doorButton.addEventListener("click", () => submitB24mBenchCommand(view, 24));
+-      view.stopButton.addEventListener("click", () => submitB24mBenchCommand(view, null));
++      view.doorButton.addEventListener("click", () => submitB24mBenchCommand(view, "pulse", 24));
++      view.stopButton.addEventListener("click", () => submitB24mBenchCommand(view, "stop"));
++      view.modeSwitch.addEventListener("click", () => {
++        const operation = b24mBenchOperations.get(b24mBenchKey(elevator));
++        const next = b24mBenchNextMode(view, operation);
++        if (next !== null) submitB24mBenchCommand(view, next ? "mode-on" : "mode-off");
++      });
+       refreshB24mBenchView(view);
+     }
+ 

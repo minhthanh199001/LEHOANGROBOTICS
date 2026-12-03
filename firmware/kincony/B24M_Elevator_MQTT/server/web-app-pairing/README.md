@@ -54,7 +54,7 @@ Các nút chọn tầng và mở cửa chạy mô phỏng một xung 1 giây tr�
 
 Gói Windows dùng `CAP_NHAT_CALIB_TEST_B24M.cmd` cạnh `LeHoangCloudServer.csproj` và payload tại `remote-updates/b24m-calib-test-20261202`. Dùng `/check` để xác minh gói. Chạy CMD bằng quyền quản trị khi robot và thang đang rảnh để cập nhật và khởi động lại dịch vụ Fleet. Sau đó tải lại web và dùng firmware mới để đọc IN8 và RFID DEC.
 
-## Thử ngõ ra thật trên bàn thử
+## Bản thử ngõ ra một xung trước đây
 
 Áp dụng `b24m-bench-output.patch` sau `b24m-calib-test.patch` và build lại Fleet. Gói Windows dùng `CAP_NHAT_TEST_NGO_RA_B24M.cmd` cùng payload tại `remote-updates/b24m-bench-output-20261202`. CMD khởi động lại Fleet. Kiểm tra trước với `/check`.
 
@@ -66,4 +66,10 @@ Mở **Thang Máy → Calib & Test B24M**, nhập mã và chọn tầng để th
 
 Sau bản thử một xung, áp dụng `b24m-auto-bench.patch` và nạp firmware mới. Gói Windows dùng `CAP_NHAT_TEST_TANG_AUTO_B24M.cmd` với `remote-updates/b24m-auto-bench-20261204`. Dùng `/check` để kiểm tra gói. Chạy bằng quyền quản trị khi có thể khởi động lại Fleet.
 
-Gửi `arm bench` qua Serial một lần để mở cửa sổ nhận lệnh trong 60 giây. Sau đó bấm trực tiếp nút tầng trên Fleet. B24M lặp đúng thời gian ON/OFF Auto đã cài trên thiết bị và nhả DO khi hai lần đọc RFID hợp lệ xác nhận tầng đích hoặc khi nhận lệnh **Tắt**. Phiên nhận lệnh hết hạn không dừng chu kỳ đang chạy. Nếu RFID đã xác nhận đúng tầng thì không phát xung. Nút DO24 phát một xung thử riêng. Dùng `disarm bench` để dừng tại chỗ. Thiết bị cũng nhả ngõ ra theo cơ chế bảo vệ khi mất MQTT hoặc lỗi I²C.
+Bấm trực tiếp nút tầng trên Fleet. B24M lặp đúng thời gian ON/OFF Auto đã cài trên thiết bị và nhả DO khi hai lần đọc RFID hợp lệ xác nhận tầng đích hoặc khi nhận lệnh **Tắt**. Nếu RFID đã xác nhận đúng tầng thì bỏ qua phát xung. Nút DO24 phát một xung thử riêng. Thiết bị cũng nhả ngõ ra theo cơ chế bảo vệ khi mất MQTT hoặc lỗi I²C.
+
+### Công tắc Test DO trên Fleet
+
+Áp dụng `b24m-web-mode.patch` sau `b24m-auto-bench.patch` và nạp firmware mới cho B24M đã tách khỏi tủ thang. Gói Windows dùng `CAP_NHAT_CONG_TAC_TEST_DO_B24M.cmd` với `remote-updates/b24m-web-mode-20261204`. Dùng `/check` để kiểm tra gói. Chạy bằng quyền quản trị khi có thể khởi động lại Fleet.
+
+Bật **Test DO** và đợi B24M xác nhận để dùng nút tầng hoặc DO24. Gạt công tắc về trạng thái tắt để dừng ngõ ra và đóng chế độ thử. Nút **Tắt** cạnh các nút tầng chỉ dừng lệnh hiện tại. Sau khi khởi động lại hoặc mất MQTT, B24M trở về trạng thái tắt chế độ thử. Firmware vận hành thang dùng `kEnableBenchTests = false`.

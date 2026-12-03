@@ -7,3 +7,5 @@ b24m-bench-output.patch -text
 CAP_NHAT_TEST_NGO_RA_B24M.cmd text eol=crlf
 b24m-auto-bench.patch -text
 CAP_NHAT_TEST_TANG_AUTO_B24M.cmd text eol=crlf
+b24m-web-mode.patch -text
+CAP_NHAT_CONG_TAC_TEST_DO_B24M.cmd text eol=crlf

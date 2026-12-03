@@ -78,11 +78,6 @@ void readLocalConsole() {
     if (incoming < 0) return;
     if (incoming == '\r' || incoming == '\n') {
       if (used == 7 && memcmp(command, "recover", 7) == 0) controller.locallyClearRecovery();
-      else if (kEnableBenchTests && used == 9 && memcmp(command, "arm bench", 9) == 0) {
-        controller.locallyArmBench();
-      } else if (kEnableBenchTests && used == 12 && memcmp(command, "disarm bench", 12) == 0) {
-        controller.locallyDisarmBench();
-      }
       used = 0;
     } else if (used < sizeof(command)) {
       command[used++] = static_cast<char>(incoming);
@@ -107,7 +102,7 @@ void setup() {
 
   SPI.begin(1, 41, 2);
   if (!ETH.begin(ETH_PHY_W5500, 1, 42, 43, 44, SPI)) usbConsole.println("ERR Ethernet W5500.");
-  if (kEnableBenchTests) usbConsole.println("Bench mode; use arm bench for a 60 s test session.");
+  if (kEnableBenchTests) usbConsole.println("Bench profile; Test DO is off until enabled in Fleet.");
   else if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
 }
 
