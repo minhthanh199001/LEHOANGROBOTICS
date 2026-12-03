@@ -7,6 +7,8 @@
 #include "LiftProtocol.h"
 #include "MqttLink.h"
 
+class TimingWeb;
+
 struct LiftConfig {
   const char *moduleId;
   const char *storeId;
@@ -23,7 +25,7 @@ struct LiftConfig {
 
 class LiftController {
  public:
-  LiftController(const LiftConfig &config, LiftPanel &panel, Stream &log);
+  LiftController(const LiftConfig &config, LiftPanel &panel, Stream &log, TimingWeb *timing = nullptr);
   void begin();
   void observeFloor(uint64_t number, uint32_t now);
   void tick(uint32_t now, bool networkReady, bool clockReady);
@@ -97,12 +99,13 @@ class LiftController {
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2500;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
-  enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled };
+  enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled, TimingSaved };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
   LiftPanel &panel_;
   Stream &log_;
+  TimingWeb *const timing_;
   Preferences storage_;
   Journal journal_{};
   MqttLink mqtt_;

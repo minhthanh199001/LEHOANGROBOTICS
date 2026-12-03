@@ -43,7 +43,7 @@ const LiftConfig liftConfig{kModuleId, kStoreId, kElevatorId, kBrokerUri, kBroke
                             kEnableBenchTests};
 LiftPanel panel(kInputs, kEnablePhysicalOutputs, kEnableBenchTests);
 TimingWeb timingWeb(kTimingWebPassword);
-LiftController controller(liftConfig, panel, usbConsole);
+LiftController controller(liftConfig, panel, usbConsole, &timingWeb);
 RfidFrameParser rfid;
 
 void panelWorker(void *) {

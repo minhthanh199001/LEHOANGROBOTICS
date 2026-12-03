@@ -30,6 +30,7 @@ class LiftPanel {
   LiftFeedback feedback() const;
   bool healthy() const;
   bool outputActive(uint8_t channel) const;
+  bool readDoorOutput(bool &active) const;
 
  private:
   bool sampleFeedback();

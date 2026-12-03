@@ -9,3 +9,5 @@ b24m-auto-bench.patch -text
 CAP_NHAT_TEST_TANG_AUTO_B24M.cmd text eol=crlf
 b24m-web-mode.patch -text
 CAP_NHAT_CONG_TAC_TEST_DO_B24M.cmd text eol=crlf
+b24m-do-timing.patch -text
+CAP_NHAT_CHU_KY_VA_MONITOR_B24M.cmd text eol=crlf

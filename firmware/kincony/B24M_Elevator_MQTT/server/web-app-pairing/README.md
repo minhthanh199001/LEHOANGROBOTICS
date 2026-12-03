@@ -73,3 +73,11 @@ Bấm trực tiếp nút tầng trên Fleet. B24M lặp đúng thời gian ON/OF
 Áp dụng `b24m-web-mode.patch` sau `b24m-auto-bench.patch` và nạp firmware mới cho B24M đã tách khỏi tủ thang. Gói Windows dùng `CAP_NHAT_CONG_TAC_TEST_DO_B24M.cmd` với `remote-updates/b24m-web-mode-20261204`. Dùng `/check` để kiểm tra gói. Chạy bằng quyền quản trị khi có thể khởi động lại Fleet.
 
 Bật **Test DO** và đợi B24M xác nhận để dùng nút tầng hoặc DO24. Gạt công tắc về trạng thái tắt để dừng ngõ ra và đóng chế độ thử. Nút **Tắt** cạnh các nút tầng chỉ dừng lệnh hiện tại. Sau khi khởi động lại hoặc mất MQTT, B24M trở về trạng thái tắt chế độ thử. Firmware vận hành thang dùng `kEnableBenchTests = false`.
+
+### Cài đặt chu kỳ DO từ Fleet
+
+Áp dụng `b24m-do-timing.patch` sau `b24m-web-mode.patch` và nạp firmware mới. Gói Windows dùng `CAP_NHAT_CHU_KY_VA_MONITOR_B24M.cmd` với `remote-updates/b24m-do-timing-20261204`. Chạy bằng quyền quản trị khi có thể khởi động lại Fleet.
+
+Trong **Calib & Test B24M**, nhập số giây bật từ 0,1 đến 5 và số giây tắt từ 0,5 đến 60. Có thể lưu khi công tắc **Test DO** đang tắt. B24M bàn thử nhận cài đặt khi rảnh và xác nhận sau khi lưu thành công vào bộ nhớ. Chu kỳ DO tầng dùng chung cài đặt với Auto. Các giá trị đã lưu còn sau khi khởi động lại.
+
+Tab **Monitor MQTT** hiển thị thông tin các bản tin đã nhận trong phiên kết nối B24M hiện tại. Chiều robot gửi lên gồm tầng đón, tầng đến và trạng thái robot tự báo. Chiều B24M gửi về gồm tầng đã nhận, tầng đang phục vụ và trạng thái lượt. Tầng hiện tại và DI8 lấy từ bản tin `STATE` mới nhất. DO24 hiển thị trạng thái lệnh mở cửa mà B24M đã ghi ra ngõ, còn DI8 hiển thị phản hồi cảm biến cửa. Nhật ký ngắn lưu các lần đổi trạng thái để thấy cả những xung DO24 ngắn giữa hai lần web cập nhật.

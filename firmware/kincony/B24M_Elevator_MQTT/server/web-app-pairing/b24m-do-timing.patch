@@ -1,0 +1,1013 @@
+diff --git a/Controllers/FleetApiController.cs b/Controllers/FleetApiController.cs
+index a6e74c5..081b825 100644
+--- a/Controllers/FleetApiController.cs
++++ b/Controllers/FleetApiController.cs
+@@ -1,5 +1,6 @@
+ using System;
+ using System.Collections.Generic;
++using System.Text.Json.Serialization;
+ using System.Threading.Tasks;
+ using LeHoangCloudServer.Hubs;
+ using LeHoangCloudServer.Models;
+@@ -1498,6 +1499,45 @@ public class FleetApiController : ControllerBase
+         };
+     }
+ 
++    public sealed record B24mBenchTimingRequest(
++        [property: JsonNumberHandling(JsonNumberHandling.Strict)] int? OnMs,
++        [property: JsonNumberHandling(JsonNumberHandling.Strict)] int? OffMs);
++
++    [Authorize(Roles = "SuperAdmin,Admin,SiteManager")]
++    [HttpPost("elevators/{storeId}/{elevatorId}/bench-timing")]
++    public async Task<IActionResult> RequestB24mBenchTiming(string storeId, string elevatorId,
++        [FromBody] B24mBenchTimingRequest request)
++    {
++        if (!CanManageElevatorStore(storeId)) return Forbid();
++        if (request?.OnMs is not int onMs || request.OffMs is not int offMs)
++            return BadRequest(new { error = "Nhập thời gian ON và OFF bằng số nguyên, đơn vị ms." });
++
++        var (commandId, code) = await _mqttBroker.RequestB24mBenchTimingAsync(storeId, elevatorId, onMs, offMs);
++        if (commandId != null) return Accepted(new { success = true, commandId });
++
++        return code switch
++        {
++            "INVALID_BENCH_TIMING" => BadRequest(new { code, error = "ON phải từ 100 đến 5000 ms và OFF từ 500 đến 60000 ms." }),
++            "CABIN_NOT_FOUND" => NotFound(new { code, error = "Không tìm thấy cabin trong chi nhánh này." }),
++            "BENCH_DELIVERY_UNCERTAIN" => StatusCode(503, new { code, error = "Chưa xác nhận được lệnh lưu thời gian. Kiểm tra trạng thái B24M." }),
++            "BENCH_COMMAND_SUPERSEDED" => Conflict(new { code, error = "Lệnh lưu thời gian đã được thay thế. Kiểm tra trạng thái B24M." }),
++            "BENCH_COMMAND_PENDING" => Conflict(new { code, error = "Chờ B24M rảnh trước khi lưu thời gian ON/OFF." }),
++            _ => Conflict(new { code, error = "B24M chưa kết nối đúng cabin hoặc firmware chưa hỗ trợ lưu thời gian ON/OFF." })
++        };
++    }
++
++    [Authorize(Roles = "SuperAdmin,Admin,SiteManager")]
++    [HttpGet("elevators/{storeId}/{elevatorId}/mqtt-monitor")]
++    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
++    public IActionResult GetB24mMqttMonitor(string storeId, string elevatorId)
++    {
++        if (!CanManageElevatorStore(storeId)) return Forbid();
++        var monitor = _mqttBroker.GetB24mMqttMonitor(storeId, elevatorId);
++        return monitor == null
++            ? NotFound(new { error = "Không tìm thấy cabin đang ghép B24M trong chi nhánh này." })
++            : Ok(monitor);
++    }
++
+     private bool CanManageElevatorStore(string storeId)
+     {
+         if (!(User.IsInRole("SuperAdmin") || User.IsInRole("Admin") || User.IsInRole("SiteManager")))
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 7c39fed..3022d6e 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -37,24 +37,49 @@ public class MqttBrokerService
+     private const string BenchStopType = "BENCH_STOP";
+     private const string BenchEnableType = "BENCH_ENABLE";
+     private const string BenchDisableType = "BENCH_DISABLE";
++    private const string BenchTimingType = "BENCH_TIMING";
++    private const int BenchOnMinMs = 100;
++    private const int BenchOnMaxMs = 5000;
++    private const int BenchOffMinMs = 500;
++    private const int BenchOffMaxMs = 60000;
+     private static readonly TimeSpan s_benchPulseLifetime = TimeSpan.FromSeconds(7);
+     // Allow seven seconds for delivery, two seconds for clock skew, and settling
+     // time. A fresh device report of an active run blocks recovery beyond this window.
+     private static readonly TimeSpan s_benchRecoveryDelay = TimeSpan.FromSeconds(12);
+     private const int MaxB24mRobots = 8;
++    private const int MaxB24mMonitorEvents = 48;
+     private static readonly object s_clientSessionKey = new();
+     private static readonly Regex s_mqttId = new(@"\A[a-z0-9][a-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant);
+     private static readonly string[] s_utcFormats =
+         { "yyyy-MM-dd'T'HH:mm:ss'Z'", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'" };
+ 
+     private sealed record B24mBindingRequest(string ControllerSessionId, string MessageId);
++    private sealed record B24mBenchTiming(int OnMs, int OffMs);
+     private sealed record B24mBenchPulse(string CommandId, string ControllerSessionId, DateTimeOffset ExpiresAt,
+-        long CreatedTimestamp, uint RequestedAtStateSeq, string? BenchWindowId, string Type);
++        long CreatedTimestamp, uint RequestedAtStateSeq, string? BenchWindowId, string Type, B24mBenchTiming? Timing = null);
+     private sealed record B24mStatus(string StoreId, string ElevatorId, string ModuleId, bool Online,
+         string ControllerSessionId, uint StateSeq, string? CurrentFloor, string DoorState, bool? CarStopped,
+-        string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8,
++        string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8, bool? DoorOutput24,
+         bool? BenchMode, bool? BenchArmed, bool? BenchDirect, bool? BenchWebControl, string? BenchWindowId, string? BenchAckId,
+-        string? BenchResult, DateTimeOffset UpdatedAt);
++        string? BenchResult, bool? BenchTimingConfig, int? DoOnMs, int? DoOffMs, DateTimeOffset UpdatedAt);
++
++    private sealed record B24mMonitorEvent(string Direction, string? RobotId, string Type, DateTimeOffset Ts,
++        string? PickupFloor = null, string? RequestedFloor = null, string? TargetFloor = null,
++        string? RobotStatus = null, string? Phase = null, string? Stage = null, string? Result = null, string? Code = null,
++        string? CurrentFloor = null, bool? DoorInput8 = null, bool? DoorOutput24 = null);
++    private sealed record B24mMonitorRobot(string RobotId, string? PickupFloor, string? RequestedFloor, string? RobotStatus,
++        string? AcceptedFloor, string? ActiveFloor, string? Phase, string? Stage, DateTimeOffset UpdatedAt);
++    private sealed record B24mMqttMonitor(bool Online, string? CurrentFloor, bool? DoorInput8, bool? DoorOutput24,
++        DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events);
++
++    private sealed class B24mMonitorProgress(B24mMonitorRobot view)
++    {
++        public B24mMonitorRobot View = view;
++        public DateTimeOffset LastUpAt;
++        public DateTimeOffset LastDownAt;
++        public string? TripId;
++        public uint TripRev;
++    }
+ 
+     // Track connected client sessions for ACL lookup & instant revocation
+     private sealed class MqttClientSessionInfo
+@@ -71,6 +96,8 @@ public class MqttBrokerService
+         public volatile B24mStatus? Status;
+         public readonly object BenchLock = new();
+         public B24mBenchPulse? PendingBenchPulse;
++        public readonly Queue<(string MessageId, B24mMonitorEvent Event)> MonitorEvents = new();
++        public readonly Dictionary<string, B24mMonitorProgress> MonitorRobots = new(StringComparer.Ordinal);
+     }
+ 
+     private readonly ConcurrentDictionary<string, MqttClientSessionInfo> _sessions = new(StringComparer.OrdinalIgnoreCase);
+@@ -364,6 +391,8 @@ public class MqttBrokerService
+             }
+             if (session.IsB24m && subKind == "state" && !UpdateB24mStatus(segment, session))
+                 args.ProcessPublish = false;
++            else if ((subKind == "up" && session.Role == "robot") || (subKind == "down" && session.IsB24m))
++                ObserveB24mRobotTraffic(segment, session, storeId, elevatorId, subKind, robotId);
+         };
+ 
+         server.InterceptingClientEnqueueAsync += args =>
+@@ -619,6 +648,10 @@ public class MqttBrokerService
+         };
+     }
+ 
++    private static int? ReadMilliseconds(JsonElement root, string field, int minimum, int maximum) =>
++        root.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number &&
++        value.TryGetInt32(out var ms) && ms >= minimum && ms <= maximum ? ms : null;
++
+     private static bool UpdateB24mStatus(ArraySegment<byte> payload, MqttClientSessionInfo session)
+     {
+         if (payload.Array == null || payload.Count is < 1 or > 2047 ||
+@@ -633,7 +666,7 @@ public class MqttBrokerService
+                 root.EnumerateObject().Any(property => !keys.Add(property.Name)) ||
+                 ReadString(root, "type") != "STATE" ||
+                 ReadString(root, "controllerSessionId") != request.ControllerSessionId ||
+-                !IsCanonicalUuid(ReadString(root, "msgId")) ||
++                ReadString(root, "msgId") is not { } messageId || !IsCanonicalUuid(messageId) ||
+                 !root.TryGetProperty("stateSeq", out var sequence) || sequence.ValueKind != JsonValueKind.Number ||
+                 !sequence.TryGetUInt32(out var seq) || seq == 0 ||
+                 !root.TryGetProperty("carStopped", out var stopped) ||
+@@ -669,19 +702,34 @@ public class MqttBrokerService
+                 request.ControllerSessionId, seq, currentFloor, doorState,
+                 stopped.ValueKind == JsonValueKind.Null ? null : stopped.GetBoolean(),
+                 controllerStatus, faultCode, ReadB24mRfidDecimal(root), ReadOptionalBoolean(root, "doorInput8"),
+-                ReadOptionalBoolean(root, "benchMode"), benchArmed, benchDirect,
++                ReadOptionalBoolean(root, "doorOutput24"), ReadOptionalBoolean(root, "benchMode"), benchArmed, benchDirect,
+                 ReadOptionalBoolean(root, "benchWebControl"), validWindow ? benchWindowId : null,
+                 IsCanonicalUuid(benchAckId) ? benchAckId : null,
+-                benchResult is "PULSING" or "DONE" or "REJECTED" or "TIMEOUT" or "STOPPED" or "ENABLED" ? benchResult : null,
++                benchResult is "PULSING" or "DONE" or "REJECTED" or "TIMEOUT" or "STOPPED" or "ENABLED" or "TIMING_SAVED"
++                    ? benchResult : null,
++                ReadOptionalBoolean(root, "benchTimingConfig"),
++                ReadMilliseconds(root, "doOnMs", BenchOnMinMs, BenchOnMaxMs),
++                ReadMilliseconds(root, "doOffMs", BenchOffMinMs, BenchOffMaxMs),
+                 stamp > now ? now : stamp);
+             lock (session.BenchLock)
+             {
+-                if (session.Status is { } previous && seq <= previous.StateSeq)
++                var previous = session.Status;
++                if (previous != null && seq <= previous.StateSeq)
+                     return false;
++                if (session.PendingBenchPulse is { } pending && status.BenchAckId == pending.CommandId)
++                {
++                    if (BenchCommandCompleted(pending, status))
++                        session.PendingBenchPulse = null;
++                    else if (pending.Type == BenchTimingType && status.BenchResult == "TIMING_SAVED")
++                        status = status with { BenchResult = null };
++                }
+                 session.Status = status;
+-                if (session.PendingBenchPulse is { } pending && status.BenchAckId == pending.CommandId &&
+-                    BenchCommandCompleted(pending, status))
+-                    session.PendingBenchPulse = null;
++                if (previous == null || previous.CurrentFloor != status.CurrentFloor ||
++                    previous.DoorInput8 != status.DoorInput8 || previous.DoorOutput24 != status.DoorOutput24)
++                {
++                    RememberB24mMonitorEvent(session, messageId, new B24mMonitorEvent("state", null, "STATE", stamp,
++                        CurrentFloor: status.CurrentFloor, DoorInput8: status.DoorInput8, DoorOutput24: status.DoorOutput24));
++                }
+             }
+             return true;
+         }
+@@ -691,6 +739,187 @@ public class MqttBrokerService
+         }
+     }
+ 
++    private static bool RememberB24mMonitorEvent(MqttClientSessionInfo session, string messageId, B24mMonitorEvent entry)
++    {
++        if (session.MonitorEvents.Any(item => item.MessageId == messageId &&
++            item.Event.Direction == entry.Direction && item.Event.RobotId == entry.RobotId))
++            return false;
++        if (session.MonitorEvents.Count == MaxB24mMonitorEvents) session.MonitorEvents.Dequeue();
++        session.MonitorEvents.Enqueue((messageId, entry));
++        return true;
++    }
++
++    private static string? ReadMonitorFloor(JsonElement root, string key)
++    {
++        var value = ReadString(root, key);
++        return value is { Length: > 0 and <= 64 } && !string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl)
++            ? value : null;
++    }
++
++    private static string? ReadMonitorPhase(JsonElement root)
++    {
++        var phase = ReadString(root, "phase");
++        return phase is "PICKUP" or "DROPOFF" ? phase : null;
++    }
++
++    private static B24mMonitorEvent? ReadB24mRobotEvent(JsonElement root, string direction, string robotId,
++        string type, DateTimeOffset ts, out string? tripId, out uint tripRev)
++    {
++        tripId = null;
++        tripRev = 0;
++        if (direction == "up")
++        {
++            if (!IsCanonicalUuid(ReadString(root, "requestId"))) return null;
++            var robotStatus = ReadString(root, "status");
++            if (type == "CALL")
++            {
++                var pickup = ReadMonitorFloor(root, "pickupFloor");
++                var destination = ReadMonitorFloor(root, "destinationFloor");
++                if (robotStatus != "WAITING" || pickup == null || destination == null || pickup == destination)
++                    return null;
++                return new B24mMonitorEvent(direction, robotId, type, ts, pickup, destination, RobotStatus: robotStatus);
++            }
++            var phase = ReadMonitorPhase(root);
++            if (phase == null || !IsCanonicalUuid(ReadString(root, "tripId")) ||
++                robotStatus is not ("ENTERING" or "ENTERED" or "EXITING" or "EXITED" or "CANNOT_ENTER"))
++                return null;
++            return new B24mMonitorEvent(direction, robotId, type, ts, RobotStatus: robotStatus, Phase: phase);
++        }
++
++        string? result = type == "ACK" ? ReadString(root, "result") : null;
++        string? code = ReadString(root, "code");
++        if (type == "ACK" && (result is not ("OK" or "REJECTED") || !IsCanonicalUuid(ReadString(root, "replyTo"))))
++            return null;
++        if (result != "REJECTED" || code is not ("BAD_PAYLOAD" or "UNSUPPORTED_VERSION" or "EXPIRED" or "NOT_BOUND" or
++            "NOT_SYNCED" or "INVALID_FLOOR" or "NOT_READY" or "ROBOT_BUSY" or "UNKNOWN_TRIP" or "OUT_OF_ORDER" or
++            "GRANT_EXPIRED" or "UNSAFE" or "ID_CONFLICT"))
++            code = null;
++        if (!root.TryGetProperty("trip", out var trip) || trip.ValueKind != JsonValueKind.Object)
++            return type == "ACK" && trip.ValueKind == JsonValueKind.Null
++                ? new B24mMonitorEvent(direction, robotId, type, ts, Result: result, Code: code) : null;
++
++        var id = ReadString(trip, "tripId");
++        var pickupFloor = ReadMonitorFloor(trip, "pickupFloor");
++        var requestedFloor = ReadMonitorFloor(trip, "destinationFloor");
++        var targetFloor = ReadMonitorFloor(trip, "targetFloor");
++        var downPhase = ReadMonitorPhase(trip);
++        var stage = ReadString(trip, "stage");
++        if (!IsCanonicalUuid(id) || !IsCanonicalUuid(ReadString(trip, "requestId")) ||
++            !trip.TryGetProperty("tripRev", out var revision) || revision.ValueKind != JsonValueKind.Number ||
++            !revision.TryGetUInt32(out var rev) || rev == 0 ||
++            pickupFloor == null || requestedFloor == null || pickupFloor == requestedFloor ||
++            downPhase == null || targetFloor != (downPhase == "PICKUP" ? pickupFloor : requestedFloor) ||
++            stage is not ("QUEUED" or "CALLING" or "ARRIVED" or "DOOR_OPENED" or "ENTERING" or "ENTERED" or
++                         "EXITING" or "EXITED" or "COMPLETED" or "SKIPPED" or "FAILED" or "RECOVERY"))
++            return null;
++        tripId = id;
++        tripRev = rev;
++        return new B24mMonitorEvent(direction, robotId, type, ts, pickupFloor, requestedFloor, targetFloor,
++            Phase: downPhase, Stage: stage, Result: result, Code: code);
++    }
++
++    private void ObserveB24mRobotTraffic(ArraySegment<byte> payload, MqttClientSessionInfo sender,
++        string storeId, string elevatorId, string direction, string robotId)
++    {
++        if (payload.Array == null || payload.Count is < 1 or > 2047) return;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory(), new JsonDocumentOptions { MaxDepth = 8 });
++            var root = doc.RootElement;
++            var type = ReadString(root, "type");
++            if (direction == "up" ? type is not ("CALL" or "ROBOT_STATUS") : type is not ("ACK" or "TRIP_STATE"))
++                return;
++            var now = DateTimeOffset.UtcNow;
++            var id = ReadString(root, "msgId");
++            var controllerSessionId = ReadString(root, "controllerSessionId");
++            if (id == null || !IsCanonicalUuid(id) || !IsCanonicalUuid(ReadString(root, "robotSessionId")) ||
++                !IsCanonicalUuid(controllerSessionId) ||
++                !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
++                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ts) ||
++                !IsFresh(ts, now, 10) ||
++                ReadB24mRobotEvent(root, direction, robotId, type!, ts, out var tripId, out var tripRev) is not { } entry)
++                return;
++            var cabin = FindCabin(storeId, elevatorId);
++            if (cabin == null || FindAuthorizedBenchSession(cabin) is not { } session ||
++                (direction == "down" && !ReferenceEquals(sender, session)))
++                return;
++
++            lock (session.BenchLock)
++            {
++                if (session.BindingRequest?.ControllerSessionId != controllerSessionId ||
++                    !_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session) ||
++                    !RememberB24mMonitorEvent(session, id, entry))
++                    return;
++                UpdateB24mMonitorRobot(session, robotId, entry, tripId, tripRev);
++            }
++        }
++        catch (JsonException)
++        {
++            // Monitor parsing never rejects normal MQTT routing.
++        }
++    }
++
++    private static void UpdateB24mMonitorRobot(MqttClientSessionInfo session, string robotId,
++        B24mMonitorEvent entry, string? tripId, uint tripRev)
++    {
++        var ts = entry.Ts;
++        if (!session.MonitorRobots.TryGetValue(robotId, out var progress))
++        {
++            if (session.MonitorRobots.Count == MaxB24mRobots)
++                session.MonitorRobots.Remove(session.MonitorRobots.MinBy(pair => pair.Value.View.UpdatedAt).Key);
++            progress = new B24mMonitorProgress(new B24mMonitorRobot(robotId, null, null, null, null, null, null, null, ts));
++            session.MonitorRobots[robotId] = progress;
++        }
++        var view = progress.View;
++        var updated = ts > view.UpdatedAt ? ts : view.UpdatedAt;
++        if (entry.Direction == "up" && ts >= progress.LastUpAt)
++        {
++            progress.LastUpAt = ts;
++            progress.View = view with { PickupFloor = entry.PickupFloor ?? view.PickupFloor,
++                RequestedFloor = entry.RequestedFloor ?? view.RequestedFloor, RobotStatus = entry.RobotStatus,
++                UpdatedAt = updated };
++        }
++        else if (tripId != null && entry.Result != "REJECTED" &&
++            (tripId == progress.TripId ? tripRev > progress.TripRev : ts >= progress.LastDownAt))
++        {
++            progress.TripId = tripId;
++            progress.TripRev = tripRev;
++            progress.LastDownAt = ts > progress.LastDownAt ? ts : progress.LastDownAt;
++            bool executing = entry.Stage is "CALLING" or "ARRIVED" or "DOOR_OPENED" or "ENTERING" or
++                "ENTERED" or "EXITING" or "EXITED";
++            progress.View = view with { AcceptedFloor = entry.RequestedFloor, ActiveFloor = executing ? entry.TargetFloor : null,
++                Phase = entry.Phase, Stage = entry.Stage, UpdatedAt = updated };
++        }
++    }
++
++    public object? GetB24mMqttMonitor(string storeId, string elevatorId)
++    {
++        var cabin = FindCabin(storeId, elevatorId);
++        if (!UsesPhysicalB24m(cabin)) return null;
++        var offline = new B24mMqttMonitor(false, null, null, null, null,
++            Array.Empty<B24mMonitorRobot>(), Array.Empty<B24mMonitorEvent>());
++        if (FindAuthorizedBenchSession(cabin!) is not { } session) return offline;
++
++        var (snapshotCabin, robotIds) = _db.GetB24mBindingSnapshot(storeId, elevatorId);
++        if (!UsesPhysicalB24m(snapshotCabin) || snapshotCabin!.ControllerModuleId != session.ClientId)
++            return offline;
++        var boundRobots = new HashSet<string>(robotIds, StringComparer.Ordinal);
++        lock (session.BenchLock)
++        {
++            if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session))
++                return offline;
++            var status = session.Status;
++            bool fresh = status != null && IsFresh(status.UpdatedAt, DateTimeOffset.UtcNow, 6);
++            var robots = session.MonitorRobots.Values.Select(progress => progress.View)
++                .Where(view => boundRobots.Contains(view.RobotId))
++                .OrderBy(view => view.RobotId, StringComparer.Ordinal).ToArray();
++            var events = session.MonitorEvents.Select(item => item.Event).Reverse()
++                .Where(entry => entry.RobotId == null || boundRobots.Contains(entry.RobotId)).ToArray();
++            return new B24mMqttMonitor(fresh, fresh ? status!.CurrentFloor : null,
++                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events);
++        }
++    }
++
+     public object GetB24mStatusSnapshot(string? storeId = null)
+     {
+         var now = DateTimeOffset.UtcNow;
+@@ -716,6 +945,15 @@ public class MqttBrokerService
+     private static bool CanUseWebBench(MqttClientSessionInfo session, DateTimeOffset now) =>
+         session.Status?.BenchWebControl == true && CanStopBench(session, now);
+ 
++    private static bool CanUseBenchControl(MqttClientSessionInfo session, DateTimeOffset now, string type) =>
++        type switch
++        {
++            BenchStopType => CanStopBench(session, now),
++            BenchEnableType or BenchDisableType => CanUseWebBench(session, now),
++            BenchTimingType => session.Status?.BenchTimingConfig == true && CanUseWebBench(session, now),
++            _ => false
++        };
++
+     private static bool IsBenchRunning(MqttClientSessionInfo session, DateTimeOffset now) =>
+         session.Status is { BenchResult: "PULSING" } running && IsFresh(running.UpdatedAt, now, 6);
+ 
+@@ -730,6 +968,9 @@ public class MqttBrokerService
+             BenchEnableType => status.BenchResult == "REJECTED" ||
+                 (status.BenchResult == "ENABLED" && status is { BenchWebControl: true, BenchArmed: true, BenchWindowId: not null }),
+             BenchDisableType => status.BenchResult == "STOPPED" && WebBenchIsDisarmed(status),
++            BenchTimingType => status.BenchResult == "REJECTED" ||
++                (status.BenchResult == "TIMING_SAVED" && status.BenchTimingConfig == true &&
++                 pending.Timing is { } timing && status.DoOnMs == timing.OnMs && status.DoOffMs == timing.OffMs),
+             _ => false
+         };
+ 
+@@ -770,15 +1011,18 @@ public class MqttBrokerService
+                         message.TryGetProperty("armCode", out _) || message.TryGetProperty("channel", out _) ||
+                         message.TryGetProperty("enabled", out _))
+                         return false;
+-                    return pending.Type switch
+-                    {
+-                        BenchStopType => CanStopBench(session, now),
+-                        BenchEnableType => CanUseWebBench(session, now) && !IsBenchRunning(session, now),
+-                        BenchDisableType => CanUseWebBench(session, now),
+-                        _ => false
+-                    };
++                    if (!CanUseBenchControl(session, now, pending.Type)) return false;
++                    if (pending.Timing is { } timing)
++                        return !IsBenchRunning(session, now) &&
++                            ReadMilliseconds(message, "onMs", BenchOnMinMs, BenchOnMaxMs) == timing.OnMs &&
++                            ReadMilliseconds(message, "offMs", BenchOffMinMs, BenchOffMaxMs) == timing.OffMs;
++                    if (message.TryGetProperty("onMs", out _) || message.TryGetProperty("offMs", out _))
++                        return false;
++                    return pending.Type != BenchEnableType || !IsBenchRunning(session, now);
+                 }
+-                if (!IsBenchArmed(session, now)) return false;
++                if (!IsBenchArmed(session, now) ||
++                    message.TryGetProperty("onMs", out _) || message.TryGetProperty("offMs", out _))
++                    return false;
+                 return pending.BenchWindowId != null
+                     ? session.Status!.BenchDirect == true && session.Status.BenchWindowId == pending.BenchWindowId &&
+                       ReadString(message, "benchWindowId") == pending.BenchWindowId &&
+@@ -839,10 +1083,23 @@ public class MqttBrokerService
+     public Task<(string? commandId, string? error)> RequestB24mBenchModeAsync(string storeId, string elevatorId, bool enabled) =>
+         RequestB24mBenchControlAsync(storeId, elevatorId, enabled ? BenchEnableType : BenchDisableType);
+ 
++    public async Task<(string? commandId, string? error)> RequestB24mBenchTimingAsync(
++        string storeId, string elevatorId, int onMs, int offMs)
++    {
++        if (onMs is < BenchOnMinMs or > BenchOnMaxMs || offMs is < BenchOffMinMs or > BenchOffMaxMs)
++            return (null, "INVALID_BENCH_TIMING");
++        return await RequestB24mBenchControlAsync(storeId, elevatorId, BenchTimingType, new B24mBenchTiming(onMs, offMs));
++    }
++
+     private async Task<(string? commandId, string? error)> RequestB24mBenchControlAsync(
+-        string storeId, string elevatorId, string type)
++        string storeId, string elevatorId, string type, B24mBenchTiming? timing = null)
+     {
+-        string unavailable = type == BenchStopType ? "BENCH_STOP_UNAVAILABLE" : "BENCH_MODE_UNAVAILABLE";
++        string unavailable = type switch
++        {
++            BenchStopType => "BENCH_STOP_UNAVAILABLE",
++            BenchTimingType => "BENCH_TIMING_UNAVAILABLE",
++            _ => "BENCH_MODE_UNAVAILABLE"
++        };
+         var cabin = FindCabin(storeId, elevatorId);
+         if (cabin == null)
+             return (null, "CABIN_NOT_FOUND");
+@@ -863,17 +1120,19 @@ public class MqttBrokerService
+             // Stop must not replace a pending Disable and leave the bench window open.
+             if (type == BenchStopType && previous?.Type == BenchDisableType)
+                 type = BenchDisableType;
+-            if (type == BenchStopType ? !CanStopBench(session, created) : !CanUseWebBench(session, created))
++            if (!CanUseBenchControl(session, created, type))
+                 return (null, unavailable);
+             var status = session.Status!;
+-            if (previous != null && previous.Type == type && BenchCommandLeaseActive(previous, created) &&
++            if (previous != null && previous.Type == type && previous.Timing == timing &&
++                BenchCommandLeaseActive(previous, created) &&
+                 !(status.BenchAckId == previous.CommandId && status.BenchResult == "REJECTED"))
+                 return (previous.CommandId, null);
+-            if (type == BenchEnableType && (IsBenchRunning(session, created) || HasBlockingBenchCommand(session)))
++            if (type is BenchEnableType or BenchTimingType &&
++                (IsBenchRunning(session, created) || HasBlockingBenchCommand(session)))
+                 return (null, "BENCH_COMMAND_PENDING");
+ 
+             pending = new B24mBenchPulse(Guid.NewGuid().ToString("D"), binding.ControllerSessionId,
+-                created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), status.StateSeq, null, type);
++                created + s_benchPulseLifetime, System.Diagnostics.Stopwatch.GetTimestamp(), status.StateSeq, null, type, timing);
+             session.PendingBenchPulse = pending;
+         }
+         return await PublishBenchCommandAsync(server, session, pending, created);
+@@ -905,6 +1164,11 @@ public class MqttBrokerService
+                 if (pending.BenchWindowId != null) envelope["benchWindowId"] = pending.BenchWindowId;
+                 else envelope["armCode"] = armCode!;
+             }
++            if (pending.Timing is { } timing)
++            {
++                envelope["onMs"] = timing.OnMs;
++                envelope["offMs"] = timing.OffMs;
++            }
+             var payload = JsonSerializer.Serialize(envelope);
+             var message = new MqttApplicationMessageBuilder()
+                 .WithTopic($"lh/elevator/v1/stores/{session.StoreId}/elevators/{session.ElevatorId}/config/{BenchPulseKind}")
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 7f7dc72..f0f1a95 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -3091,6 +3091,7 @@
+     function switchMainView(viewName) {
+       if (currentMainView === 'elevators' && viewName !== 'elevators') {
+         stopElevatorStatusPolling();
++        stopB24mMqttMonitorPolling();
+         updateB24mBadges([], true);
+       }
+       currentMainView = viewName;
+@@ -4165,6 +4166,7 @@
+       selectedSiteId = document.getElementById("selSite").value;
+       syncFilteredDashboard();
+       if (currentMainView === "elevators") {
++        clearB24mMqttMonitorSelection();
+         updateB24mBadges([], true);
+         fetchElevators();
+       }
+@@ -7865,6 +7867,7 @@
+         updateB24mBadges([], true);
+         scheduleElevatorStatusPoll(generation, 0);
+       }
++      restartB24mMqttMonitorPolling();
+     });
+ 
+     async function fetchElevators() {
+@@ -7958,6 +7961,7 @@
+     function renderElevatorsList(data) {
+       const container = document.getElementById("elevatorsListContainer");
+       if (!container) return;
++      clearB24mMqttMonitorSelection();
+       const elevators = data.elevators || [];
+       const bindings = data.bindings || [];
+       const runtime = data.runtime || [];
+@@ -8012,7 +8016,7 @@
+             </div>
+             <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">${floorBadges}</div>
+             ${renderB24mPairing(index)}
+-            ${renderB24mCalibTest()}
++            ${renderB24mCalibTest(index)}
+             <div style="display:flex; flex-direction:column; gap:6px;">${botChecks || '<span style="font-size:12px; color:#64748b;">Chưa có robot nào trong chi nhánh.</span>'}</div>
+           </div>
+         `;
+@@ -8063,10 +8067,15 @@
+       `;
+     }
+ 
+-    function renderB24mCalibTest() {
++    function renderB24mCalibTest(index) {
+       return `
+         <details class="b24m-calib-test" hidden style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:10px; font-size:12px;">
+           <summary style="cursor:pointer; font-weight:700;">Calib &amp; Test B24M</summary>
++          <div role="tablist" aria-label="B24M cabin" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
++            <button id="b24m-tab-calib-${index}" class="btn-tool b24m-calib-tab" type="button" role="tab" aria-selected="true" aria-controls="b24m-pane-calib-${index}">Calib &amp; Test</button>
++            <button id="b24m-tab-monitor-${index}" class="btn-tool b24m-monitor-tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="b24m-pane-monitor-${index}">Monitor MQTT</button>
++          </div>
++          <div id="b24m-pane-calib-${index}" class="b24m-calib-pane" role="tabpanel" aria-labelledby="b24m-tab-calib-${index}">
+           <p style="margin:8px 0 4px;"><b>Số đo từ B24M</b> · <span class="b24m-calib-status"></span></p>
+           <dl style="display:grid; grid-template-columns:max-content 1fr; column-gap:10px; row-gap:4px; margin:6px 0 10px;">
+             <dt>Tầng RFID hiện tại</dt><dd class="b24m-calib-rfid-floor" style="margin:0;">—</dd>
+@@ -8089,12 +8098,282 @@
+               </div>
+               <button class="btn-tool b24m-bench-stop" type="button" disabled style="margin-top:6px; color:#b91c1c; font-weight:700;">Tắt ngõ ra</button>
+             </div>
++            <section class="b24m-bench-timing" hidden style="border-top:1px solid #e2e8f0; margin-top:10px; padding-top:8px;">
++              <p style="margin:0 0 4px;"><b>Thời gian xung DO</b></p>
++              <p class="b24m-bench-timing-current" style="margin:0 0 6px; color:#475569;">Chưa nhận thời gian hiện tại.</p>
++              <form class="b24m-bench-timing-form" hidden novalidate>
++                <div style="display:flex; flex-wrap:wrap; align-items:end; gap:6px;">
++                  <label style="font-size:12px; font-weight:600;">ON (giây)
++                    <input class="form-control b24m-bench-timing-on" type="number" inputmode="decimal" min="0.1" max="5.0" step="0.001" required disabled style="width:105px; font-size:12px;">
++                  </label>
++                  <label style="font-size:12px; font-weight:600;">OFF (giây)
++                    <input class="form-control b24m-bench-timing-off" type="number" inputmode="decimal" min="0.5" max="60.0" step="0.001" required disabled style="width:105px; font-size:12px;">
++                  </label>
++                  <button class="btn-tool b24m-bench-timing-save" type="submit" disabled>Lưu thời gian</button>
++                </div>
++                <p class="b24m-bench-timing-error" role="status" hidden style="margin:6px 0 0; color:#b91c1c;"></p>
++              </form>
++            </section>
+           </div>
+           <p class="b24m-bench-result" role="status" hidden style="margin:6px 0 0; font-weight:600;"></p>
++          </div>
++          <div id="b24m-pane-monitor-${index}" class="b24m-monitor-pane" role="tabpanel" aria-labelledby="b24m-tab-monitor-${index}" hidden>
++            <p class="b24m-monitor-connection" style="margin:8px 0 4px; font-weight:600;">Chưa có dữ liệu MQTT.</p>
++            <dl style="display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 10px; margin:6px 0 10px;">
++              <dt>Tầng hiện tại</dt><dd class="b24m-monitor-floor" style="margin:0;">Chưa rõ</dd>
++              <dt>DI8 · Cảm biến cửa</dt><dd class="b24m-monitor-di8" style="margin:0;">Chưa rõ</dd>
++              <dt>DO24 · Lệnh mở cửa</dt><dd class="b24m-monitor-do24" style="margin:0;">Chưa rõ</dd>
++              <dt>Cập nhật B24M</dt><dd class="b24m-monitor-updated" style="margin:0;">Chưa nhận</dd>
++            </dl>
++            <h4 style="margin:10px 0 4px;">Robot · Ghi nhận gần nhất</h4>
++            <div class="b24m-monitor-robots"><p style="margin:4px 0; color:#475569;">Chưa ghi nhận yêu cầu hoặc trạng thái robot.</p></div>
++            <h4 style="margin:10px 0 4px;">Lịch sử MQTT · Mới nhất trước</h4>
++            <div class="b24m-monitor-events" style="max-height:230px; overflow:auto;">
++              <p style="margin:4px 0; color:#475569;">Chưa ghi nhận gói MQTT.</p>
++            </div>
++          </div>
+         </details>
+       `;
+     }
+ 
++    let b24mMqttMonitorActive = null;
++    let b24mMqttMonitorRequest = null;
++    let b24mMqttMonitorTimer = null;
++    let b24mMqttMonitorGeneration = 0;
++
++    function stopB24mMqttMonitorPolling() {
++      clearTimeout(b24mMqttMonitorTimer);
++      b24mMqttMonitorTimer = null;
++      b24mMqttMonitorGeneration++;
++      b24mMqttMonitorRequest?.controller.abort();
++    }
++
++    function clearB24mMqttMonitorSelection() {
++      const active = b24mMqttMonitorActive;
++      if (active) showB24mMqttMonitorTab(active, false);
++      b24mMqttMonitorActive = null;
++      stopB24mMqttMonitorPolling();
++    }
++
++    function b24mMqttMonitorScopeIsCurrent(scope) {
++      const { view, generation, site, moduleKey, user } = scope;
++      return generation === b24mMqttMonitorGeneration && b24mMqttMonitorActive === view &&
++        view.selected && view.panel.open && !view.panel.hidden && view.panel.isConnected &&
++        canPollElevators() && !!currentUser && currentUser === user &&
++        site === selectedElevatorSiteId() && !!moduleKey && moduleKey === b24mBenchKey(view.elevator);
++    }
++
++    function restartB24mMqttMonitorPolling() {
++      stopB24mMqttMonitorPolling();
++      const view = b24mMqttMonitorActive;
++      if (!view) return;
++      const scope = { view, generation: b24mMqttMonitorGeneration, site: selectedElevatorSiteId(),
++        moduleKey: b24mBenchKey(view.elevator), user: currentUser };
++      if (!b24mMqttMonitorScopeIsCurrent(scope)) return;
++      renderB24mMqttMonitor(view, null, "Đang cập nhật dữ liệu MQTT…");
++      b24mMqttMonitorTimer = setTimeout(() => pollB24mMqttMonitor(scope), 0);
++    }
++
++    async function pollB24mMqttMonitor(scope) {
++      if (!b24mMqttMonitorScopeIsCurrent(scope)) return;
++      if (b24mMqttMonitorRequest) await b24mMqttMonitorRequest.done;
++      if (!b24mMqttMonitorScopeIsCurrent(scope) || b24mMqttMonitorRequest) return;
++
++      const { view } = scope;
++      const controller = new AbortController();
++      const request = { controller };
++      b24mMqttMonitorRequest = request;
++      const timeout = setTimeout(() => controller.abort(), 5000);
++      request.done = (async () => {
++        let retry = true;
++        try {
++          const { storeId, elevatorId } = view.elevator;
++          const endpoint = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/mqtt-monitor`;
++          const response = await fetch(endpoint, { cache: "no-store", signal: controller.signal });
++          if (!b24mMqttMonitorScopeIsCurrent(scope)) return;
++          if (!response.ok) {
++            retry = response.status !== 401 && response.status !== 403;
++            renderB24mMqttMonitor(view, null, retry ? "Không cập nhật được dữ liệu MQTT." : "Tài khoản chưa được phép xem dữ liệu MQTT của cabin này.");
++            return;
++          }
++          const data = await response.json();
++          if (b24mMqttMonitorScopeIsCurrent(scope)) {
++            renderB24mMqttMonitor(view, data, data && typeof data.online === "boolean" ? "" : "Chưa nhận trạng thái B24M.");
++          }
++        } catch {
++          if (b24mMqttMonitorScopeIsCurrent(scope)) renderB24mMqttMonitor(view, null, "Không cập nhật được dữ liệu MQTT.");
++        } finally {
++          clearTimeout(timeout);
++          if (b24mMqttMonitorRequest === request) b24mMqttMonitorRequest = null;
++          if (retry && b24mMqttMonitorScopeIsCurrent(scope)) {
++            b24mMqttMonitorTimer = setTimeout(() => pollB24mMqttMonitor(scope), 3000);
++          }
++        }
++      })();
++      return request.done;
++    }
++
++    function showB24mMqttMonitorTab(view, selected) {
++      view.selected = selected;
++      view.calibPane.hidden = selected;
++      view.monitorPane.hidden = !selected;
++      for (const [tab, active] of [[view.calibTab, !selected], [view.monitorTab, selected]]) {
++        tab.setAttribute("aria-selected", String(active));
++        tab.tabIndex = active ? 0 : -1;
++        tab.style.fontWeight = active ? "700" : "400";
++      }
++    }
++
++    function bindB24mMqttMonitor(panel, elevator) {
++      const view = {
++        panel, elevator, selected: false,
++        calibTab: panel.querySelector(".b24m-calib-tab"),
++        monitorTab: panel.querySelector(".b24m-monitor-tab"),
++        calibPane: panel.querySelector(".b24m-calib-pane"),
++        monitorPane: panel.querySelector(".b24m-monitor-pane"),
++        status: panel.querySelector(".b24m-monitor-connection"),
++        floor: panel.querySelector(".b24m-monitor-floor"),
++        di8: panel.querySelector(".b24m-monitor-di8"),
++        do24: panel.querySelector(".b24m-monitor-do24"),
++        updated: panel.querySelector(".b24m-monitor-updated"),
++        robots: panel.querySelector(".b24m-monitor-robots"),
++        events: panel.querySelector(".b24m-monitor-events")
++      };
++      const activate = selected => {
++        if (selected) {
++          if (b24mMqttMonitorActive && b24mMqttMonitorActive !== view) showB24mMqttMonitorTab(b24mMqttMonitorActive, false);
++          b24mMqttMonitorActive = view;
++        } else if (b24mMqttMonitorActive === view) {
++          b24mMqttMonitorActive = null;
++        }
++        showB24mMqttMonitorTab(view, selected);
++        if (selected || !b24mMqttMonitorActive) restartB24mMqttMonitorPolling();
++      };
++      view.calibTab.addEventListener("click", () => activate(false));
++      view.monitorTab.addEventListener("click", () => activate(true));
++      for (const tab of [view.calibTab, view.monitorTab]) {
++        tab.addEventListener("keydown", event => {
++          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
++          event.preventDefault();
++          const next = event.key === "End" || (event.key !== "Home" && tab === view.calibTab);
++          activate(next);
++          (next ? view.monitorTab : view.calibTab).focus();
++        });
++      }
++      panel.addEventListener("toggle", () => {
++        if (view.selected && panel.open) activate(true);
++        else if (b24mMqttMonitorActive === view) stopB24mMqttMonitorPolling();
++      });
++      showB24mMqttMonitorTab(view, false);
++    }
++
++    function b24mMonitorValue(value, fallback = "Chưa rõ") {
++      return (typeof value === "string" && value.trim()) || typeof value === "number" ? String(value) : fallback;
++    }
++
++    function b24mMonitorFloor(value, elevator) {
++      const code = b24mMonitorValue(value, "");
++      if (!code) return "Chưa rõ";
++      const mapping = (elevator.floorMappings || []).find(item => String(item.floorId) === code);
++      const label = b24mMonitorValue(mapping?.floorLabel, "");
++      return label && label !== code ? label + " (" + code + ")" : code;
++    }
++
++    function b24mMonitorTime(value) {
++      const stamp = typeof value === "string" ? Date.parse(value) : NaN;
++      return Number.isFinite(stamp) ? new Date(stamp).toLocaleString("vi-VN") : "Chưa nhận";
++    }
++
++    function b24mMonitorDi8(value) {
++      return value === true ? "Cửa mở (ON)" : value === false ? "Cửa đóng (OFF)" : "Chưa rõ";
++    }
++
++    function b24mMonitorDo24(value) {
++      return value === true ? "ON" : value === false ? "OFF" : "Chưa rõ";
++    }
++
++    function b24mMonitorRobotStatus(status) {
++      switch (status) {
++        case "WAITING": return "Đang chờ";
++        case "ENTERING": return "Đang vào cabin";
++        case "ENTERED": return "Đã vào cabin";
++        case "EXITING": return "Đang ra cabin";
++        case "EXITED": return "Đã ra cabin";
++        case "CANNOT_ENTER": return "Không thể vào cabin";
++        default: return b24mMonitorValue(status, "Chưa nhận trạng thái");
++      }
++    }
++
++    function b24mMonitorStage(value) {
++      return value === "QUEUED" ? "Đợi lượt kế tiếp" : b24mMonitorValue(value, "");
++    }
++
++    function b24mMonitorRow(title, details, stamp) {
++      const row = document.createElement("div");
++      row.style.cssText = "border-top:1px solid #e2e8f0;padding:5px 0;overflow-wrap:anywhere";
++      const heading = document.createElement("b");
++      const caption = document.createElement("div");
++      const date = document.createElement("small");
++      heading.textContent = title;
++      caption.textContent = details;
++      date.textContent = stamp;
++      date.style.color = "#475569";
++      row.append(heading, caption, date);
++      return row;
++    }
++
++    function replaceB24mMonitorRows(container, rows, empty) {
++      if (rows.length === 0) {
++        const message = document.createElement("p");
++        message.style.cssText = "margin:4px 0;color:#475569";
++        message.textContent = empty;
++        rows.push(message);
++      }
++      container.replaceChildren(...rows);
++    }
++
++    function renderB24mMqttMonitor(view, data, notice) {
++      const online = data?.online === true;
++      view.status.textContent = notice || (online ? "B24M trực tuyến"
++        : data?.online === false ? "B24M ngoại tuyến" : "Chưa nhận trạng thái B24M.");
++      view.floor.textContent = online ? b24mMonitorFloor(data.currentFloor, view.elevator) : "Chưa rõ";
++      view.di8.textContent = b24mMonitorDi8(online ? data.doorInput8 : null);
++      view.do24.textContent = b24mMonitorDo24(online ? data.doorOutput24 : null);
++      view.updated.textContent = b24mMonitorTime(online ? data.updatedAt : null);
++      if (!data) return;
++      const floor = value => b24mMonitorFloor(value, view.elevator);
++      const robots = (Array.isArray(data.robots) ? data.robots : []).filter(row => row && typeof row === "object").map(robot => {
++        const stage = b24mMonitorStage(robot.stage || robot.phase);
++        const title = b24mMonitorValue(robot.robotId, "Robot chưa rõ định danh") + " · " +
++          b24mMonitorRobotStatus(robot.robotStatus) + (stage ? " · " + stage : "");
++        const details = "Đón: " + floor(robot.pickupFloor) + " · Yêu cầu: " + floor(robot.requestedFloor) +
++          " · Chấp nhận: " + floor(robot.acceptedFloor) + " · Đang chạy: " + floor(robot.activeFloor);
++        return b24mMonitorRow(title, details, b24mMonitorTime(robot.updatedAt));
++      });
++      const events = (Array.isArray(data.events) ? data.events : []).filter(row => row && typeof row === "object").map(event => {
++        const direction = event.direction === "up" ? "Robot → B24M" : event.direction === "down" ? "B24M → Robot"
++          : event.direction === "state" ? "B24M → Máy chủ" : "Chưa rõ chiều";
++        const robot = b24mMonitorValue(event.robotId, "");
++        const title = direction + " · " + b24mMonitorValue(event.type, "Gói MQTT") + (robot ? " · " + robot : "");
++        const details = [];
++        if (event.pickupFloor != null) details.push("Đón: " + floor(event.pickupFloor));
++        if (event.requestedFloor != null) details.push("Yêu cầu: " + floor(event.requestedFloor));
++        if (event.targetFloor != null) details.push("Đích: " + floor(event.targetFloor));
++        if (event.robotStatus) details.push(b24mMonitorRobotStatus(event.robotStatus));
++        const stage = b24mMonitorStage(event.stage || event.phase);
++        if (stage) details.push(stage);
++        if (event.result) details.push("Kết quả: " + b24mMonitorValue(event.result));
++        if (event.code) details.push("Mã: " + b24mMonitorValue(event.code));
++        if (event.direction === "state" || event.type === "STATE") {
++          details.push("Tầng: " + floor(event.currentFloor),
++            "DI8: " + b24mMonitorDi8(event.doorInput8), "DO24: " + b24mMonitorDo24(event.doorOutput24));
++        }
++        return b24mMonitorRow(title, details.join(" · "), b24mMonitorTime(event.ts));
++      });
++      replaceB24mMonitorRows(view.robots, robots, "Chưa ghi nhận yêu cầu hoặc trạng thái robot.");
++      replaceB24mMonitorRows(view.events, events, "Chưa ghi nhận gói MQTT.");
++    }
++
+     function canonicalB24mFloor(value) {
+       const code = String(value ?? "");
+       return /^(?:[1-9]|1[0-9]|2[0-3])$/.test(code) ? code : "";
+@@ -8168,6 +8447,44 @@
+       return pending ? null : true;
+     }
+ 
++    function b24mBenchReportedTiming(state) {
++      const { doOnMs, doOffMs } = state || {};
++      return {
++        onMs: Number.isInteger(doOnMs) && doOnMs >= 100 && doOnMs <= 5000 ? doOnMs : null,
++        offMs: Number.isInteger(doOffMs) && doOffMs >= 500 && doOffMs <= 60000 ? doOffMs : null
++      };
++    }
++
++    function b24mBenchParseTiming(value, minMs, maxMs) {
++      const text = value.trim().replace(",", ".");
++      if (!/^(?:[0-9]+(?:[.][0-9]{1,3})?|[.][0-9]{1,3})$/.test(text)) return null;
++      const [whole, fraction = ""] = text.split(".");
++      const millis = Number(whole) * 1000 + Number(fraction.padEnd(3, "0"));
++      return Number.isSafeInteger(millis) && millis >= minMs && millis <= maxMs ? millis : null;
++    }
++
++    function b24mBenchCanSaveTiming(view, operation) {
++      const state = view.state;
++      return b24mBenchMayManage(view) && state?.benchMode === true && state.benchTimingConfig === true &&
++        b24mBenchStateFresh(view) && !b24mBenchDeviceBusy(view) && !b24mBenchOperationPending(operation);
++    }
++
++    function refreshB24mBenchTiming(view, operation, enabled, mayManage, fresh) {
++      const capable = enabled && view.state.benchTimingConfig === true;
++      const measured = b24mBenchReportedTiming(fresh ? view.state : null);
++      view.timingSection.hidden = !capable;
++      view.timingForm.hidden = !mayManage;
++      view.timingOn.disabled = !capable || !mayManage || !fresh;
++      view.timingOff.disabled = !capable || !mayManage || !fresh;
++      view.timingSave.disabled = !capable || !b24mBenchCanSaveTiming(view, operation);
++      const seconds = value => value === null ? "—" : (value / 1000) + " giây";
++      view.timingCurrent.textContent = measured.onMs === null && measured.offMs === null
++        ? "Chưa nhận thời gian hiện tại."
++        : "Đang dùng: ON " + seconds(measured.onMs) + " · OFF " + seconds(measured.offMs);
++      if (capable && !view.timingOnDirty && measured.onMs !== null) view.timingOn.value = String(measured.onMs / 1000);
++      if (capable && !view.timingOffDirty && measured.offMs !== null) view.timingOff.value = String(measured.offMs / 1000);
++    }
++
+     function refreshB24mBenchView(view) {
+       const key = b24mBenchKey(view.elevator);
+       const state = view.state;
+@@ -8183,7 +8500,25 @@
+           operation.phase = "session-changed";
+           operation.message = "B24M đã sang phiên mới. Kiểm tra tải để xác nhận kết quả lệnh trước.";
+         } else if (operation.id && state.benchAckId === operation.id) {
+-          if (operation.kind === "mode-on" || operation.kind === "mode-off") {
++          if (operation.kind === "timing") {
++            if (state.benchResult === "TIMING_SAVED") {
++              const saved = b24mBenchReportedTiming(state);
++              if (saved.onMs === operation.timing.onMs && saved.offMs === operation.timing.offMs) {
++                operation.phase = "done";
++                operation.message = "B24M xác nhận đã lưu ON " + saved.onMs / 1000 + " giây, OFF " + saved.offMs / 1000 + " giây.";
++                if (b24mBenchParseTiming(view.timingOn.value, 100, 5000) === saved.onMs) view.timingOnDirty = false;
++                if (b24mBenchParseTiming(view.timingOff.value, 500, 60000) === saved.offMs) view.timingOffDirty = false;
++              } else if (saved.onMs !== null && saved.offMs !== null) {
++                operation.phase = "different";
++                operation.message = "B24M báo đã lưu với thời gian khác yêu cầu. Xem mục Đang dùng.";
++              } else {
++                operation.message = "B24M xác nhận lệnh. Chờ thiết bị báo lại thời gian đã lưu.";
++              }
++            } else if (state.benchResult === "REJECTED") {
++              operation.phase = "rejected";
++              operation.message = "B24M từ chối lưu thời gian xung DO.";
++            }
++          } else if (operation.kind === "mode-on" || operation.kind === "mode-off") {
+             const turningOn = operation.kind === "mode-on";
+             const confirmed = turningOn
+               ? state.benchResult === "ENABLED" && state.benchArmed === true
+@@ -8243,6 +8578,7 @@
+       for (const button of view.floorButtons) button.disabled = !ready;
+       view.doorButton.disabled = !ready;
+       view.stopButton.disabled = !canStop;
++      refreshB24mBenchTiming(view, operation, enabled, mayManage, fresh);
+       const message = operation?.message || "";
+       view.result.hidden = !message;
+       view.result.textContent = pending && !fresh ? "Chưa nhận xác nhận từ B24M. " + message : message;
+@@ -8254,8 +8590,23 @@
+       const state = view.state;
+       const previous = b24mBenchOperations.get(key);
+       const changingMode = kind === "mode-on" || kind === "mode-off";
++      let timing = null;
+       if (!key) return;
+-      if (changingMode) {
++      if (kind === "timing") {
++        if (!b24mBenchCanSaveTiming(view, previous)) return;
++        const onMs = b24mBenchParseTiming(view.timingOn.value, 100, 5000);
++        const offMs = b24mBenchParseTiming(view.timingOff.value, 500, 60000);
++        if (onMs === null || offMs === null) {
++          view.timingError.hidden = false;
++          view.timingError.textContent = onMs === null
++            ? "ON từ 0,1 đến 5 giây, tối đa 3 chữ số thập phân."
++            : "OFF từ 0,5 đến 60 giây, tối đa 3 chữ số thập phân.";
++          (onMs === null ? view.timingOn : view.timingOff).focus();
++          return;
++        }
++        timing = { onMs, offMs };
++        view.timingError.hidden = true;
++      } else if (changingMode) {
+         if (b24mBenchNextMode(view, previous) !== (kind === "mode-on")) return;
+       } else if (kind === "stop") {
+         if (!b24mBenchCanStop(view, previous)) return;
+@@ -8263,23 +8614,24 @@
+                  !b24mBenchSessionReady(view) || b24mBenchDeviceBusy(view) ||
+                  b24mBenchOperationPending(previous)) return;
+ 
+-      // Disarming supersedes an earlier enable, pulse or stop command.
+-      const label = kind === "mode-on" ? "bật Test DO" : kind === "mode-off" ? "tắt Test DO"
+-        : kind === "stop" ? "Tắt ngõ ra" : "kiểm tra DO" + channel;
++      // Disarming supersedes an earlier pending bench command.
++      const label = kind === "timing" ? "lưu thời gian xung DO" : kind === "mode-on" ? "bật Test DO"
++        : kind === "mode-off" ? "tắt Test DO" : kind === "stop" ? "Tắt ngõ ra" : "kiểm tra DO" + channel;
+       const operation = {
+-        kind, phase: "submitting", channel, sessionId: state.controllerSessionId, id: null,
++        kind, phase: "submitting", channel, timing, sessionId: state.controllerSessionId, id: null,
+         message: "Đang gửi yêu cầu " + label + "…"
+       };
+       b24mBenchOperations.set(key, operation);
+       refreshB24mBenchView(view);
+       try {
+         const { storeId, elevatorId } = view.elevator;
+-        const action = changingMode ? "bench-mode" : kind === "stop" ? "bench-stop" : "bench-pulse";
++        const action = kind === "timing" ? "bench-timing"
++          : changingMode ? "bench-mode" : kind === "stop" ? "bench-stop" : "bench-pulse";
+         const endpoint = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/${action}`;
+         const options = { method: "POST" };
+         if (kind !== "stop") {
+           options.headers = { "Content-Type": "application/json" };
+-          options.body = JSON.stringify(changingMode ? { enabled: kind === "mode-on" } : { channel });
++          options.body = JSON.stringify(kind === "timing" ? timing : changingMode ? { enabled: kind === "mode-on" } : { channel });
+         }
+         const response = await fetch(endpoint, options);
+         const payload = await response.json().catch(() => null);
+@@ -8321,6 +8673,15 @@
+         doorButton: panel.querySelector(".b24m-bench-door-test"),
+         stopButton: panel.querySelector(".b24m-bench-stop"),
+         result: panel.querySelector(".b24m-bench-result"),
++        timingSection: panel.querySelector(".b24m-bench-timing"),
++        timingCurrent: panel.querySelector(".b24m-bench-timing-current"),
++        timingForm: panel.querySelector(".b24m-bench-timing-form"),
++        timingOn: panel.querySelector(".b24m-bench-timing-on"),
++        timingOff: panel.querySelector(".b24m-bench-timing-off"),
++        timingSave: panel.querySelector(".b24m-bench-timing-save"),
++        timingError: panel.querySelector(".b24m-bench-timing-error"),
++        timingOnDirty: false,
++        timingOffDirty: false,
+         floors: new Map(),
+         floorButtons: []
+       };
+@@ -8347,6 +8708,19 @@
+       }
+       if (view.floorButtons.length === 0) floorGroup.textContent = "Chưa có tầng 1–23.";
+       b24mBenchViews.set(card, view);
++      bindB24mMqttMonitor(panel, elevator);
++      view.timingOn.addEventListener("input", () => {
++        view.timingOnDirty = true;
++        view.timingError.hidden = true;
++      });
++      view.timingOff.addEventListener("input", () => {
++        view.timingOffDirty = true;
++        view.timingError.hidden = true;
++      });
++      view.timingForm.addEventListener("submit", event => {
++        event.preventDefault();
++        return submitB24mBenchCommand(view, "timing");
++      });
+       view.doorButton.addEventListener("click", () => submitB24mBenchCommand(view, "pulse", 24));
+       view.stopButton.addEventListener("click", () => submitB24mBenchCommand(view, "stop"));
+       view.modeSwitch.addEventListener("click", () => {

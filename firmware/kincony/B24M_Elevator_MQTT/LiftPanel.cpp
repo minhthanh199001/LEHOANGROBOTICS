@@ -310,3 +310,11 @@ bool LiftPanel::outputActive(uint8_t channel) const {
   const std::lock_guard<std::mutex> lock(mutex_);
   return channel && busReady_ && !faultLatched_ && activeOutput_ == channel;
 }
+
+bool LiftPanel::readDoorOutput(bool &active) const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!busReady_ || faultLatched_ || feedback_.input8 == Input8State::Unknown ||
+      elapsedAtLeast(millis(), lastSampleAt_, kSampleFreshMs)) return false;
+  active = activeOutput_ == kDoorOutput;
+  return true;
+}

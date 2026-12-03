@@ -2,6 +2,8 @@
 
 #include <psa/crypto.h>
 
+#include "TimingWeb.h"
+
 using namespace LiftProtocol;
 
 namespace {
@@ -19,8 +21,8 @@ void robotTopic(char (&out)[80], const char *robotId, const char *direction) {
 }
 }  // namespace
 
-LiftController::LiftController(const LiftConfig &config, LiftPanel &panel, Stream &log)
-    : config_(config), panel_(panel), log_(log) {}
+LiftController::LiftController(const LiftConfig &config, LiftPanel &panel, Stream &log, TimingWeb *timing)
+    : config_(config), panel_(panel), log_(log), timing_(timing) {}
 
 void LiftController::begin() {
   settingsOk_ = identifier(config_.moduleId) && identifier(config_.storeId) &&
@@ -280,6 +282,19 @@ void LiftController::handleBenchPulse(const cJSON *data) {
   }
 
   if (timestamp <= lastBenchCommandAt_ || panel_.benchPulseActive()) return;
+  if (same(type, "BENCH_TIMING")) {
+    const cJSON *on = field(data, "onMs");
+    const cJSON *off = field(data, "offMs");
+    const bool numeric = cJSON_IsNumber(on) && cJSON_IsNumber(off) && on->valueint > 0 && off->valueint > 0 &&
+                         on->valuedouble == on->valueint && off->valuedouble == off->valueint;
+    lastBenchCommandAt_ = timestamp;
+    benchResult_ = timing_ && numeric && timing_->saveDurations(on->valueint, off->valueint)
+                     ? BenchResult::TimingSaved : BenchResult::Rejected;
+    copy(benchAckId_, messageId);
+    lastStateSignature_ = UINT32_MAX;
+    return;
+  }
+
   if (same(type, "BENCH_ENABLE")) {
     lastBenchCommandAt_ = timestamp;
     if (panel_.healthy() && panel_.feedback().input8 != Input8State::Unknown) {
@@ -873,6 +888,8 @@ void LiftController::reportState() {
   const LiftFeedback feedback = panel_.feedback();
   const uint8_t reportedFloor = currentFloor(feedback);
   const bool feedbackKnown = feedback.valid && feedback.configured;
+  bool doorOutputOn = false;
+  const bool doorOutputKnown = panel_.readDoorOutput(doorOutputOn);
   const uint8_t door = feedbackKnown && feedback.doorOpen ? 1 : feedbackKnown && feedback.doorClosed ? 2 : 0;
   const uint8_t stopped = feedbackKnown ? (feedback.stopped ? 1 : 2) : 0;
   const Trip *trip = activeTrip();
@@ -885,7 +902,7 @@ void LiftController::reportState() {
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
                              (static_cast<uint8_t>(feedback.input8) << 12) |
                              (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
-                             (benchSubscribed_ << 18);
+                             (benchSubscribed_ << 18) | ((doorOutputKnown ? (doorOutputOn ? 2 : 1) : 0) << 19);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
       now_ - lastStateAt_ < kStateIntervalMs) return;
 
@@ -906,11 +923,21 @@ void LiftController::reportState() {
   putOptional(data, "rfidDec", lastRfidDec_ == kNoRfid ? nullptr : rfidDec);
   if (feedback.input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
   else cJSON_AddBoolToObject(data, "doorInput8", feedback.input8 == Input8State::On);
+  if (doorOutputKnown) cJSON_AddBoolToObject(data, "doorOutput24", doorOutputOn);
+  else cJSON_AddNullToObject(data, "doorOutput24");
   if (benchEnabled()) {
-    static const char *const benchResults[] = {nullptr, nullptr, "PULSING", "DONE", "REJECTED", "STOPPED", "ENABLED"};
+    static const char *const benchResults[] = {
+      nullptr, nullptr, "PULSING", "DONE", "REJECTED", "STOPPED", "ENABLED", "TIMING_SAVED"
+    };
     cJSON_AddBoolToObject(data, "benchMode", benchSubscribed_);
     cJSON_AddBoolToObject(data, "benchDirect", true);
     cJSON_AddBoolToObject(data, "benchWebControl", true);
+    if (timing_) {
+      const auto settings = timing_->snapshot();
+      cJSON_AddBoolToObject(data, "benchTimingConfig", true);
+      cJSON_AddNumberToObject(data, "doOnMs", settings.onMs);
+      cJSON_AddNumberToObject(data, "doOffMs", settings.offMs);
+    }
     cJSON_AddBoolToObject(data, "benchArmed", benchArmed());
     putOptional(data, "benchWindowId", benchWindowId_);
     putOptional(data, "benchAckId", benchAckId_);

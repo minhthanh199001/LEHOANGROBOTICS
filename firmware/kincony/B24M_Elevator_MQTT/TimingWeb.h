@@ -5,6 +5,7 @@
 #include <WebServer.h>
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 class TimingWeb {
 public:
@@ -21,6 +22,7 @@ public:
   void handleClient();
 
   Durations snapshot() const;
+  bool saveDurations(uint32_t onMs, uint32_t offMs);
   uint32_t onMs() const { return snapshot().onMs; }
   uint32_t offMs() const { return snapshot().offMs; }
 
@@ -30,6 +32,7 @@ private:
   void sendPage(int status, const char* message);
 
   const char* password_;
+  std::mutex settingsMutex_;
   Preferences preferences_;
   bool settingsReady_ = false;
   std::atomic<uint32_t> packedTimings_;

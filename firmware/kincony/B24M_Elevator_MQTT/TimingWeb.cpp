@@ -82,7 +82,23 @@ TimingWeb::Durations TimingWeb::snapshot() const {
   return {packed >> 16, packed & UINT16_MAX};
 }
 
+bool TimingWeb::saveDurations(uint32_t onMs, uint32_t offMs) {
+  if (!validTimings(onMs, offMs)) return false;
+
+  const std::lock_guard<std::mutex> lock(settingsMutex_);
+  if (!settingsReady_) return false;
+
+  const uint32_t packed = packTimings(onMs, offMs);
+  if (packed == packedTimings_.load(std::memory_order_relaxed)) return true;
+  // Persist the pair together before publishing it to the panel worker.
+  if (preferences_.putUInt(kSettingsKey, packed) != sizeof(packed)) return false;
+
+  packedTimings_.store(packed, std::memory_order_relaxed);
+  return true;
+}
+
 bool TimingWeb::begin() {
+  const std::lock_guard<std::mutex> lock(settingsMutex_);
   if (settingsReady_) {
     return true;
   }
@@ -178,14 +194,9 @@ void TimingWeb::handleSave() {
     return;
   }
 
-  const uint32_t packed = packTimings(newOn, newOff);
-  if (packed != packedTimings_.load(std::memory_order_relaxed)) {
-    // Commit the pair together so a reboot cannot restore only one value.
-    if (preferences_.putUInt(kSettingsKey, packed) != sizeof(packed)) {
-      sendPage(500, "Lỗi lưu cài đặt. Các giá trị trước vẫn đang được sử dụng.");
-      return;
-    }
-    packedTimings_.store(packed, std::memory_order_relaxed);
+  if (!saveDurations(newOn, newOff)) {
+    sendPage(500, "Lỗi lưu cài đặt. Các giá trị trước vẫn đang được sử dụng.");
+    return;
   }
   sendPage(200, "Đã lưu. Cài đặt áp dụng từ lần bật đầu ra tiếp theo.");
 }
