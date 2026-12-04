@@ -38,7 +38,7 @@ Dự án bao gồm 2 phân hệ chính hoạt động kết hợp qua giao thứ
 
 ### Yêu cầu môi trường:
 - **PC Control Center:** Windows 10/11, .NET 8.0 SDK.
-- **Android App:** Android Studio (hoặc Gradle 7.4+), Java 8 / 11, Robot OrionStar OS (Android 7.1+).
+- **Android App:** Gradle 8.2 qua wrapper, JDK 17, Android SDK API 29 và Robot OrionStar OS (Android 7.1+).
 
 ### Biên dịch PC Control Center:
 ```powershell
@@ -50,14 +50,20 @@ dotnet run
 ### Biên dịch Android APK:
 ```powershell
 cd RobotSample-main
-.\gradlew.bat assembleDebug
+.\gradlew.bat :app:testDebugUnitTest :app:packageDebug
 ```
-File APK xuất ra tại: `LeHoangRobot_v3.1.apk` (và `LeHoangRobot_v3.0.apk`)
+APK nằm tại `app/build/outputs/apk/debug/app-debug.apk`.
 
 Cài đặt trực tiếp lên robot qua ADB:
 ```powershell
-adb install -r LeHoangRobot_v3.1.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### Kết nối Lucki với B24M
+
+1. Cho Lucki kết nối Fleet với đúng ID và chi nhánh. Trong **Thang Máy**, ghép B24M vào cabin và cấp MQTT binding cho Lucki khi robot đang online. Nếu trước đó binding được cấp cho một bản ứng dụng cũ, cấp lại lúc cabin rảnh để gửi cấu hình xuống bản mới.
+2. Gán mã tầng vật lý `1`–`23` với bản đồ và hai điểm **chờ ngoài cửa**, **trong cabin** trên từng tầng. Có thể đặt nhãn hiển thị là **Tầng G** cho mã tầng `1`. Chọn **Đồng bộ Tầng** để gửi thiết lập xuống Lucki.
+3. Lucki dùng MQTT qua WSS để đồng bộ phiên với B24M. Sau khi đến điểm chờ, app gọi thang, chờ xác nhận vào cabin, đổi bản đồ ở tầng đích và chờ xác nhận ra cabin. Chuyến về gọi thang theo chiều ngược lại. **Monitor MQTT** trên Fleet ghi nhận các bản tin của robot và trạng thái B24M.
 
 ---
 

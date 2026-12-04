@@ -54,7 +54,7 @@ app_screen.png
 
 # Backups, caches, runtime binaries & large APKs
 BACKUPS/
-APP/
+/APP/
 build_cache/
 build_tmp/
 nginx/

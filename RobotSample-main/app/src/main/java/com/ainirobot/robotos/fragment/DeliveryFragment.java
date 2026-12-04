@@ -54,6 +54,7 @@ import com.ainirobot.robotos.bridge.RobotBridgeServer;
 import com.ainirobot.robotos.bridge.RobotMapManager;
 import com.ainirobot.robotos.bridge.RobotPosePersistenceManager;
 import com.ainirobot.robotos.bridge.TTSPlayer;
+import com.ainirobot.robotos.cloud.ElevatorMqttManager;
 import com.ainirobot.robotos.maputils.GlobalData;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -395,33 +396,47 @@ public class DeliveryFragment extends Fragment {
     // Multi-Floor Elevator Mission Runner (Nhiệm vụ Thang Máy Liên Tầng)
     private RelativeLayout mBtnMenuElevatorTest;
 
-    private enum ElevatorMissionStep {
-        IDLE,
-        STEP_1_GOING_TO_HALL,
-        STEP_1_ARRIVED_HALL,
-        STEP_2_ENTERING_CABIN,
-        STEP_2_IN_CABIN,
-        STEP_3_SWITCHING_MAP_AND_RELOCALIZING,
-        STEP_4_EXITING_AND_GOING_TO_TABLE,
-        STEP_4_DELIVERING_AT_TABLE,
+    private static final double MISSION_ARRIVAL_METERS = 0.35;
+    private static final int MISSION_NAVIGATION_TIMEOUT_MS = 90000;
 
-        STEP_RETURN_GOING_TO_HALL,
-        STEP_RETURN_ARRIVED_HALL,
-        STEP_RETURN_ENTERING_CABIN,
-        STEP_RETURN_IN_CABIN,
-        STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING,
-        STEP_RETURN_EXITING_AND_GOING_HOME,
-        STEP_RETURN_COMPLETED
+    private enum ElevatorMissionStep {
+        IDLE, WALKING_TO_HALL, WAITING_PICKUP, REQUESTING_ENTRY, ENTERING, RIDING, LOCALIZING,
+        WAITING_EXIT, EXITING, WAITING_RELEASE, DELIVERING, WAITING_CUSTOMER, RETURNING_HOME, COMPLETED, STOPPED
     }
 
+    private static final class MissionPoint {
+        final String name;
+        final float x, y, theta;
+
+        MissionPoint(String name, float x, float y, float theta) {
+            this.name = name;
+            this.x = x;
+            this.y = y;
+            this.theta = theta;
+        }
+    }
+
+    private static final class MissionFloor {
+        final String id, label, map;
+        final MissionPoint hall, cabin;
+
+        MissionFloor(String id, String label, String map, MissionPoint hall, MissionPoint cabin) {
+            this.id = id;
+            this.label = label;
+            this.map = map;
+            this.hall = hall;
+            this.cabin = cabin;
+        }
+    }
+
+    private final ElevatorMqttManager elevatorMqtt = ElevatorMqttManager.getInstance();
     private ElevatorMissionStep mElevatorMissionStep = ElevatorMissionStep.IDLE;
-    private Dialog mElevatorMissionDialog = null;
-    private String mMissionSourceMap = "";
-    private String mMissionTargetMap = "";
-    private String mMissionTargetStation = "";
-    private String mMissionSourceHallStation = "ChoThangMay";
-    private String mMissionCabinStation = "TrongThangMay";
-    private String mMissionTargetHallStation = "ChoThangMay";
+    private Dialog mElevatorMissionDialog;
+    private int mElevatorMissionGeneration;
+    private boolean mMissionReturning, mMissionTripActive;
+    private MissionFloor mMissionSourceFloor, mMissionTargetFloor;
+    private MissionPoint mMissionDeliveryPoint, mMissionHomePoint;
+    private String mMissionExitGrant;
 
     // Elevator Mission Dialog View References
     private TextView mMissionTvRoute;
@@ -434,8 +449,6 @@ public class DeliveryFragment extends Fragment {
     private TextView mMissionTvStep4;
     private TextView mMissionTvStep5;
     private Button mMissionBtnAction;
-    private Button mMissionBtnSkip;
-    private Button mMissionBtnAbort;
 
     public static DeliveryFragment newInstance() {
         return new DeliveryFragment();
@@ -5015,6 +5028,7 @@ public class DeliveryFragment extends Fragment {
 
         if (isPressed) {
             mIsEmergencyStopped = true;
+            if (elevatorMissionRunning()) failElevatorMission("Nút dừng khẩn cấp đã được nhấn.");
             Log.w(TAG, "EMERGENCY BUTTON PRESSED!");
             // 1. Dừng đếm ngược nếu đang dừng ở bàn
             if (mCruiseArrivalTimer != null) {
@@ -5329,126 +5343,6 @@ public class DeliveryFragment extends Fragment {
         }
 
         return mapName;
-    }
-
-    private JsonObject findBestElevatorPoint(String mapName, boolean isCabin) {
-        if (TextUtils.isEmpty(mapName))
-            return null;
-        try {
-            JsonObject mapData = RobotMapManager.buildMapDataJson(mapName);
-            JsonArray places = (mapData != null && mapData.has("places")) ? mapData.getAsJsonArray("places")
-                    : new JsonArray();
-
-            // Bổ sung các điểm lấy trực tiếp từ CoreService CHỈ KHI mapName là map đang
-            // chạy
-            String activeMap = mCurrentMap;
-            if (TextUtils.isEmpty(activeMap))
-                activeMap = RobotMapManager.getCurrentMapName();
-            boolean isActiveMap = !TextUtils.isEmpty(activeMap)
-                    && (RobotMapManager.canonicalize(activeMap).equals(RobotMapManager.canonicalize(mapName)) ||
-                            RobotMapManager.normalizeMapName(activeMap)
-                                    .equalsIgnoreCase(RobotMapManager.normalizeMapName(mapName)));
-            if (isActiveMap && RobotApi.getInstance().isApiConnectedService()) {
-                try {
-                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance()
-                            .getPlaceList();
-                    if (livePlaces != null && !livePlaces.isEmpty()) {
-                        for (com.ainirobot.coreservice.client.actionbean.Pose lp : livePlaces) {
-                            if (lp == null || TextUtils.isEmpty(lp.getName()))
-                                continue;
-                            boolean exists = false;
-                            for (int i = 0; i < places.size(); i++) {
-                                JsonObject ex = places.get(i).getAsJsonObject();
-                                if (ex.has("name") && lp.getName().equalsIgnoreCase(ex.get("name").getAsString())) {
-                                    exists = true;
-                                    break;
-                                }
-                            }
-                            if (!exists) {
-                                JsonObject obj = new JsonObject();
-                                obj.addProperty("name", lp.getName());
-                                obj.addProperty("x", Math.round(lp.getX() * 100.0) / 100.0);
-                                obj.addProperty("y", Math.round(lp.getY() * 100.0) / 100.0);
-                                obj.addProperty("theta", Math.round(lp.getTheta() * 100.0) / 100.0);
-                                places.add(obj);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (places.size() > 0) {
-                // 1. Exact priority matches
-                String[] priorities = isCabin
-                        ? new String[] { "TrongThangMay", "TrongThangMay_T2", "TrongThangMay_T1", "TrongThangMay_TG",
-                                "TrongTM", "TrongTha", "Cabin" }
-                        : new String[] { "ChoThangMay", "ChoThangMay_T2", "ChoThangMay_T1", "ChoThangMay_TG", "ChoTM",
-                                "ChoThan", "SanhThangMay", "SanhCho" };
-
-                for (String prio : priorities) {
-                    for (int i = 0; i < places.size(); i++) {
-                        JsonObject p = places.get(i).getAsJsonObject();
-                        if (p.has("name") && prio.equalsIgnoreCase(p.get("name").getAsString().trim())) {
-                            return p;
-                        }
-                    }
-                }
-
-                // 2. Canonical matching (removes diacritics, spaces, underscores)
-                for (int i = 0; i < places.size(); i++) {
-                    JsonObject p = places.get(i).getAsJsonObject();
-                    if (p.has("name")) {
-                        String cName = RobotMapManager.canonicalize(p.get("name").getAsString());
-                        if (isCabin) {
-                            if (cName.contains("trongthang") || cName.contains("cabin") || cName.contains("buongthang")
-                                    || (cName.contains("trong") && cName.contains("thang")) || cName.contains("trongtm")
-                                    || cName.contains("diemtrong")) {
-                                return p;
-                            }
-                        } else {
-                            if (cName.contains("chothang") || cName.contains("sanhthang")
-                                    || (cName.contains("cho") && cName.contains("thang")) || cName.contains("chotm")
-                                    || cName.contains("sanhcho") || cName.contains("diemcho")) {
-                                return p;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (isCabin) {
-                JsonObject universal = RobotMapManager.getUniversalCabinPoint();
-                if (universal != null) {
-                    Log.i(TAG, "findBestElevatorPoint: Fallback to universal cabin point for map '" + mapName + "': "
-                            + universal);
-                    return universal;
-                }
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, "findBestElevatorPoint error: " + t.getMessage());
-        }
-        return null;
-    }
-
-    private String resolveCabinPoint(String mapName) {
-        JsonObject p = findBestElevatorPoint(mapName, true);
-        if (p != null && p.has("name"))
-            return p.get("name").getAsString();
-        JsonObject direct = RobotMapManager.getPlaceByName(mapName, "TrongThangMay");
-        if (direct != null && direct.has("name"))
-            return direct.get("name").getAsString();
-        return "TrongThangMay";
-    }
-
-    private String resolveHallPoint(String mapName) {
-        JsonObject p = findBestElevatorPoint(mapName, false);
-        if (p != null && p.has("name"))
-            return p.get("name").getAsString();
-        JsonObject direct = RobotMapManager.getPlaceByName(mapName, "ChoThangMay");
-        if (direct != null && direct.has("name"))
-            return direct.get("name").getAsString();
-        return "ChoThangMay";
     }
 
     private void updateElevatorConfigStatusUi() {
@@ -5823,117 +5717,88 @@ public class DeliveryFragment extends Fragment {
                 .show();
     }
 
-    private void confirmAndLaunchMultiFloorMission(final String sourceMap, final String targetMap,
-            final String targetStation) {
-        if (getContext() == null)
+    private void confirmAndLaunchMultiFloorMission(String sourceMap, String targetMap, String targetStation) {
+        Context context = getContext();
+        if (context == null || !isResumed()) return;
+        if (mElevatorMissionStep != ElevatorMissionStep.IDLE) {
+            showMissionNotice("Robot đang thực hiện nhiệm vụ liên tầng.");
             return;
-
-        final String sourceHall = resolveHallPoint(sourceMap);
-        JsonObject pSourceHall = RobotMapManager.getPlaceByName(sourceMap, sourceHall);
-        if (pSourceHall == null)
-            pSourceHall = findBestElevatorPoint(sourceMap, false);
-        String actualSourceHall = (pSourceHall != null && pSourceHall.has("name"))
-                ? pSourceHall.get("name").getAsString()
-                : sourceHall;
-        String sourceHallCoord = (pSourceHall != null && pSourceHall.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pSourceHall.get("x").getAsFloat(),
-                        pSourceHall.get("y").getAsFloat())
-                : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
-
-        final String cabinPoint = resolveCabinPoint(sourceMap);
-        JsonObject pCabin = RobotMapManager.getPlaceByName(sourceMap, cabinPoint);
-        if (pCabin == null)
-            pCabin = findBestElevatorPoint(sourceMap, true);
-        String actualCabin = (pCabin != null && pCabin.has("name")) ? pCabin.get("name").getAsString() : cabinPoint;
-        String cabinCoord = (pCabin != null && pCabin.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pCabin.get("x").getAsFloat(),
-                        pCabin.get("y").getAsFloat())
-                : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
-
-        final String targetHall = resolveHallPoint(targetMap);
-        JsonObject pTargetHall = RobotMapManager.getPlaceByName(targetMap, targetHall);
-        if (pTargetHall == null)
-            pTargetHall = findBestElevatorPoint(targetMap, false);
-        String actualTargetHall = (pTargetHall != null && pTargetHall.has("name"))
-                ? pTargetHall.get("name").getAsString()
-                : targetHall;
-        String targetHallCoord = (pTargetHall != null && pTargetHall.has("x"))
-                ? String.format(Locale.US, " (X=%.2fm, Y=%.2fm)", pTargetHall.get("x").getAsFloat(),
-                        pTargetHall.get("y").getAsFloat())
-                : " ⚠️ [CHƯA CÓ TỌA ĐỘ TRÊN BẢN ĐỒ]";
-
-        StringBuilder warnings = new StringBuilder();
-        if (pSourceHall == null) {
-            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm chờ '").append(actualSourceHall)
-                    .append("' trên map xuất phát!");
         }
-        if (pCabin == null) {
-            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ cabin '").append(actualCabin).append("'!");
+        if (!elevatorMqtt.isConfigured() || !elevatorMqtt.isSynced()) {
+            showMissionNotice("Chưa kết nối MQTT thang máy. Kiểm tra binding của Lucki trên Fleet.");
+            return;
         }
-        if (pTargetHall == null) {
-            warnings.append("\n⚠️ CHÚ Ý: Chưa tìm thấy tọa độ điểm ra sảnh '").append(actualTargetHall)
-                    .append("' trên map đích!");
+        if (!missionRobotReady()) {
+            showMissionNotice("Robot cần kết nối CoreService, nhả nút dừng và định vị trước khi đi thang.");
+            return;
         }
 
-        String msg = "LỘ TRÌNH THỬ NGHIỆM ĐI THANG MÁY:\n\n"
-                + "📍 Tầng xuất phát: " + getFriendlyFloorLabel(sourceMap) + " ('" + sourceMap + "')\n"
-                + "   • Điểm chờ sảnh: " + actualSourceHall + sourceHallCoord + "\n"
-                + "   • Điểm vào cabin: " + actualCabin + cabinCoord + "\n\n"
-                + "🎯 Tầng đích: " + getFriendlyFloorLabel(targetMap) + " ('" + targetMap + "')\n"
-                + "   • Neo vị trí cabin: " + actualCabin + " (Khóa tức thì tại buồng thang)\n"
-                + "   • Điểm ra sảnh: " + actualTargetHall + targetHallCoord + "\n"
-                + "   • Bàn giao món: " + targetStation + "\n"
-                + (warnings.length() > 0 ? warnings.toString() + "\n"
-                        : "\n✅ Tất cả tọa độ các điểm chờ và cabin đã sẵn sàng!\n")
-                + "\nRobot sẽ tự động di chuyển chính xác theo tọa độ tới từng điểm và hướng dẫn từng bước trên màn hình.";
+        MissionFloor source = findMissionFloor(sourceMap);
+        MissionFloor destination = findMissionFloor(targetMap);
+        MissionPoint table = findMissionPoint(targetMap, targetStation);
+        MissionPoint home = findMissionPoint(sourceMap, findStandbyStationForMap(sourceMap));
+        if (source == null || destination == null || source.id.equals(destination.id)
+                || table == null || home == null) {
+            showMissionNotice("Kiểm tra mã tầng 1–23, bản đồ, điểm sảnh, điểm cabin, bàn giao và điểm chờ trên Fleet.");
+            return;
+        }
 
-        final String finalSourceHall = actualSourceHall;
-        final String finalCabinPoint = actualCabin;
-        final String finalTargetHall = actualTargetHall;
-
-        new AlertDialog.Builder(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK)
-                .setTitle("🚀 XÁC NHẬN KỊCH BẢN LIÊN TẦNG")
-                .setMessage(msg)
-                .setPositiveButton("🚀 BẮT ĐẦU CHẠY", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface dialog, int which) {
-                        startMultiFloorMission(sourceMap, targetMap, targetStation, finalSourceHall, finalCabinPoint,
-                                finalTargetHall);
-                    }
-                })
+        new AlertDialog.Builder(context, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                .setTitle("Xác nhận nhiệm vụ liên tầng")
+                .setMessage(source.label + " → " + destination.label + "\nBàn giao món " + table.name
+                        + "\nRobot sẽ gọi thang qua MQTT ở cả lượt đi và lượt về.")
+                .setPositiveButton("Bắt đầu", (dialog, which) -> startMultiFloorMission(source, destination, table, home))
                 .setNegativeButton("Hủy", null)
                 .show();
     }
 
-    private void startMultiFloorMission(final String sourceMap, final String targetMap, final String targetStation,
-            final String sourceHall, final String cabinPoint, final String targetHall) {
-        if (getContext() == null)
-            return;
+    private MissionFloor findMissionFloor(String map) {
+        RobotMapManager.FloorItem matching = null;
+        for (RobotMapManager.FloorItem entry : RobotMapManager.getFloorConfigs()) {
+            if (!missionMapMatches(map, entry.mapName)) continue;
+            if (matching != null) return null;
+            matching = entry;
+        }
+        if (matching == null || matching.floorNumber == null
+                || !matching.floorNumber.matches("(?:[1-9]|1[0-9]|2[0-3])")) return null;
+        MissionPoint hall = findMissionPoint(matching.mapName, matching.outsideWaitingPoint);
+        MissionPoint cabin = findMissionPoint(matching.mapName, matching.insideCabinPoint);
+        if (hall == null || cabin == null || hall.name.equalsIgnoreCase(cabin.name)
+                || Math.hypot(hall.x - cabin.x, hall.y - cabin.y) <= 2 * MISSION_ARRIVAL_METERS) return null;
+        String label = TextUtils.isEmpty(matching.floorLabel) ? "Tầng " + matching.floorNumber : matching.floorLabel;
+        return new MissionFloor(matching.floorNumber, label, matching.mapName, hall, cabin);
+    }
 
-        if (RobotApi.getInstance().isApiConnectedService() && !RobotApi.getInstance().isRobotEstimate()) {
-            Toast.makeText(getContext(),
-                    "⚠️ Robot đang mất định vị! Vui lòng định vị lại robot trước khi bắt đầu nhiệm vụ liên tầng.",
-                    Toast.LENGTH_LONG).show();
-            TTSPlayer.playVietnameseText(
-                    "Robot đang mất định vị. Vui lòng định vị lại robot trước khi thực hiện nhiệm vụ liên tầng.", null);
+    private MissionPoint findMissionPoint(String map, String name) {
+        if (TextUtils.isEmpty(map) || TextUtils.isEmpty(name)) return null;
+        try {
+            JsonObject point = RobotMapManager.getPlaceByName(map, name);
+            if (point == null || !name.trim().equalsIgnoreCase(point.get("name").getAsString().trim())) return null;
+            float x = point.get("x").getAsFloat();
+            float y = point.get("y").getAsFloat();
+            float theta = point.has("theta") ? point.get("theta").getAsFloat() : 0f;
+            if (Float.isNaN(x) || Float.isInfinite(x) || Float.isNaN(y) || Float.isInfinite(y)
+                    || Float.isNaN(theta) || Float.isInfinite(theta)) return null;
+            return new MissionPoint(point.get("name").getAsString(), x, y, theta);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void startMultiFloorMission(MissionFloor source, MissionFloor destination, MissionPoint table,
+            MissionPoint home) {
+        Context context = getContext();
+        if (context == null || !isResumed() || mElevatorMissionStep != ElevatorMissionStep.IDLE) return;
+        if (!elevatorMqtt.isConfigured() || !elevatorMqtt.isSynced() || !missionRobotReady()) {
+            showMissionNotice("Robot hoặc MQTT chưa sẵn sàng để bắt đầu nhiệm vụ.");
             return;
         }
 
-        mMissionSourceMap = sourceMap;
-        mMissionTargetMap = targetMap;
-        mMissionTargetStation = targetStation;
-        mMissionSourceHallStation = sourceHall;
-        mMissionCabinStation = cabinPoint;
-        mMissionTargetHallStation = targetHall;
-
-        if (mElevatorMissionDialog != null && mElevatorMissionDialog.isShowing()) {
-            try {
-                mElevatorMissionDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-        }
-
-        mElevatorMissionDialog = new Dialog(getContext(), AlertDialog.THEME_DEVICE_DEFAULT_DARK);
+        mMissionSourceFloor = source;
+        mMissionTargetFloor = destination;
+        mMissionDeliveryPoint = table;
+        mMissionHomePoint = home;
+        mElevatorMissionDialog = new Dialog(context, AlertDialog.THEME_DEVICE_DEFAULT_DARK);
         mElevatorMissionDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         mElevatorMissionDialog.setContentView(R.layout.dialog_multi_floor_mission);
         mElevatorMissionDialog.setCancelable(false);
@@ -5941,7 +5806,6 @@ public class DeliveryFragment extends Fragment {
             mElevatorMissionDialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         }
 
-        // Bind dialog views
         mMissionTvRoute = mElevatorMissionDialog.findViewById(R.id.tv_mission_route);
         mMissionTvStepBadge = mElevatorMissionDialog.findViewById(R.id.tv_mission_step_badge);
         mMissionTvStatusTitle = mElevatorMissionDialog.findViewById(R.id.tv_mission_status_title);
@@ -5952,305 +5816,251 @@ public class DeliveryFragment extends Fragment {
         mMissionTvStep4 = mElevatorMissionDialog.findViewById(R.id.tv_step_4_pill);
         mMissionTvStep5 = mElevatorMissionDialog.findViewById(R.id.tv_step_5_pill);
         mMissionBtnAction = mElevatorMissionDialog.findViewById(R.id.btn_mission_action);
-        mMissionBtnSkip = mElevatorMissionDialog.findViewById(R.id.btn_mission_skip);
-        mMissionBtnAbort = mElevatorMissionDialog.findViewById(R.id.btn_mission_abort);
-
-        if (mMissionTvRoute != null) {
-            mMissionTvRoute.setText("Lộ trình: " + getFriendlyFloorLabel(sourceMap) + " ➔ "
-                    + getFriendlyFloorLabel(targetMap) + " (Bàn " + targetStation + ")");
-        }
-
-        if (mMissionBtnAction != null) {
-            mMissionBtnAction.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onMissionActionButtonClicked();
-                }
-            });
-        }
-
-        if (mMissionBtnSkip != null) {
-            mMissionBtnSkip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onMissionSkipButtonClicked();
-                }
-            });
-        }
-
-        if (mMissionBtnAbort != null) {
-            mMissionBtnAbort.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    abortElevatorMission();
-                }
-            });
-        }
-
+        mMissionBtnAction.setOnClickListener(view -> onMissionActionButtonClicked());
+        mElevatorMissionDialog.findViewById(R.id.btn_mission_skip).setVisibility(View.GONE);
+        mElevatorMissionDialog.findViewById(R.id.btn_mission_abort).setOnClickListener(view -> abortElevatorMission());
         mElevatorMissionDialog.show();
-
-        // Start Step 1
-        mElevatorMissionStep = ElevatorMissionStep.STEP_1_GOING_TO_HALL;
-        updateMissionStepUI(1,
-                "Robot đang di chuyển đến sảnh chờ: '" + sourceHall + "'...",
-                "Vui lòng quan sát robot di chuyển ra vị trí sảnh thang máy.",
-                false,
-                "ĐANG DI CHUYỂN RA SẢNH...");
-
-        TTSPlayer.playVietnameseText("Robot bắt đầu nhiệm vụ liên tầng. Đang di chuyển đến sảnh chờ thang máy.", null);
-        Log.i(TAG, "MultiFloorMission: Step 1 navigating to " + sourceHall);
-
-        navigateToElevatorPoint(sourceMap, sourceHall, new Runnable() {
-            @Override
-            public void run() {
-                mElevatorMissionStep = ElevatorMissionStep.STEP_1_ARRIVED_HALL;
-                updateMissionStepUI(1,
-                        "Đã tới sảnh chờ thang máy!",
-                        "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
-                        true,
-                        "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-                TTSPlayer.playVietnameseText(
-                        "Đã tới sảnh chờ thang máy. Vui lòng mở cửa buồng thang và cho robot vào trong.", null);
-                startAutoElevatorMqttIfAvailable();
-            }
-        });
+        startElevatorRide(false);
     }
 
-    private String resolveFloorIdForMap(String mapName) {
-        if (TextUtils.isEmpty(mapName)) return "1";
-        try {
-            java.util.List<RobotMapManager.FloorItem> floors = RobotMapManager.getFloorConfigs();
-            if (floors != null) {
-                for (RobotMapManager.FloorItem f : floors) {
-                    if (f != null && mapName.equalsIgnoreCase(f.mapName)) {
-                        return !TextUtils.isEmpty(f.floorNumber) ? f.floorNumber : "1";
+    private void startElevatorRide(boolean returning) {
+        if (!elevatorMqtt.isSynced() || !missionRobotReady()) {
+            failElevatorMission("Robot hoặc MQTT chưa sẵn sàng để gọi thang.");
+            return;
+        }
+        mMissionReturning = returning;
+        mMissionExitGrant = null;
+        int generation = ++mElevatorMissionGeneration;
+        MissionFloor pickup = returning ? mMissionTargetFloor : mMissionSourceFloor;
+        MissionFloor destination = returning ? mMissionSourceFloor : mMissionTargetFloor;
+        mElevatorMissionStep = ElevatorMissionStep.WALKING_TO_HALL;
+        mMissionTvRoute.setText(pickup.label + " → " + destination.label);
+        updateMissionStepUI(1, "Đang tới sảnh chờ thang", pickup.hall.name, false, "ĐANG ĐI TỚI SẢNH");
+        elevatorMqtt.setListener(new ElevatorMqttManager.ElevatorEventListener() {
+            @Override
+            public void onStateUpdated(String floor, String door, boolean stopped, String status) {
+                if (!isCurrentMission(generation)) return;
+                ElevatorMissionStep step = mElevatorMissionStep;
+                if (step == ElevatorMissionStep.ENTERING || step == ElevatorMissionStep.EXITING) {
+                    String expectedFloor = step == ElevatorMissionStep.ENTERING ? pickup.id : destination.id;
+                    if (!expectedFloor.equals(floor) || !stopped || !"OPEN".equals(door) || !"BUSY".equals(status)) {
+                        failElevatorMission("Cabin hoặc cửa đổi trạng thái trong lúc robot qua cửa.");
                     }
+                } else if (step == ElevatorMissionStep.WAITING_PICKUP || step == ElevatorMissionStep.RIDING) {
+                    mMissionTvStatusDetail.setText("Tầng cabin " + (floor == null ? "chưa rõ" : floor)
+                            + " · Cửa " + missionDoorLabel(door));
                 }
             }
-        } catch (Throwable ignored) {}
-        String low = mapName.toLowerCase(Locale.ROOT);
-        if (low.contains("tangg") || low.contains("tang_g") || low.contains("tang g")) return "G";
-        String digits = mapName.replaceAll("^.*?(\\d+).*$", "$1");
-        return !TextUtils.isEmpty(digits) ? digits : "1";
-    }
-
-    private void startAutoElevatorMqttIfAvailable() {
-        final com.ainirobot.robotos.cloud.ElevatorMqttManager mqtt = com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance();
-        if (!mqtt.isConfigured() || !mqtt.isSynced()) return;
-
-        final String pickupFloor = resolveFloorIdForMap(mMissionSourceMap);
-        final String destFloor = resolveFloorIdForMap(mMissionTargetMap);
-        mqtt.setListener(new com.ainirobot.robotos.cloud.ElevatorMqttManager.ElevatorEventListener() {
-            @Override
-            public void onStateUpdated(String currentFloor, String doorState, boolean carStopped, String controllerStatus) {}
 
             @Override
             public void onTripProgress(String phase, String stage, String targetFloor, String grantId, String reason) {
-                if ("PICKUP".equals(phase) && "ENTERING".equals(stage) && mElevatorMissionStep == ElevatorMissionStep.STEP_1_ARRIVED_HALL) {
-                    if (mqtt.isDoorGrantValidForPhase(pickupFloor)) {
-                        onMissionActionButtonClicked();
-                    }
-                } else if ("DROPOFF".equals(phase) && "EXITING".equals(stage) && mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
-                    if (mqtt.isDoorGrantValidForPhase(destFloor)) {
-                        onMissionActionButtonClicked();
-                    }
+                if (!isCurrentMission(generation)) return;
+                if (mElevatorMissionStep == ElevatorMissionStep.WAITING_PICKUP) {
+                    mMissionTvStatusTitle.setText("QUEUED".equals(stage)
+                            ? "Đang đợi lượt kế tiếp" : "Đang chờ thang tại " + pickup.label);
+                } else if (mElevatorMissionStep == ElevatorMissionStep.RIDING && "DROPOFF".equals(phase)
+                        && "ARRIVED".equals(stage) && destination.id.equals(targetFloor)) {
+                    localizeMissionCabin(generation, destination);
                 }
             }
 
             @Override
             public void onCanEnterCabin(String floor, String grantId) {
-                if (mElevatorMissionStep == ElevatorMissionStep.STEP_1_ARRIVED_HALL && mqtt.isDoorGrantValidForPhase(floor)) {
-                    mqtt.requestEntering();
-                }
+                if (!isCurrentMission(generation, ElevatorMissionStep.WAITING_PICKUP) || !pickup.id.equals(floor)) return;
+                mElevatorMissionStep = ElevatorMissionStep.REQUESTING_ENTRY;
+                confirmMissionMap(generation, ElevatorMissionStep.REQUESTING_ENTRY, pickup.map, () -> {
+                    if (!missionAtPoint(pickup.hall)) {
+                        failElevatorMission("Robot chưa ở đúng điểm chờ tại " + pickup.label + ".");
+                    } else if (!elevatorMqtt.requestEntering()) {
+                        failElevatorMission("B24M chưa cấp quyền vào cabin còn hiệu lực.");
+                    }
+                });
             }
 
             @Override
             public void onCanExitCabin(String floor, String grantId) {
-                if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
-                    onMissionActionButtonClicked();
+                if (!isCurrentMission(generation) || !destination.id.equals(floor)) return;
+                if (mElevatorMissionStep == ElevatorMissionStep.RIDING) {
+                    mMissionExitGrant = grantId;
+                    localizeMissionCabin(generation, destination);
+                } else if (mElevatorMissionStep == ElevatorMissionStep.LOCALIZING) {
+                    mMissionExitGrant = grantId;
+                } else if (mElevatorMissionStep == ElevatorMissionStep.WAITING_EXIT) {
+                    mMissionExitGrant = grantId;
+                    requestMissionExit();
+                }
+            }
+
+            @Override
+            public void onCrossingApproved(String phase, String floor, String grantId) {
+                if ("PICKUP".equals(phase) && pickup.id.equals(floor)
+                        && isCurrentMission(generation, ElevatorMissionStep.REQUESTING_ENTRY)) {
+                    enterMissionCabin(generation, pickup, grantId);
+                } else if ("DROPOFF".equals(phase) && destination.id.equals(floor)
+                        && isCurrentMission(generation, ElevatorMissionStep.WAITING_EXIT)) {
+                    exitMissionCabin(generation, destination, grantId);
                 }
             }
 
             @Override
             public void onTripCompleted() {
-                Log.i(TAG, "Elevator MQTT v1 trip COMPLETED");
+                if (!isCurrentMission(generation)) return;
+                if (mElevatorMissionStep == ElevatorMissionStep.WAITING_RELEASE) {
+                    mMissionTripActive = false;
+                    elevatorMqtt.setListener(null);
+                    completeElevatorRide(generation, destination);
+                } else {
+                    failElevatorMission("B24M đã kết thúc lượt trước khi robot xác nhận ra sảnh.");
+                }
             }
 
             @Override
             public void onTripAborted(String stage, String reason) {
-                Log.w(TAG, "Elevator MQTT v1 trip aborted: " + stage + " / " + reason);
-                Toast.makeText(getContext(), "⚠️ Thang máy hủy lượt (" + reason + ")", Toast.LENGTH_LONG).show();
+                if (isCurrentMission(generation)) failElevatorMission("B24M đã dừng lượt (" + stage + ").");
+            }
+
+            @Override
+            public void onTripLinkLost(String reason) {
+                if (isCurrentMission(generation)) failElevatorMission(reason);
             }
         });
-        mqtt.callElevator(pickupFloor, destFloor);
-        Toast.makeText(getContext(), "🛗 Đã gọi thang máy tự động qua MQTT (" + pickupFloor + " → " + destFloor + ")", Toast.LENGTH_SHORT).show();
+        navigateMissionPoint(generation, pickup.map, pickup.hall, false, null, null, null, () -> {
+            mElevatorMissionStep = ElevatorMissionStep.WAITING_PICKUP;
+            updateMissionStepUI(1, "Đang chờ thang tại " + pickup.label,
+                    "Gọi thang tới tầng đón qua MQTT.", false, "ĐANG CHỜ THANG");
+            mMissionTripActive = elevatorMqtt.callElevator(pickup.id, destination.id);
+            if (!mMissionTripActive) {
+                failElevatorMission("Chưa gửi được lệnh gọi thang. Kiểm tra kết nối và lượt đang xử lý.");
+            }
+        });
+    }
+
+    private void enterMissionCabin(int generation, MissionFloor floor, String grantId) {
+        mElevatorMissionStep = ElevatorMissionStep.ENTERING;
+        updateMissionStepUI(2, "Đang vào cabin", floor.cabin.name, false, "ĐANG VÀO CABIN");
+        navigateMissionPoint(generation, floor.map, floor.cabin, true, "PICKUP", floor.id, grantId, () -> {
+            mElevatorMissionStep = ElevatorMissionStep.RIDING;
+            updateMissionStepUI(2, "Đã vào cabin", "Đang chờ B24M đưa cabin đến tầng đích.", false, "ĐANG ĐI THANG");
+            if (!elevatorMqtt.confirmEntered()) failElevatorMission("Chưa báo được trạng thái đã vào cabin.");
+        });
+    }
+
+    private void localizeMissionCabin(int generation, MissionFloor floor) {
+        mElevatorMissionStep = ElevatorMissionStep.LOCALIZING;
+        updateMissionStepUI(3, "Đang định vị tại " + floor.label, "Bản đồ " + floor.map, false, "ĐANG ĐỊNH VỊ");
+        mHandler.postDelayed(() -> {
+            if (isCurrentMission(generation, ElevatorMissionStep.LOCALIZING)) {
+                failElevatorMission("RobotOS chưa xác nhận đổi bản đồ và định vị trong cabin.");
+            }
+        }, 12000);
+        RobotMapManager.switchMap(floor.map, new CommandListener() {
+            @Override
+            public void onResult(int status, String response) {
+                mHandler.post(() -> {
+                    if (!isCurrentMission(generation, ElevatorMissionStep.LOCALIZING)) return;
+                    if (status != Definition.RESULT_OK && !"succeed".equalsIgnoreCase(response)) {
+                        failElevatorMission("RobotOS không đổi được sang bản đồ " + floor.map + ".");
+                        return;
+                    }
+                    confirmMissionMap(generation, ElevatorMissionStep.LOCALIZING, floor.map,
+                            () -> estimateMissionCabin(generation, floor));
+                });
+            }
+        });
+    }
+
+    private void estimateMissionCabin(int generation, MissionFloor floor) {
+        try {
+            MissionPoint cabin = floor.cabin;
+            org.json.JSONObject pose = new org.json.JSONObject();
+            pose.put(Definition.JSON_NAVI_POSITION_X, cabin.x);
+            pose.put(Definition.JSON_NAVI_POSITION_Y, cabin.y);
+            pose.put(Definition.JSON_NAVI_POSITION_THETA, cabin.theta);
+            int accepted = RobotApi.getInstance().setForceEstimate(0, pose.toString(), new CommandListener() {
+                @Override
+                public void onResult(int status, String response) {
+                    mHandler.post(() -> {
+                        if (!isCurrentMission(generation, ElevatorMissionStep.LOCALIZING)) return;
+                        if (status != Definition.RESULT_OK && !"succeed".equalsIgnoreCase(response)) {
+                            failElevatorMission("RobotOS không xác nhận định vị cabin tại " + floor.label + ".");
+                            return;
+                        }
+                        confirmMissionCabinPose(generation, floor, 10);
+                    });
+                }
+
+                @Override
+                public void onResult(int status, String response, String extra) {
+                    onResult(status, response);
+                }
+            });
+            if (accepted < 0) failElevatorMission("RobotOS từ chối yêu cầu định vị cabin.");
+        } catch (Exception e) {
+            failElevatorMission("Không gửi được yêu cầu định vị cabin tới RobotOS.");
+        }
+    }
+
+    private void confirmMissionCabinPose(int generation, MissionFloor floor, int remaining) {
+        if (!isCurrentMission(generation, ElevatorMissionStep.LOCALIZING)) return;
+        if (!missionAtPoint(floor.cabin)) {
+            if (remaining > 0) {
+                mHandler.postDelayed(() -> confirmMissionCabinPose(generation, floor, remaining - 1), 200);
+            } else {
+                failElevatorMission("RobotOS chưa xác nhận robot ở điểm cabin tại " + floor.label + ".");
+            }
+            return;
+        }
+
+        RobotMapManager.setCurrentMapName(floor.map);
+        mCurrentMap = floor.map;
+        checkAndSyncCurrentMap(true);
+        updateLocalizationBadge(true);
+        mElevatorMissionStep = ElevatorMissionStep.WAITING_EXIT;
+        updateMissionStepUI(3, "Đã định vị trong cabin", "Đang chờ B24M xác nhận quyền ra sảnh.", false,
+                "ĐANG CHỜ QUYỀN RA");
+        requestMissionExit();
+    }
+
+    private void requestMissionExit() {
+        if (mMissionExitGrant != null) {
+            mMissionExitGrant = null;
+            if (!elevatorMqtt.requestExiting()) failElevatorMission("Quyền ra cabin đã hết hiệu lực.");
+        }
+    }
+
+    private void exitMissionCabin(int generation, MissionFloor floor, String grantId) {
+        mElevatorMissionStep = ElevatorMissionStep.EXITING;
+        updateMissionStepUI(4, "Đang ra sảnh " + floor.label, floor.hall.name, false, "ĐANG RA SẢNH");
+        navigateMissionPoint(generation, floor.map, floor.hall, false, "DROPOFF", floor.id, grantId, () -> {
+            mElevatorMissionStep = ElevatorMissionStep.WAITING_RELEASE;
+            updateMissionStepUI(4, "Robot đã ra sảnh", "Chờ B24M xác nhận kết thúc lượt.", false, "ĐANG CHỜ XÁC NHẬN");
+            if (!elevatorMqtt.confirmExited()) failElevatorMission("Chưa báo được trạng thái đã ra cabin.");
+        });
+    }
+
+    private void completeElevatorRide(int generation, MissionFloor floor) {
+        if (mMissionReturning) {
+            mElevatorMissionStep = ElevatorMissionStep.RETURNING_HOME;
+            updateMissionStepUI(5, "Đang về điểm chờ", mMissionHomePoint.name, false, "ĐANG VỀ ĐIỂM CHỜ");
+            navigateMissionPoint(generation, floor.map, mMissionHomePoint, false, null, null, null, () -> {
+                mElevatorMissionStep = ElevatorMissionStep.COMPLETED;
+                updateMissionStepUI(5, "Đã hoàn thành nhiệm vụ", "Robot đã về " + mMissionHomePoint.name + ".",
+                        true, "HOÀN TẤT");
+            });
+        } else {
+            mElevatorMissionStep = ElevatorMissionStep.DELIVERING;
+            updateMissionStepUI(4, "Đang tới bàn giao món", mMissionDeliveryPoint.name, false, "ĐANG GIAO MÓN");
+            navigateMissionPoint(generation, floor.map, mMissionDeliveryPoint, false, null, null, null, () -> {
+                mElevatorMissionStep = ElevatorMissionStep.WAITING_CUSTOMER;
+                updateMissionStepUI(4, "Đã tới bàn " + mMissionDeliveryPoint.name,
+                        "Sau khi nhận món, bấm nút để robot gọi thang về điểm chờ.", true, "ĐÃ NHẬN MÓN");
+                TTSPlayer.playVietnameseText("Kính mời quý khách nhận món.", null);
+            });
+        }
     }
 
     private void onMissionActionButtonClicked() {
-        if (mElevatorMissionStep == ElevatorMissionStep.STEP_1_ARRIVED_HALL) {
-            // Advance to Step 2: Enter Cabin
-            mElevatorMissionStep = ElevatorMissionStep.STEP_2_ENTERING_CABIN;
-            updateMissionStepUI(2,
-                    "Robot đang tiến vào trong buồng thang máy: '" + mMissionCabinStation + "'...",
-                    "Vui lòng giữ cửa thang mở để robot đi vào an toàn.",
-                    false,
-                    "ĐANG TIẾN VÀO BUỒNG CABIN...");
-
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang tiến vào trong buồng thang máy.", null);
-            Log.i(TAG, "MultiFloorMission: Step 2 navigating to " + mMissionCabinStation);
-
-            navigateToElevatorPoint(mMissionSourceMap, mMissionCabinStation, new Runnable() {
-                @Override
-                public void run() {
-                    mElevatorMissionStep = ElevatorMissionStep.STEP_2_IN_CABIN;
-                    String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
-                    updateMissionStepUI(2,
-                            "Robot đã vào trong buồng cabin an toàn!",
-                            "Hãy bấm chọn " + targetFloor
-                                    + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
-                            true,
-                            "🏢 THANG ĐÃ ĐẾN " + targetFloor + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-                    TTSPlayer
-                            .playVietnameseText("Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang lên "
-                                    + targetFloor + ".", null);
-                    com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().confirmEntered();
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_IN_CABIN) {
-            // Advance to Step 3: Switch Map & Instant Relocalize
-            mElevatorMissionStep = ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING;
-            final String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
-            updateMissionStepUI(3,
-                    "Đang đổi sang bản đồ '" + mMissionTargetMap + "'...",
-                    "Hệ thống đang nạp bản đồ tầng đích và neo vị trí tức thì (ForceEstimate).",
-                    false,
-                    "ĐANG ĐỔI BẢN ĐỒ & KHÓA VỊ TRÍ...");
-
-            TTSPlayer.playVietnameseText(
-                    "Thang máy đã đến " + targetFloor + ". Đang đổi bản đồ và tự động định vị lại.", null);
-            Log.i(TAG, "MultiFloorMission: Step 3 switching map to " + mMissionTargetMap);
-
-            RobotMapManager.switchMap(mMissionTargetMap, new CommandListener() {
-                @Override
-                public void onResult(int result, String message) {
-                    mHandler.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            mCurrentMap = mMissionTargetMap;
-                            checkAndSyncCurrentMap(true);
-
-                            // Find TrongThangMay on target map
-                            JsonObject p = findBestElevatorPoint(mMissionTargetMap, true);
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, mMissionCabinStation);
-                            }
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay");
-                            }
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_T2");
-                            }
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_T1");
-                            }
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionTargetMap, "TrongThangMay_TG");
-                            }
-                            if (p != null) {
-                                float x = p.get("x").getAsFloat();
-                                float y = p.get("y").getAsFloat();
-                                float theta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
-                                String cabinLabel = p.has("name") ? p.get("name").getAsString() : "TrongThangMay";
-
-                                if (RobotPosePersistenceManager.getInstance() != null) {
-                                    RobotPosePersistenceManager.getInstance().applyPoseEstimate(x, y, theta, cabinLabel,
-                                            new RobotPosePersistenceManager.RelocalizeCallback() {
-                                                @Override
-                                                public void onResult(final boolean success, final String msg) {
-                                                    mHandler.post(new Runnable() {
-                                                        @Override
-                                                        public void run() {
-                                                            updateLocalizationBadge(true);
-                                                            updateMissionStepUI(3,
-                                                                    "Đã đổi sang " + targetFloor
-                                                                            + " & Khóa vị trí tức thì!",
-                                                                    "Cửa thang máy tầng đích đã mở, bấm nút bên dưới để robot bước ra sảnh.",
-                                                                    true,
-                                                                    "🚪 CỬA TẦNG ĐÍCH ĐÃ MỞ ➔ CHO ROBOT RA SẢNH");
-                                                            TTSPlayer.playVietnameseText("Đã đổi sang " + targetFloor
-                                                                    + " và định vị tức thì thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
-                                                                    null);
-                                                            com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().requestExiting();
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                    return;
-                                }
-                            }
-
-                            // Fallback if no cabin coords found
-                            updateLocalizationBadge(true);
-                            updateMissionStepUI(3,
-                                    "Đã đổi sang " + targetFloor + "!",
-                                    "Cửa thang máy tầng đích đã mở, bấm nút bên dưới để robot bước ra sảnh.",
-                                    true,
-                                    "🚪 CỬA TẦNG ĐÍCH ĐÃ MỞ ➔ CHO ROBOT RA SẢNH");
-                            TTSPlayer.playVietnameseText(
-                                    "Đã đổi sang " + targetFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
-                                    null);
-                        }
-                    }, 1200);
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING) {
-            // Lượt đi: Robot lăn bánh ra ngoài sảnh VÀ TỰ ĐỘNG TIẾP TỤC ĐẾN BÀN GIAO MÓN!
-            mElevatorMissionStep = ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE;
-            updateMissionStepUI(4,
-                    "Robot đang lăn bánh ra ngoài sảnh: '" + mMissionTargetHallStation + "'...",
-                    "Vui lòng quan sát robot ra khỏi cabin thang máy an toàn. Robot sẽ tự động tiếp tục đến bàn.",
-                    false,
-                    "ĐANG LĂN BÁNH RA NGOÀI SẢNH...");
-
-            TTSPlayer.playVietnameseText(
-                    "Cửa thang máy đã mở. Robot đang lăn bánh ra ngoài sảnh và tự động đi đến bàn giao món.", null);
-            Log.i(TAG, "MultiFloorMission: Step 4 navigating to hall " + mMissionTargetHallStation);
-
-            navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
-                @Override
-                public void run() {
-                    // KHI RA TỚI SẢNH: TỰ ĐỘNG ĐI GIAO MÓN LUÔN (BỎ BƯỚC BẤM NÚT DỪNG)!
-                    com.ainirobot.robotos.cloud.ElevatorMqttManager.getInstance().confirmExited();
-                    updateMissionStepUI(4,
-                            "Đã ra sảnh an toàn ➔ Đang tự động đến bàn: '" + mMissionTargetStation + "'...",
-                            "Robot đang tự động di chuyển đến bàn để giao món.",
-                            false,
-                            "ĐANG TỰ ĐỘNG DI CHUYỂN TỚI BÀN...");
-
-                    TTSPlayer.playVietnameseText("Robot đã ra ngoài sảnh an toàn. Đang tự động di chuyển đến bàn "
-                            + mMissionTargetStation + " để giao món.", null);
-                    Log.i(TAG, "MultiFloorMission: Auto-navigating from hall to target table " + mMissionTargetStation);
-
-                    navigateToElevatorPoint(mMissionTargetMap, mMissionTargetStation, new Runnable() {
-                        @Override
-                        public void run() {
-                            mElevatorMissionStep = ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE;
-                            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-                            updateMissionStepUI(4,
-                                    "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
-                                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ "
-                                            + sourceFloor + ".",
-                                    true,
-                                    "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
-                            TTSPlayer.playVietnameseText("Xin chào quý khách, món ăn đã được giao tới bàn "
-                                    + mMissionTargetStation + ". Kính mời quý khách nhận món!", null);
-                        }
-                    });
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
-            // Khách lấy món xong -> Dọn dẹp khay và tự động bắt đầu nhiệm vụ đi thang máy
-            // chiều về!
+        if (mElevatorMissionStep == ElevatorMissionStep.WAITING_CUSTOMER) {
             for (TraySlot slot : mTraySlots) {
                 slot.destination = "";
                 slot.targetMap = "";
@@ -6258,203 +6068,11 @@ public class DeliveryFragment extends Fragment {
             }
             mActiveTray = 1;
             refreshTrayShelvesUi();
-            startReturnTripFromTable();
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL) {
-            // Lượt về: Robot tiến vào buồng cabin
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN;
-            updateMissionStepUI(5,
-                    "Robot đang tiến vào trong buồng thang máy: '" + mMissionCabinStation + "'...",
-                    "Vui lòng giữ cửa thang mở để robot đi vào an toàn.",
-                    false,
-                    "ĐANG TIẾN VÀO BUỒNG CABIN...");
-
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang tiến vào trong buồng thang máy.", null);
-            Log.i(TAG, "MultiFloorMission Return: Entering cabin " + mMissionCabinStation);
-
-            navigateToElevatorPoint(mMissionTargetMap, mMissionCabinStation, new Runnable() {
-                @Override
-                public void run() {
-                    mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_IN_CABIN;
-                    String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-                    updateMissionStepUI(5,
-                            "Robot đã vào trong buồng cabin an toàn!",
-                            "Hãy bấm chọn " + sourceFloor
-                                    + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
-                            true,
-                            "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-                    TTSPlayer.playVietnameseText(
-                            "Robot đã an toàn trong buồng thang máy. Vui lòng điều khiển thang về " + sourceFloor + ".",
-                            null);
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN) {
-            // Lượt về: Đổi Map về tầng xuất phát & Khóa vị trí tức thì
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING;
-            final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-            updateMissionStepUI(5,
-                    "Đang đổi sang bản đồ '" + mMissionSourceMap + "'...",
-                    "Hệ thống đang nạp bản đồ tầng xuất phát và neo vị trí tức thì (ForceEstimate).",
-                    false,
-                    "ĐANG ĐỔI BẢN ĐỒ & KHÓA VỊ TRÍ...");
-
-            TTSPlayer.playVietnameseText("Thang máy đã về " + sourceFloor + ". Đang đổi bản đồ và tự động định vị lại.",
-                    null);
-            Log.i(TAG, "MultiFloorMission Return: Switching map to " + mMissionSourceMap);
-
-            RobotMapManager.switchMap(mMissionSourceMap, new CommandListener() {
-                @Override
-                public void onResult(int result, String message) {
-                    mHandler.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            mCurrentMap = mMissionSourceMap;
-                            checkAndSyncCurrentMap(true);
-
-                            JsonObject p = findBestElevatorPoint(mMissionSourceMap, true);
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionSourceMap, mMissionCabinStation);
-                            }
-                            if (p == null) {
-                                p = RobotMapManager.getPlaceByName(mMissionSourceMap, "TrongThangMay");
-                            }
-                            if (p != null) {
-                                float x = p.get("x").getAsFloat();
-                                float y = p.get("y").getAsFloat();
-                                float theta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
-                                String cabinLabel = p.has("name") ? p.get("name").getAsString() : "TrongThangMay";
-
-                                if (RobotPosePersistenceManager.getInstance() != null) {
-                                    RobotPosePersistenceManager.getInstance().applyPoseEstimate(x, y, theta, cabinLabel,
-                                            new RobotPosePersistenceManager.RelocalizeCallback() {
-                                                @Override
-                                                public void onResult(final boolean success, final String msg) {
-                                                    mHandler.post(new Runnable() {
-                                                        @Override
-                                                        public void run() {
-                                                            updateLocalizationBadge(true);
-                                                            updateMissionStepUI(5,
-                                                                    "Đã về " + sourceFloor + " & Khóa vị trí tức thì!",
-                                                                    "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
-                                                                    true,
-                                                                    "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
-                                                            TTSPlayer.playVietnameseText("Đã về " + sourceFloor
-                                                                    + " và định vị thành công. Cửa thang mở, vui lòng cho robot ra ngoài sảnh.",
-                                                                    null);
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                    return;
-                                }
-                            }
-
-                            updateLocalizationBadge(true);
-                            updateMissionStepUI(5,
-                                    "Đã về " + sourceFloor + "!",
-                                    "Cửa thang máy đã mở, bấm nút bên dưới để robot bước ra sảnh và tự động về điểm chờ.",
-                                    true,
-                                    "🚪 CỬA THANG ĐÃ MỞ ➔ RA SẢNH & VỀ ĐIỂM CHỜ");
-                            TTSPlayer.playVietnameseText(
-                                    "Đã về " + sourceFloor + ". Cửa thang mở, vui lòng cho robot ra ngoài sảnh.", null);
-                        }
-                    }, 1200);
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING) {
-            // Lượt về: Lăn bánh ra sảnh xuất phát VÀ TỰ ĐỘNG CHẠY TIẾP VỀ STAND-BY POINT!
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME;
-            final String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-            final String homeStation = findStandbyStationForMap(mMissionSourceMap);
-
-            updateMissionStepUI(5,
-                    "Robot đang lăn bánh ra ngoài sảnh: '" + mMissionSourceHallStation + "'...",
-                    "Quan sát robot ra khỏi cabin an toàn. Robot sẽ tự động chạy tiếp về điểm chờ '" + homeStation
-                            + "'.",
-                    false,
-                    "ĐANG LĂN BÁNH RA SẢNH...");
-
-            TTSPlayer.playVietnameseText("Cửa thang máy đã mở. Robot đang lăn bánh ra sảnh và tự động trở về điểm chờ.",
-                    null);
-            Log.i(TAG, "MultiFloorMission Return: Exiting to source hall " + mMissionSourceHallStation);
-
-            navigateToElevatorPoint(mMissionSourceMap, mMissionSourceHallStation, new Runnable() {
-                @Override
-                public void run() {
-                    // RA TỚI SẢNH: TỰ ĐỘNG CHẠY TIẾP VỀ STAND-BY POINT LUÔN!
-                    updateMissionStepUI(5,
-                            "Đã ra sảnh an toàn ➔ Đang tự động về điểm chờ: '" + homeStation + "'...",
-                            "Robot đang tự động di chuyển về vị trí điểm chờ ban đầu.",
-                            false,
-                            "ĐANG VỀ ĐIỂM CHỜ: " + homeStation);
-
-                    TTSPlayer.playVietnameseText(
-                            "Robot đã ra sảnh an toàn. Đang tự động trở về điểm chờ " + homeStation + ".", null);
-                    Log.i(TAG, "MultiFloorMission Return: Navigating to standby home " + homeStation);
-
-                    navigateToElevatorPoint(mMissionSourceMap, homeStation, new Runnable() {
-                        @Override
-                        public void run() {
-                            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
-                            updateMissionStepUI(5,
-                                    "🎉 HOÀN THÀNH XUẤT SẮC!",
-                                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + homeStation
-                                            + "' an toàn!",
-                                    true,
-                                    "🎉 HOÀN TẤT & ĐÓNG");
-                            TTSPlayer.playVietnameseText("Nhiệm vụ hoàn thành xuất sắc! Robot đã trở về điểm chờ "
-                                    + homeStation + " an toàn. Sẵn sàng phục vụ!", null);
-                        }
-                    });
-                }
-            });
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED) {
-            // Close mission dialog
-            if (mElevatorMissionDialog != null) {
-                try {
-                    mElevatorMissionDialog.dismiss();
-                } catch (Throwable ignored) {
-                }
-                mElevatorMissionDialog = null;
-            }
-            mElevatorMissionStep = ElevatorMissionStep.IDLE;
-            Toast.makeText(getContext(), "🎉 Nhiệm vụ đi thang máy liên tầng đã hoàn thành xuất sắc!",
-                    Toast.LENGTH_LONG).show();
+            startElevatorRide(true);
+        } else if (mElevatorMissionStep == ElevatorMissionStep.COMPLETED
+                || mElevatorMissionStep == ElevatorMissionStep.STOPPED) {
+            closeElevatorMission();
         }
-    }
-
-    private void startReturnTripFromTable() {
-        mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL;
-        String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-        String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
-        String homeStation = findStandbyStationForMap(mMissionSourceMap);
-
-        if (mMissionTvRoute != null) {
-            mMissionTvRoute.setText("Lộ trình về: " + targetFloor + " ➔ " + sourceFloor + " (" + homeStation + ")");
-        }
-
-        updateMissionStepUI(5,
-                "Đang di chuyển ra sảnh chờ thang máy tầng " + targetFloor + "...",
-                "Robot đang di chuyển ra sảnh thang máy để đi thang về lại " + sourceFloor + ".",
-                false,
-                "ĐANG DI CHUYỂN RA SẢNH THANG...");
-
-        TTSPlayer.playVietnameseText(
-                "Cảm ơn quý khách. Robot đang di chuyển ra sảnh thang máy để trở về " + sourceFloor + ".", null);
-        Log.i(TAG, "MultiFloorMission Return: Going to hall " + mMissionTargetHallStation + " on " + mMissionTargetMap);
-
-        navigateToElevatorPoint(mMissionTargetMap, mMissionTargetHallStation, new Runnable() {
-            @Override
-            public void run() {
-                mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL;
-                updateMissionStepUI(5,
-                        "Đã tới sảnh chờ thang máy!",
-                        "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
-                        true,
-                        "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-                TTSPlayer.playVietnameseText("Đã tới sảnh thang máy. Vui lòng mở cửa buồng thang để robot vào trong.",
-                        null);
-            }
-        });
     }
 
     private String findStandbyStationForMap(String mapName) {
@@ -6502,77 +6120,11 @@ public class DeliveryFragment extends Fragment {
         return "Stand-by Point";
     }
 
-    private void onMissionSkipButtonClicked() {
-        if (mElevatorMissionStep == ElevatorMissionStep.STEP_1_GOING_TO_HALL) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_1_ARRIVED_HALL;
-            updateMissionStepUI(1,
-                    "Đã tới sảnh chờ thang máy!",
-                    "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
-                    true,
-                    "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-            TTSPlayer.playVietnameseText("Đã chuyển sang bước tiếp theo. Vui lòng mở cửa buồng thang.", null);
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_2_ENTERING_CABIN) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_2_IN_CABIN;
-            String targetFloor = getFriendlyFloorLabel(mMissionTargetMap);
-            updateMissionStepUI(2,
-                    "Robot đã vào trong buồng cabin an toàn!",
-                    "Hãy bấm chọn " + targetFloor
-                            + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
-                    true,
-                    "🏢 THANG ĐÃ ĐẾN " + targetFloor + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-            TTSPlayer.playVietnameseText(
-                    "Robot đã ở trong buồng cabin. Vui lòng điều khiển thang lên " + targetFloor + ".", null);
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_3_SWITCHING_MAP_AND_RELOCALIZING ||
-                mElevatorMissionStep == ElevatorMissionStep.STEP_4_EXITING_AND_GOING_TO_TABLE) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE;
-            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-            updateMissionStepUI(4,
-                    "🎉 ĐÃ TỚI BÀN '" + mMissionTargetStation + "' - KÍNH MỜI NHẬN MÓN!",
-                    "Kính mời quý khách nhận món trên khay. Sau khi lấy món, bấm nút bên dưới để robot tự động về điểm chờ "
-                            + sourceFloor + ".",
-                    true,
-                    "✅ ĐÃ LẤY MÓN ➔ VỀ LẠI " + sourceFloor.toUpperCase());
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_4_DELIVERING_AT_TABLE) {
-            startReturnTripFromTable();
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL;
-            updateMissionStepUI(5,
-                    "Đã tới sảnh chờ thang máy!",
-                    "Mở cửa buồng thang máy và bấm nút bên dưới để robot tiến vào cabin.",
-                    true,
-                    "🛗 CỬA THANG ĐÃ MỞ ➔ CHO ROBOT VÀO CABIN");
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_IN_CABIN;
-            String sourceFloor = getFriendlyFloorLabel(mMissionSourceMap);
-            updateMissionStepUI(5,
-                    "Robot đã vào trong buồng cabin an toàn!",
-                    "Hãy bấm chọn " + sourceFloor
-                            + " trên bảng điều khiển thang máy. Khi thang tới tầng, bấm nút bên dưới.",
-                    true,
-                    "🏢 THANG ĐÃ VỀ " + sourceFloor.toUpperCase() + " ➔ ĐỔI MAP & ĐỊNH VỊ");
-        } else if (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
-                mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME) {
-            mElevatorMissionStep = ElevatorMissionStep.STEP_RETURN_COMPLETED;
-            String home = findStandbyStationForMap(mMissionSourceMap);
-            updateMissionStepUI(5,
-                    "🎉 HOÀN THÀNH XUẤT SẮC!",
-                    "Robot đã hoàn thành giao hàng liên tầng và trở về điểm chờ '" + home + "' an toàn!",
-                    true,
-                    "🎉 HOÀN TẤT & ĐÓNG");
-        }
-    }
-
     private void updateMissionStepUI(int stepIndex, String title, String detail, boolean actionEnabled,
             String actionText) {
+        if (mMissionReturning) stepIndex = 5;
         if (mMissionTvStepBadge != null) {
-            boolean isReturn = (mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_GOING_TO_HALL ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ARRIVED_HALL ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_ENTERING_CABIN ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_IN_CABIN ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_SWITCHING_MAP_AND_RELOCALIZING ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_EXITING_AND_GOING_HOME ||
-                    mElevatorMissionStep == ElevatorMissionStep.STEP_RETURN_COMPLETED);
-            if (isReturn) {
+            if (mMissionReturning) {
                 mMissionTvStepBadge.setText("LƯỢT VỀ (BƯỚC 5)");
             } else {
                 mMissionTvStepBadge.setText("BƯỚC " + stepIndex + "/5");
@@ -6613,252 +6165,6 @@ public class DeliveryFragment extends Fragment {
             pill.setBackgroundResource(R.drawable.bg_station_glass_button);
             pill.setTextColor(Color.parseColor("#94A3B8"));
             pill.setTypeface(null, Typeface.NORMAL);
-        }
-    }
-
-    private void abortElevatorMission() {
-        try {
-            if (RobotApi.getInstance().isApiConnectedService()) {
-                RobotApi.getInstance().stopNavigation(0);
-            }
-        } catch (Throwable ignored) {
-        }
-
-        TTSPlayer.playVietnameseText("Đã hủy nhiệm vụ đi thang máy.", null);
-        mElevatorMissionStep = ElevatorMissionStep.IDLE;
-        if (mElevatorMissionDialog != null) {
-            try {
-                mElevatorMissionDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-            mElevatorMissionDialog = null;
-        }
-        Toast.makeText(getContext(), "🛑 Đã hủy nhiệm vụ liên tầng!", Toast.LENGTH_SHORT).show();
-    }
-
-    private void navigateToElevatorPoint(final String mapName, final String destName, final Runnable onArrival) {
-        try {
-            if (!RobotApi.getInstance().isApiConnectedService()) {
-                Toast.makeText(getContext(), "CoreService chưa kết nối!", Toast.LENGTH_SHORT).show();
-                return;
-            }
-
-            final String activeMap = !TextUtils.isEmpty(mapName) ? mapName : mCurrentMap;
-            final boolean isCabin = destName.toLowerCase().contains("trong")
-                    || destName.toLowerCase().contains("cabin");
-            final boolean isHall = !isCabin && (destName.toLowerCase().contains("cho")
-                    || destName.toLowerCase().contains("sanh") || destName.toLowerCase().contains("thang"));
-            final boolean isElevatorTarget = isCabin || isHall;
-
-            // 1. Direct name lookup first (ensures exact ChoThangMay or TrongThangMay
-            // coordinates are used)
-            JsonObject p = RobotMapManager.getPlaceByName(activeMap, destName);
-
-            // 2. Strict elevator search only if not found by exact name
-            if (p == null && isElevatorTarget) {
-                p = findBestElevatorPoint(activeMap, isCabin);
-            }
-
-            // 3. Fallback to live CoreService places directly
-            if (p == null && RobotApi.getInstance().isApiConnectedService()) {
-                try {
-                    List<com.ainirobot.coreservice.client.actionbean.Pose> livePlaces = RobotApi.getInstance()
-                            .getPlaceList();
-                    if (livePlaces != null && !livePlaces.isEmpty()) {
-                        String cTarget = RobotMapManager.canonicalize(destName);
-                        for (com.ainirobot.coreservice.client.actionbean.Pose lp : livePlaces) {
-                            if (lp == null || TextUtils.isEmpty(lp.getName()))
-                                continue;
-                            String cLp = RobotMapManager.canonicalize(lp.getName());
-                            boolean matches = cLp.equals(cTarget) || cLp.contains(cTarget) || cTarget.contains(cLp);
-                            if (!matches && isElevatorTarget) {
-                                if (isCabin) {
-                                    matches = cLp.contains("trongthang") || cLp.contains("cabin")
-                                            || cLp.contains("buongthang")
-                                            || (cLp.contains("trong") && cLp.contains("thang"))
-                                            || cLp.contains("trongtm")
-                                            || cLp.contains("diemtrong");
-                                } else {
-                                    matches = cLp.contains("chothang") || cLp.contains("sanhthang")
-                                            || (cLp.contains("cho") && cLp.contains("thang")) || cLp.contains("chotm")
-                                            || cLp.contains("sanhcho") || cLp.contains("diemcho");
-                                }
-                            }
-                            if (matches) {
-                                p = new JsonObject();
-                                p.addProperty("name", lp.getName());
-                                p.addProperty("x", Math.round(lp.getX() * 100.0) / 100.0);
-                                p.addProperty("y", Math.round(lp.getY() * 100.0) / 100.0);
-                                p.addProperty("theta", Math.round(lp.getTheta() * 100.0) / 100.0);
-                                Log.i(TAG, "Found target '" + destName + "' from CoreService live poses: "
-                                        + lp.getName() + " -> (" + lp.getX() + ", " + lp.getY() + ")");
-                                break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (p == null && isCabin) {
-                p = RobotMapManager.getUniversalCabinPoint();
-                if (p != null) {
-                    Log.i(TAG,
-                            "navigateToElevatorPoint: Adopted universal cabin point for map '" + activeMap + "': " + p);
-                }
-            }
-
-            if (p == null) {
-                Log.w(TAG, "navigateToElevatorPoint: Point '" + destName + "' not found on map '" + activeMap + "'!");
-                try {
-                    JsonObject md = RobotMapManager.buildMapDataJson(activeMap);
-                    if (md != null && md.has("places")) {
-                        Log.w(TAG,
-                                "Available places on '" + activeMap + "': " + md.getAsJsonArray("places").toString());
-                    }
-                } catch (Throwable ignored) {
-                }
-                mHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        Toast.makeText(getContext(),
-                                "⚠️ Không tìm thấy điểm '" + destName + "' trên map '" + activeMap
-                                        + "'. Vui lòng kiểm tra lại điểm hoặc bấm '⏩ BỎ QUA BƯỚC NÀY'.",
-                                Toast.LENGTH_LONG).show();
-                    }
-                });
-                return;
-            }
-
-            final String actualDest = p.has("name") ? p.get("name").getAsString() : destName;
-            final Float posX = p.has("x") ? p.get("x").getAsFloat() : null;
-            final Float posY = p.has("y") ? p.get("y").getAsFloat() : null;
-            final Float posTheta = p.has("theta") ? p.get("theta").getAsFloat() : 0.0f;
-
-            Log.i(TAG, "navigateToElevatorPoint: Navigating to '" + actualDest + "' on map '" + activeMap
-                    + "' -> coords=(" + posX + ", " + posY + "), isCabin=" + isCabin + ", isHall=" + isHall);
-
-            // 1. Proximity check bằng tọa độ SLAM thực tế thời gian thực (chỉ hợp lệ khi
-            // robot ĐANG ĐƯỢC ĐỊNH VỊ)
-            try {
-                if (RobotApi.getInstance().isApiConnectedService() && RobotApi.getInstance().isRobotEstimate()) {
-                    com.ainirobot.coreservice.client.actionbean.Pose livePose = RobotApi.getInstance().getCurrentPose();
-                    if (livePose != null && posX != null && posY != null) {
-                        boolean isNonZero = Math.abs(livePose.getX()) > 0.05 || Math.abs(livePose.getY()) > 0.05;
-                        if (isNonZero) {
-                            double dist = Math.hypot(livePose.getX() - posX, livePose.getY() - posY);
-                            double arrivalDist = isCabin ? 0.35 : 0.70;
-                            if (dist < arrivalDist) {
-                                Log.i(TAG, "navigateToElevatorPoint: Robot đã ở sát vị trí thực tế " + actualDest
-                                        + " (dist=" + dist + "m < " + arrivalDist + "m). Hoàn tất bước!");
-                                mHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        Toast.makeText(getContext(), "✅ Robot đã ở sát điểm '" + actualDest + "' ("
-                                                + String.format(Locale.US, "%.2f", dist) + "m). Chuyển bước tiếp!",
-                                                Toast.LENGTH_SHORT).show();
-                                        if (onArrival != null)
-                                            onArrival.run();
-                                    }
-                                });
-                                return;
-                            }
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
-
-            // 2. Dừng điều hướng cũ và BẢO ĐẢM RADAR LIDAR ĐANG HOẠT ĐỘNG (TUYỆT ĐỐI KHÔNG
-            // TẮT RADAR)
-            try {
-                RobotApi.getInstance().stopNavigation(0);
-            } catch (Throwable ignored) {
-            }
-            try {
-                RobotApi.getInstance().updateRadarStatus(0, true, null);
-            } catch (Throwable ignored) {
-            }
-
-            final float spd = (mSpeedFast > 0.1f) ? mSpeedFast : 0.6f;
-
-            // 3. ĐỐI VỚI TRONG BUỒNG THANG (isCabin = true): Dùng Pose Navigation với khe
-            // hẹp (obsDist=0.25m, safeDistance=1) để vào lọt cửa thang!
-            if (isCabin && posX != null && posY != null) {
-                mHandler.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        startPoseNavigation(actualDest, posX, posY, posTheta, true, onArrival);
-                    }
-                }, 150);
-                return;
-            }
-
-            // 4. ĐỐI VỚI ĐIỂM CHỜ SẢNH (ChoThangMay) VÀ BÀN GIAO MÓN: Ưu tiên điều hướng
-            // tên điểm chuẩn RobotOS (tránh bẫy khe hẹp)
-            Log.i(TAG, "navigateToElevatorPoint: Using standard station navigation to '" + actualDest + "' (speed="
-                    + spd + ")...");
-            int ret = RobotApi.getInstance().startNavigation(0, actualDest, 1.0, (double) spd, 90 * 1000,
-                    new ActionListener() {
-                        @Override
-                        public void onResult(int status, String responseString) throws RemoteException {
-                            Log.i(TAG,
-                                    "startNavigation (" + actualDest + ") onResult: " + status + ", " + responseString);
-                            boolean isSuccess = (status == Definition.RESULT_OK
-                                    && "true".equalsIgnoreCase(responseString))
-                                    || "succeed".equalsIgnoreCase(responseString);
-                            if (isSuccess) {
-                                mHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (onArrival != null)
-                                            onArrival.run();
-                                    }
-                                });
-                            } else {
-                                Log.w(TAG, "startNavigation by name to " + actualDest + " failed: status=" + status
-                                        + ", resp=" + responseString + ". Trying pose fallback...");
-                                if (posX != null && posY != null) {
-                                    startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
-                                } else {
-                                    handleNavFailed(actualDest, responseString);
-                                }
-                            }
-                        }
-
-                        @Override
-                        public void onError(int errorCode, String errorString) throws RemoteException {
-                            Log.e(TAG, "startNavigation (" + actualDest + ") onError: " + errorCode + ", " + errorString
-                                    + ". Trying pose fallback...");
-                            if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113) {
-                                Log.i(TAG, "startNavigation already in destination (-113) to " + actualDest);
-                                mHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (onArrival != null)
-                                            onArrival.run();
-                                    }
-                                });
-                                return;
-                            }
-                            if (posX != null && posY != null) {
-                                startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
-                            } else {
-                                handleNavFailed(actualDest, errorString);
-                            }
-                        }
-
-                        @Override
-                        public void onStatusUpdate(int status, String data) throws RemoteException {
-                        }
-                    });
-
-            if (ret < 0 && posX != null && posY != null) {
-                startPoseNavigation(actualDest, posX, posY, posTheta, false, onArrival);
-            }
-
-        } catch (Throwable t) {
-            Log.e(TAG, "navigateToElevatorPoint error: " + t.getMessage(), t);
         }
     }
 
@@ -7029,19 +6335,247 @@ public class DeliveryFragment extends Fragment {
         });
     }
 
+    private static boolean missionMapMatches(String expected, String actual) {
+        return !TextUtils.isEmpty(expected) && !TextUtils.isEmpty(actual)
+                && RobotMapManager.normalizeMapName(expected).equalsIgnoreCase(RobotMapManager.normalizeMapName(actual));
+    }
+
+    private boolean isCurrentMission(int generation) {
+        return generation == mElevatorMissionGeneration && isResumed() && mElevatorMissionDialog != null;
+    }
+
+    private boolean isCurrentMission(int generation, ElevatorMissionStep step) {
+        return isCurrentMission(generation) && mElevatorMissionStep == step;
+    }
+
+    private boolean missionRobotReady() {
+        try {
+            RobotApi robot = RobotApi.getInstance();
+            return !mIsEmergencyStopped && robot.isApiConnectedService() && robot.isRobotEstimate();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean missionAtPoint(MissionPoint point) {
+        try {
+            if (!missionRobotReady()) return false;
+            Pose actual = RobotApi.getInstance().getCurrentPose();
+            return actual != null && Math.hypot(actual.getX() - point.x, actual.getY() - point.y) <= MISSION_ARRIVAL_METERS;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void confirmMissionMap(int generation, ElevatorMissionStep step, String map, Runnable confirmed) {
+        boolean[] finished = {false};
+        CommandListener listener = new CommandListener() {
+            private void finish(String actual) {
+                mHandler.post(() -> {
+                    if (finished[0] || !isCurrentMission(generation, step)) return;
+                    finished[0] = true;
+                    if (missionMapMatches(map, actual)) confirmed.run();
+                    else failElevatorMission("RobotOS chưa xác nhận bản đồ " + map + ".");
+                });
+            }
+
+            @Override
+            public void onResult(int status, String response) {
+                String actual = null;
+                if (status == Definition.RESULT_OK && response != null) {
+                    try {
+                        actual = response.trim().startsWith("{")
+                                ? new org.json.JSONObject(response).optString("mapName") : response.trim();
+                    } catch (org.json.JSONException ignored) {
+                    }
+                }
+                finish(actual);
+            }
+
+            @Override
+            public void onResult(int status, String response, String extra) {
+                onResult(status, response);
+            }
+
+            @Override
+            public void onError(int errorCode, String errorString) {
+                finish(null);
+            }
+
+            @Override
+            public void onError(int errorCode, String errorString, String extra) {
+                finish(null);
+            }
+        };
+        mHandler.postDelayed(() -> {
+            if (finished[0] || !isCurrentMission(generation, step)) return;
+            finished[0] = true;
+            failElevatorMission("RobotOS chưa phản hồi bản đồ hiện tại.");
+        }, 5000);
+        try {
+            RobotApi robot = RobotApi.getInstance();
+            if (!robot.isApiConnectedService()) {
+                failElevatorMission("RobotOS đã mất kết nối.");
+                return;
+            }
+            if (robot.getMapName(0, listener) < 0) failElevatorMission("RobotOS từ chối truy vấn bản đồ.");
+        } catch (Exception e) {
+            failElevatorMission("Không đọc được bản đồ hiện tại từ RobotOS.");
+        }
+    }
+
+    private void navigateMissionPoint(int generation, String map, MissionPoint point, boolean cabin, String phase,
+            String floor, String grant, Runnable arrived) {
+        ElevatorMissionStep step = mElevatorMissionStep;
+        confirmMissionMap(generation, step, map, () -> {
+            RobotApi robot = RobotApi.getInstance();
+            boolean[] finished = {false};
+            ActionListener listener = new ActionListener() {
+                private void result(boolean success) {
+                    mHandler.post(() -> {
+                        if (finished[0] || !isCurrentMission(generation, step)) return;
+                        finished[0] = true;
+                        if (!success) {
+                            failElevatorMission("RobotOS không đi được tới " + point.name + ".");
+                            return;
+                        }
+                        confirmMissionMap(generation, step, map, () -> {
+                            if (missionAtPoint(point)) arrived.run();
+                            else failElevatorMission("Vị trí robot chưa tới điểm " + point.name + ".");
+                        });
+                    });
+                }
+
+                @Override
+                public void onResult(int status, String response) {
+                    result(status == Definition.RESULT_OK
+                            && ("true".equalsIgnoreCase(response) || "succeed".equalsIgnoreCase(response)));
+                }
+
+                @Override
+                public void onResult(int status, String response, String extra) {
+                    onResult(status, response);
+                }
+
+                @Override
+                public void onError(int errorCode, String message) {
+                    result(errorCode == Definition.ERROR_IN_DESTINATION);
+                }
+
+                @Override
+                public void onError(int errorCode, String message, String extra) {
+                    onError(errorCode, message);
+                }
+            };
+            try {
+                if (!missionRobotReady()) {
+                    failElevatorMission("Robot bị dừng hoặc chưa định vị được.");
+                    return;
+                }
+                robot.updateRadarStatus(0, true, null);
+
+                int accepted;
+                if (cabin) {
+                    Pose target = new Pose(point.x, point.y, point.theta, point.name);
+                    target.setNoDirectionalParking(true);
+                    target.setSafeDistance(1);
+                    if (!elevatorMqtt.beginCrossing(phase, floor, grant)) {
+                        failElevatorMission("Quyền qua cửa cabin đã hết hiệu lực.");
+                        return;
+                    }
+                    accepted = robot.startNavigation(0, target, MISSION_ARRIVAL_METERS, 0.25, 0.0,
+                            MISSION_NAVIGATION_TIMEOUT_MS, listener);
+                } else {
+                    if (phase != null && !elevatorMqtt.beginCrossing(phase, floor, grant)) {
+                        failElevatorMission("Quyền qua cửa cabin đã hết hiệu lực.");
+                        return;
+                    }
+                    double speed = mSpeedFast > 0.1f ? mSpeedFast : 0.6f;
+                    accepted = robot.startNavigation(0, point.name, MISSION_ARRIVAL_METERS, speed,
+                            MISSION_NAVIGATION_TIMEOUT_MS, listener);
+                }
+                if (accepted < 0) {
+                    failElevatorMission("RobotOS từ chối điều hướng tới " + point.name + ".");
+                    return;
+                }
+            } catch (Exception e) {
+                failElevatorMission("Không gửi được lệnh điều hướng tới RobotOS.");
+                return;
+            }
+            mHandler.postDelayed(() -> {
+                if (!finished[0] && isCurrentMission(generation, step)) {
+                    failElevatorMission("RobotOS chưa xác nhận kết thúc điều hướng tới " + point.name + ".");
+                }
+            }, MISSION_NAVIGATION_TIMEOUT_MS + 5000);
+        });
+    }
+
+    private static String missionDoorLabel(String door) {
+        if ("OPEN".equals(door)) return "mở";
+        if ("CLOSED".equals(door)) return "đóng";
+        if ("OPENING".equals(door)) return "đang mở";
+        if ("CLOSING".equals(door)) return "đang đóng";
+        return "chưa rõ";
+    }
+
+    private void showMissionNotice(String text) {
+        Context context = getContext();
+        if (context != null) Toast.makeText(context, text, Toast.LENGTH_LONG).show();
+    }
+
+    private boolean elevatorMissionRunning() {
+        return mElevatorMissionStep != ElevatorMissionStep.IDLE && mElevatorMissionStep != ElevatorMissionStep.STOPPED
+                && mElevatorMissionStep != ElevatorMissionStep.COMPLETED;
+    }
+
+    private void abortElevatorMission() {
+        if (elevatorMissionRunning()) failElevatorMission("Người dùng đã hủy nhiệm vụ liên tầng.");
+        else closeElevatorMission();
+    }
+
+    private void failElevatorMission(String reason) {
+        if (!elevatorMissionRunning()) return;
+        mElevatorMissionGeneration++;
+        elevatorMqtt.setListener(null);
+        if (mMissionTripActive) elevatorMqtt.abandonTrip();
+        mMissionTripActive = false;
+        try {
+            RobotApi robot = RobotApi.getInstance();
+            if (robot.isApiConnectedService()) {
+                robot.stopNavigation(0);
+                robot.stopMove(0, null);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to request navigation stop", e);
+        }
+        mElevatorMissionStep = ElevatorMissionStep.STOPPED;
+        updateMissionStepUI(4, "Nhiệm vụ liên tầng bị gián đoạn",
+                reason + " Kiểm tra vị trí robot và trạng thái cabin trước khi chạy lại.", true, "ĐÓNG");
+    }
+
+    private void closeElevatorMission() {
+        mElevatorMissionGeneration++;
+        mElevatorMissionStep = ElevatorMissionStep.IDLE;
+        if (mElevatorMissionDialog != null) {
+            mElevatorMissionDialog.dismiss();
+            mElevatorMissionDialog = null;
+        }
+    }
+
+    @Override
+    public void onStop() {
+        if (elevatorMissionRunning()) failElevatorMission("Màn hình điều khiển robot đã đóng.");
+        super.onStop();
+    }
+
     @Override
     public void onDestroyView() {
+        if (elevatorMissionRunning()) failElevatorMission("Màn hình điều khiển robot đã đóng.");
+        closeElevatorMission();
         super.onDestroyView();
         if (mCloudStatusListener != null) {
             com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().removeListener(mCloudStatusListener);
             mCloudStatusListener = null;
-        }
-        if (mElevatorMissionDialog != null) {
-            try {
-                mElevatorMissionDialog.dismiss();
-            } catch (Throwable ignored) {
-            }
-            mElevatorMissionDialog = null;
         }
         RobotMapManager.removeOnMapPlacesChangedListener(mMapPlacesListener);
         if (mBatteryReceiver != null) {

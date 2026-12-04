@@ -21,6 +21,11 @@ import org.java_websocket.client.WebSocketClient;
 import org.java_websocket.handshake.ServerHandshake;
 
 import java.net.URI;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -52,7 +57,8 @@ public class CloudRobotManager {
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private final Gson mGson = new Gson();
 
-    private WebSocketClient mWebSocketClient;
+    private volatile WebSocketClient mWebSocketClient;
+    private volatile WebSocketClient mRegisteredSocket;
     private final AtomicBoolean mIsConnecting = new AtomicBoolean(false);
     private boolean mIsConnected = false;
     private String mPendingPairCode = null;
@@ -163,7 +169,7 @@ public class CloudRobotManager {
 
                 @Override
                 public void onMessage(String message) {
-                    handleIncomingCloudMessage(message);
+                    handleIncomingCloudMessage(this, message);
                 }
 
                 @Override
@@ -206,6 +212,7 @@ public class CloudRobotManager {
 
     public synchronized void disconnect() {
         mMainHandler.removeCallbacks(mReconnectRunnable);
+        mRegisteredSocket = null;
         if (mWebSocketClient != null) {
             try {
                 mWebSocketClient.close();
@@ -741,7 +748,8 @@ public class CloudRobotManager {
         }).start();
     }
 
-    private void handleIncomingCloudMessage(String jsonString) {
+    private void handleIncomingCloudMessage(WebSocketClient source, String jsonString) {
+        if (source != mWebSocketClient) return;
         try {
             JsonObject json = new JsonParser().parse(jsonString).getAsJsonObject();
             if (!json.has("type")) return;
@@ -762,6 +770,7 @@ public class CloudRobotManager {
                     String message = json.has("message") ? json.get("message").getAsString() : "Ghép nối thành công!";
 
                     savePairingInfo(robotId, deviceToken, orgId, orgName, siteId, siteName);
+                    mRegisteredSocket = source;
                     postPairingResult(true, message);
                     postConnectionState(true, "Đã ghép nối & kết nối Cloud thành công");
                     mMainHandler.postDelayed(() -> {
@@ -781,6 +790,9 @@ public class CloudRobotManager {
 
                 case "REGISTER_SUCCESS": {
                     mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+                    if (getRobotId().equalsIgnoreCase(stringValue(json, "robotId"))) {
+                        mRegisteredSocket = source;
+                    }
                     String message = json.has("message") ? json.get("message").getAsString() : "Xác thực phiên thành công";
                     postConnectionState(true, message);
                     if (mPendingPairCallback != null) {
@@ -795,6 +807,7 @@ public class CloudRobotManager {
 
                 case "REGISTER_FAILED": {
                     mMainHandler.removeCallbacks(mPairTimeoutRunnable);
+                    mRegisteredSocket = null;
                     Log.w(TAG, "Cloud session registration failed. Device token may be invalid.");
                     postConnectionState(false, "Phiên đăng ký bị từ chối");
                     if (mPendingPairCallback != null) {
@@ -855,24 +868,13 @@ public class CloudRobotManager {
                         } else if (cUpper.equals("STOP_LIVE_CAMERA")) {
                             LiveCameraStreamer.getInstance().stop();
                         } else if (cUpper.equals("ELEVATOR_MQTT_CONFIG")) {
-                            ElevatorMqttManager.getInstance().applyConfigJson(parameter);
+                            applyElevatorMqttConfig(source, parameter);
+                            return;
                         } else if (cUpper.equals("ELEVATOR_FLOOR_CONFIG")) {
-                            try {
-                                com.google.gson.JsonArray arr = new JsonParser().parse(parameter).getAsJsonArray();
-                                java.util.List<RobotMapManager.FloorItem> floorList = new java.util.ArrayList<>();
-                                for (int i = 0; i < arr.size(); i++) {
-                                    JsonObject fo = arr.get(i).getAsJsonObject();
-                                    String fid = fo.has("floorId") ? fo.get("floorId").getAsString() : "1";
-                                    String flabel = fo.has("floorLabel") ? fo.get("floorLabel").getAsString() : ("Tầng " + fid);
-                                    String fmap = fo.has("mapName") ? fo.get("mapName").getAsString() : "";
-                                    String fin = fo.has("insideCabinPoint") ? fo.get("insideCabinPoint").getAsString() : "TrongThangMay";
-                                    String fout = fo.has("outsideWaitingPoint") ? fo.get("outsideWaitingPoint").getAsString() : "ChoThangMay";
-                                    floorList.add(new RobotMapManager.FloorItem(fid, flabel, fmap, fin, fout));
-                                }
-                                if (!floorList.isEmpty()) {
-                                    RobotMapManager.saveFloorConfigs(floorList);
-                                }
-                            } catch (Throwable ignored) {}
+                            if (source == mRegisteredSocket && applyElevatorFloorConfig(parameter)) {
+                                postCommandReceived(command, "");
+                            }
+                            return;
                         }
                     }
                     postCommandReceived(command, parameter);
@@ -889,6 +891,67 @@ public class CloudRobotManager {
         }
     }
 
+    private synchronized void applyElevatorMqttConfig(WebSocketClient source, String parameter) {
+        if (source != mWebSocketClient || source != mRegisteredSocket || !isPaired() || !isCloudEnabled()) {
+            return;
+        }
+        try {
+            JsonObject config = new JsonParser().parse(parameter).getAsJsonObject();
+            String robotId = getRobotId().trim().toLowerCase(Locale.ROOT)
+                    .replaceAll("[ .:]", "-").replaceAll("[^a-z0-9_-]", "").replaceAll("^[-_]+|[-_]+$", "");
+            robotId = robotId.substring(0, Math.min(64, robotId.length()));
+            if (!robotId.isEmpty() && robotId.equals(stringValue(config, "robotId"))) {
+                ElevatorMqttManager.getInstance().applyConfigJson(parameter);
+            } else {
+                Log.w(TAG, "Ignored elevator MQTT binding for a different robot");
+            }
+        } catch (RuntimeException ignored) {
+            Log.w(TAG, "Invalid elevator MQTT binding");
+        }
+    }
+
+    private boolean applyElevatorFloorConfig(String parameter) {
+        try {
+            JsonArray floors = new JsonParser().parse(parameter).getAsJsonArray();
+            List<RobotMapManager.FloorItem> previousFloors = RobotMapManager.getFloorConfigs();
+            List<RobotMapManager.FloorItem> newFloors = new ArrayList<>();
+            Set<String> floorIds = new HashSet<>();
+            Set<String> mapNames = new HashSet<>();
+            for (int i = 0; i < floors.size(); i++) {
+                JsonObject floor = floors.get(i).getAsJsonObject();
+                String floorId = stringValue(floor, "floorId");
+                String label = stringValue(floor, "floorLabel");
+                String mapName = stringValue(floor, "mapName");
+                String cabin = stringValue(floor, "insideCabinPoint");
+                String hall = stringValue(floor, "outsideWaitingPoint");
+                if (floorId.isEmpty() || mapName.isEmpty() || cabin.isEmpty() || hall.isEmpty()
+                        || !floorIds.add(floorId) || !mapNames.add(RobotMapManager.normalizeMapName(mapName))) {
+                    return false;
+                }
+                RobotMapManager.FloorItem entry = new RobotMapManager.FloorItem(floorId,
+                        label.isEmpty() ? "Tầng " + floorId : label, mapName, cabin, hall);
+                for (RobotMapManager.FloorItem previous : previousFloors) {
+                    if (mapName.equals(previous.mapName) && cabin.equals(previous.insideCabinPoint)) {
+                        entry.elevatorX = previous.elevatorX;
+                        entry.elevatorY = previous.elevatorY;
+                        entry.elevatorTheta = previous.elevatorTheta;
+                        break;
+                    }
+                }
+                newFloors.add(entry);
+            }
+            return !newFloors.isEmpty() && RobotMapManager.saveFloorConfigs(newFloors);
+        } catch (RuntimeException ignored) {
+            Log.w(TAG, "Invalid elevator floor mapping");
+            return false;
+        }
+    }
+
+    private static String stringValue(JsonObject object, String key) {
+        return object.has(key) && object.get(key).isJsonPrimitive()
+                && object.getAsJsonPrimitive(key).isString() ? object.get(key).getAsString().trim() : "";
+    }
+
     private void handleOtaUpdate(final String parameter) {
         if (mContext == null || TextUtils.isEmpty(parameter)) return;
         new Thread(new Runnable() {
@@ -901,9 +964,14 @@ public class CloudRobotManager {
                     if (TextUtils.isEmpty(url)) return;
 
                     sendAlert("INFO", "Đang tải bản cập nhật OTA: " + fileName);
-                    java.io.File dir = mContext.getExternalCacheDir();
-                    if (dir == null) dir = mContext.getCacheDir();
-                    java.io.File outFile = new java.io.File(dir, fileName);
+                    java.io.File cache = mContext.getExternalCacheDir();
+                    if (cache == null) cache = mContext.getCacheDir();
+                    java.io.File dir = new java.io.File(cache, "robot-updates");
+                    if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("Cannot create APK cache");
+                    java.io.File outFile = new java.io.File(dir, fileName).getCanonicalFile();
+                    if (!dir.getCanonicalFile().equals(outFile.getParentFile())) {
+                        throw new java.io.IOException("Invalid APK file name");
+                    }
 
                     java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                     conn.setConnectTimeout(15000);
@@ -998,6 +1066,7 @@ public class CloudRobotManager {
 
     public synchronized void unpair() {
         disconnect();
+        ElevatorMqttManager.getInstance().clearConfig();
         if (mPrefs != null) {
             mPrefs.edit()
                     .putBoolean(KEY_IS_PAIRED, false)
@@ -1014,6 +1083,10 @@ public class CloudRobotManager {
 
     private void savePairingInfo(String robotId, String deviceToken, String orgId, String orgName, String siteId, String siteName) {
         if (mPrefs == null) return;
+        String previousSiteId = mPrefs.getString(KEY_SITE_ID, "");
+        if (!robotId.equalsIgnoreCase(getRobotId()) || !siteId.equalsIgnoreCase(previousSiteId)) {
+            ElevatorMqttManager.getInstance().clearConfig();
+        }
         mPrefs.edit()
                 .putBoolean(KEY_IS_PAIRED, true)
                 .putString(KEY_ROBOT_ID, robotId)
