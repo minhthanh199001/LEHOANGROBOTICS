@@ -119,6 +119,7 @@ class LiftController {
   static constexpr uint32_t kFloorFreshMs = 2500;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
   enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled, TimingSaved };
+  enum class ManualFloorResult : uint8_t { None, Running, Arrived, Rejected, Canceled, Timeout, Aborted, TimingSaved };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
@@ -170,6 +171,14 @@ class LiftController {
   char benchAckId_[37]{};
   uint8_t benchChannel_ = 0;
   BenchResult benchResult_ = BenchResult::None;
+  int manualFloorSub_ = -1;
+  bool manualFloorSubscribed_ = false;
+  uint32_t manualFloorSubscribeAt_ = 0;
+  char manualFloorCommandId_[37]{};
+  int64_t lastManualFloorCommandAt_ = 0;
+  uint32_t manualFloorStartedAt_ = 0;
+  uint8_t manualFloorTarget_ = 0;
+  ManualFloorResult manualFloorResult_ = ManualFloorResult::None;
   char session_[37]{};
   char bindingRequestId_[37]{};
   char base_[200]{};
@@ -182,13 +191,20 @@ class LiftController {
   bool robotSubscriptionsReady() const;
   bool brokerAlive();
   void handleEvent();
-  void handleData(const char *topic, const char *payload);
+  void handleData(const char *topic, const char *payload, bool qosOne);
   bool benchEnabled() const;
   bool benchArmed() const;
   void disableBenchOutputs();
   bool benchAtTarget() const;
   void serviceBench();
   void handleBenchPulse(const cJSON *data);
+  void subscribeManualFloor();
+  void handleManualFloor(const cJSON *data);
+  void serviceManualFloor();
+  void stopManualFloor(ManualFloorResult result);
+  bool manualFloorRunning() const;
+  bool manualFloorReady(const LiftFeedback &feedback) const;
+  bool hasUnfinishedTrip() const;
   bool publish(const char *suffix, cJSON *message, bool retain = false);
   cJSON *message(const char *type, const char *robotId = nullptr, const char *robotSession = nullptr) const;
   void askForBinding();

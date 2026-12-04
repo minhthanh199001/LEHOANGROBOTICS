@@ -44,18 +44,6 @@ uint32_t inputMask(uint8_t input) {
   return input >= 1 && input <= 24 ? uint32_t{1} << (input - 1) : 0;
 }
 
-bool hasCompletePinMap(LiftInputs pins) {
-  const uint8_t inputs[] = {pins.stopped, pins.doorOpen, pins.doorClosed,
-                            pins.thresholdClear, pins.cabinClear, pins.permit};
-  uint32_t assigned = 0;
-  for (uint8_t input : inputs) {
-    const uint32_t mask = inputMask(input);
-    if (!mask || (assigned & mask)) return false;
-    assigned |= mask;
-  }
-  return true;
-}
-
 bool writeOutputOn(uint8_t output) {
   const bool shared = output <= 8;
   const uint8_t bit = shared ? output + 7 : output - 9;
@@ -69,7 +57,7 @@ LiftPanel::LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBen
     : pins_(pins),
       enablePhysicalOutputs_(enablePhysicalOutputs && !enableBenchTests),
       enableBenchTests_(enableBenchTests && !enablePhysicalOutputs) {
-  feedback_.configured = hasCompletePinMap(pins_);
+  feedback_.configured = hasCompleteLiftInputMap(pins_);
 }
 
 bool LiftPanel::begin() {
@@ -155,7 +143,7 @@ bool LiftPanel::permitsOutput(uint8_t output) const {
     return false;
   }
   if (output == kDoorOutput) return feedback_.stopped;
-  return feedback_.doorClosed && feedback_.thresholdClear;
+  return feedback_.doorClosed && feedback_.thresholdClear && (!requireCabinClear_ || feedback_.cabinClear);
 }
 
 void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
@@ -216,11 +204,11 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
   pulseDuration_ = benchOneShot ? kBenchPulseMs : onMs;
 }
 
-void LiftPanel::request(uint8_t floor, bool holdDoor) {
+void LiftPanel::request(uint8_t floor, bool holdDoor, FloorRequest source) {
   const std::lock_guard<std::mutex> lock(mutex_);
   if (faultLatched_ || enableBenchTests_) return;
   const uint32_t now = millis();
-  if ((!floor && !holdDoor) || floor >= kDoorOutput || (floor && holdDoor)) {
+  if ((!floor && !holdDoor) || floor >= kDoorOutput || (holdDoor && (floor || source == FloorRequest::Manual))) {
     releaseLocked(now);
     return;
   }
@@ -229,6 +217,7 @@ void LiftPanel::request(uint8_t floor, bool holdDoor) {
     return;
   }
   requestedOutput_ = holdDoor ? kDoorOutput : floor;
+  requireCabinClear_ = source == FloorRequest::Manual;
   requestRenewedAt_ = now;
 }
 
@@ -251,6 +240,7 @@ bool LiftPanel::allOutputsOff() const {
 
 void LiftPanel::releaseLocked(uint32_t now) {
   requestedOutput_ = 0;
+  requireCabinClear_ = false;
   benchOutput_ = 0;
   benchRepeat_ = false;
   if (busReady_ && !faultLatched_ && !outputsOff_) endPulse(now);

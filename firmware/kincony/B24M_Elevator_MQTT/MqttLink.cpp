@@ -194,6 +194,7 @@ bool MqttLink::pollTerminal(Event& event) {
   event.kind = fault ? Kind::Fault : Kind::Disconnected;
   event.id = fault;
   event.retained = false;
+  event.qosOne = false;
   event.accepted = false;
   event.topic[0] = '\0';
   event.payload[0] = '\0';
@@ -286,6 +287,7 @@ void MqttLink::handleData(const esp_mqtt_event_t& event) {
     scratch_.kind = Kind::Data;
     scratch_.id = event.msg_id;
     scratch_.retained = event.retain;
+    scratch_.qosOne = event.qos == kMqttQos;
     scratch_.accepted = true;
     std::memcpy(scratch_.topic, event.topic, event.topic_len);
     scratch_.topic[event.topic_len] = '\0';
@@ -317,6 +319,7 @@ void MqttLink::queueStatus(Kind kind, int id, bool accepted) {
   scratch_.kind = kind;
   scratch_.id = id;
   scratch_.retained = false;
+  scratch_.qosOne = false;
   scratch_.accepted = accepted;
   scratch_.topic[0] = '\0';
   scratch_.payload[0] = '\0';

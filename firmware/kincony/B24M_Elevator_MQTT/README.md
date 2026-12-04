@@ -56,13 +56,17 @@ Khi đổi ID cabin sau khi đã nạp cấu hình thử, firmware có thể c�
 | Cấu hình | Tín hiệu tiếp điểm tại chỗ |
 | --- | --- |
 | `kInputs.stopped` | Cabin đã dừng |
-| `kInputs.doorOpen` | Cửa đã mở hoàn toàn |
+| `kInputs.doorOpen` | Cửa đã mở hoàn toàn, DI8 theo cấu hình mặc định |
 | `kInputs.doorClosed` | Cửa đã đóng hoàn toàn |
 | `kInputs.thresholdClear` | Vùng ngưỡng cửa thông thoáng |
 | `kInputs.cabinClear` | Xác nhận robot ở ngoài cabin |
 | `kInputs.permit` | Hệ điều khiển tại chỗ cho phép B24M gửi yêu cầu |
 
 Khai báo sáu số DI khác nhau từ 1 đến 24 theo sơ đồ do nhà cung cấp thang xác nhận. Các tín hiệu trên được xác nhận khi tiếp điểm đóng xuống GND của ngõ vào. DO1–DO23 gửi yêu cầu chọn tầng 1–23. DO24 duy trì yêu cầu mở/giữ cửa khi tín hiệu tại chỗ cho phép. Ngõ ra MOSFET cấp điện áp DC dương. Dùng giao diện cách ly đã được nhà cung cấp thang phê duyệt để kết nối vào mạch nút nhấn. Liên động, chống kẹt, giám sát vùng cửa và hành vi khi mất nguồn/mất Ethernet do hệ thống tại chỗ đảm nhiệm. Chỉ đặt `kEnablePhysicalOutputs = true` sau khi kiểm tra thực tế các tín hiệu và hành vi đó. [Sơ đồ đấu dây B24M](https://www.kincony.com/forum/showthread.php?tid=9259)
+
+## Gọi tầng từ Fleet
+
+Trong trang **Thang Máy** của cabin đã ghép B24M, bấm nút tầng đã cấu hình trong mục **Gọi tầng**. B24M dùng mã tầng của cabin để chọn DO tương ứng. Yêu cầu dùng chu kỳ xung ON/OFF đã lưu và cần bộ điều khiển cùng các tín hiệu tại chỗ xác nhận sẵn sàng. B24M nhả DO khi RFID xác nhận tới tầng và cabin đã dừng, khi người dùng bấm dừng yêu cầu, hoặc khi chu trình hết thời gian hay gặp lỗi. Fleet hiển thị kết quả B24M gửi về.
 
 ## Chu trình đón và trả
 

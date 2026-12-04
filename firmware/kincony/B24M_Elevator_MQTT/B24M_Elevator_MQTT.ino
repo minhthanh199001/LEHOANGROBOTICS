@@ -21,11 +21,10 @@ constexpr char kTimingWebPassword[] = "";
 
 // Set only after the elevator provider identifies the six feedback contacts.
 // Order: stopped, door open, door closed, threshold clear, cabin clear, permit.
-constexpr LiftInputs kInputs{0, 0, 0, 0, 0, 0};
+constexpr LiftInputs kInputs{0, 8, 0, 0, 0, 0};
 constexpr bool kEnablePhysicalOutputs = false;
-// Bench load only. Keep this false whenever outputs are wired to an elevator.
-constexpr bool kEnableBenchTests = false;
-static_assert(!(kEnablePhysicalOutputs && kEnableBenchTests), "Select either elevator outputs or bench tests.");
+static_assert(!kEnablePhysicalOutputs || hasCompleteLiftInputMap(kInputs),
+              "Assign six distinct DI channels (1-24) before enabling elevator outputs.");
 constexpr uint32_t kArrivalTimeoutMs = 120000;
 constexpr uint32_t kBoardingTimeoutMs = 30000;
 
@@ -40,9 +39,8 @@ HWCDC usbConsole;
 #endif
 
 const LiftConfig liftConfig{kModuleId, kStoreId, kElevatorId, kBrokerUri, kBrokerUser, kBrokerPassword,
-                            kBrokerCaPem, kEnablePhysicalOutputs, kArrivalTimeoutMs, kBoardingTimeoutMs,
-                            kEnableBenchTests};
-LiftPanel panel(kInputs, kEnablePhysicalOutputs, kEnableBenchTests);
+                            kBrokerCaPem, kEnablePhysicalOutputs, kArrivalTimeoutMs, kBoardingTimeoutMs};
+LiftPanel panel(kInputs, kEnablePhysicalOutputs);
 TimingWeb timingWeb(kTimingWebPassword);
 LiftController controller(liftConfig, panel, usbConsole, &timingWeb);
 RfidFrameParser rfid;
@@ -107,8 +105,7 @@ void setup() {
 
   SPI.begin(1, 41, 2);
   if (!ETH.begin(ETH_PHY_W5500, 1, 42, 43, 44, SPI)) usbConsole.println("ERR Ethernet W5500.");
-  if (kEnableBenchTests) usbConsole.println("Bench profile; Test DO is off until enabled in Fleet.");
-  else if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
+  if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
 }
 
 void loop() {

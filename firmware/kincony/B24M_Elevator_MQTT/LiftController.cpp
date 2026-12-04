@@ -12,6 +12,8 @@ constexpr uint32_t kConnectTimeoutMs = 20000;
 constexpr uint32_t kSubscriptionTimeoutMs = 15000;
 constexpr uint32_t kBindingTimeoutMs = 35000;
 constexpr uint32_t kBrokerAckTimeoutMs = 15000;
+constexpr uint32_t kManualFloorLeaseMs = 7000;
+constexpr uint32_t kManualFloorSubRetryMs = 15000;
 constexpr uint32_t kStableSessionMs = 30000;
 constexpr uint32_t kMaxRetryMs = 30000;
 constexpr int64_t kMessageAgeMs = 10000;
@@ -20,6 +22,7 @@ constexpr uint32_t kBindingRetryMs = kMessageAgeMs + 1000;
 const char kBindingTopic[] = "config/bindings";
 const char kBindingRequestTopic[] = "config/binding-request";
 const char kBenchPulseTopic[] = "config/bench-pulse";
+const char kManualFloorTopic[] = "config/manual-floor";
 
 void robotTopic(char (&out)[80], const char *robotId, const char *direction) {
   snprintf(out, sizeof(out), "robots/%s/%s", robotId, direction);
@@ -157,9 +160,12 @@ void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
       return;
     }
   }
+  if (connected_ && !benchEnabled() && !manualFloorSubscribed_ && manualFloorSub_ < 0 &&
+      now_ - manualFloorSubscribeAt_ >= kManualFloorSubRetryMs) subscribeManualFloor();
   if (!transportFault_) updateOnline();
   if (online_ && !transportFault_) {
     if (benchEnabled()) serviceBench();
+    else if (manualFloorRunning()) serviceManualFloor();
     else serviceTrips();
     reportState();
   }
@@ -205,10 +211,8 @@ LiftController::Diagnostics LiftController::diagnostics(bool networkReady, bool 
 }
 
 bool LiftController::prepareFirmwareUpdate(uint32_t now) {
-  if (!persistenceOk_ || benchArmed() || panel_.benchPulseActive()) return false;
-  for (const Trip &trip : journal_.trips) {
-    if (trip.stage != Stage::Unused && !finished(trip.stage)) return false;
-  }
+  if (!persistenceOk_ || benchArmed() || panel_.benchPulseActive() ||
+      manualFloorRunning() || hasUnfinishedTrip()) return false;
   if (config_.outputsEnabled) {
     const LiftFeedback feedback = panel_.feedback();
     // The panel reports IN8 as unknown when its feedback sample is stale or faulted.
@@ -258,6 +262,7 @@ void LiftController::disconnect(const char *reason) {
   ++disconnects_;
   lastDisconnectReason_ = reason;
   disableBenchOutputs();
+  if (manualFloorRunning()) stopManualFloor(ManualFloorResult::Aborted);
   panel_.release();
   abortActive(Reason::ControllerFault);
   mqtt_.stop();
@@ -267,6 +272,9 @@ void LiftController::disconnect(const char *reason) {
   bindingSub_ = -1;
   benchSub_ = -1;
   benchSubscribed_ = false;
+  manualFloorSub_ = -1;
+  manualFloorSubscribed_ = false;
+  lastManualFloorCommandAt_ = 0;
   benchAckId_[0] = '\0';
   benchResult_ = BenchResult::None;
   lastBenchCommandAt_ = lastBenchStopAt_ = 0;
@@ -288,7 +296,7 @@ void LiftController::handleEvent() {
       if (benchEnabled()) {
         snprintf(topic, sizeof(topic), "%s/%s", base_, kBenchPulseTopic);
         benchSub_ = mqtt_.subscribe(topic);
-      }
+      } else subscribeManualFloor();
       connected_ = true;
       linkPhaseAt_ = now_;
       if (bindingSub_ < 0) transportFault_ = "BINDING_SUBSCRIBE_FAILED";
@@ -298,6 +306,10 @@ void LiftController::handleEvent() {
       if (benchSub_ >= 0 && event_.id == benchSub_) {
         benchSubscribed_ = event_.accepted;
         if (!benchSubscribed_) log_.println("Bench test subscription unavailable.");
+      } else if (manualFloorSub_ >= 0 && event_.id == manualFloorSub_) {
+        manualFloorSub_ = -1;
+        manualFloorSubscribed_ = event_.accepted;
+        lastStateSignature_ = UINT32_MAX;
       } else if (!event_.accepted) {
         transportFault_ = "SUBSCRIPTION_REJECTED";
       } else if (event_.id == bindingSub_) {
@@ -311,7 +323,7 @@ void LiftController::handleEvent() {
       }
       break;
     case MqttLink::Kind::Data:
-      if (!event_.retained) handleData(event_.topic, event_.payload);
+      if (!event_.retained) handleData(event_.topic, event_.payload, event_.qosOne);
       break;
     case MqttLink::Kind::Disconnected:
       transportFault_ = "MQTT_DISCONNECTED";
@@ -437,6 +449,110 @@ void LiftController::handleBenchPulse(const cJSON *data) {
       benchResult_ = BenchResult::Pulsing;
     }
   }
+  lastStateSignature_ = UINT32_MAX;
+}
+
+void LiftController::subscribeManualFloor() {
+  char topic[256];
+  snprintf(topic, sizeof(topic), "%s/%s", base_, kManualFloorTopic);
+  manualFloorSubscribeAt_ = now_;
+  manualFloorSub_ = mqtt_.subscribe(topic);
+}
+
+void LiftController::handleManualFloor(const cJSON *data) {
+  const cJSON *version = field(data, "v");
+  const char *type = string(data, "type");
+  const char *commandId = string(data, "msgId");
+  const int64_t timestamp = parseTime(string(data, "ts"));
+  if (!manualFloorSubscribed_ || !cJSON_IsNumber(version) || version->valuedouble != 1 ||
+      !same(string(data, "moduleId"), config_.moduleId) || !same(string(data, "controllerSessionId"), session_) ||
+      !fresh(timestamp, utcMs(), kManualFloorLeaseMs)) return;
+
+  if (same(type, "MANUAL_FLOOR_CANCEL")) {
+    if (manualFloorRunning() && same(string(data, "targetCommandId"), manualFloorCommandId_)) {
+      if (timestamp > lastManualFloorCommandAt_) lastManualFloorCommandAt_ = timestamp;
+      stopManualFloor(ManualFloorResult::Canceled);
+    }
+    return;
+  }
+
+  const bool configuringTiming = same(type, "MANUAL_FLOOR_TIMING");
+  if (!configuringTiming && !same(type, "MANUAL_FLOOR")) return;
+  if (same(commandId, manualFloorCommandId_)) {
+    lastStateSignature_ = UINT32_MAX;
+    return;
+  }
+  if (timestamp <= lastManualFloorCommandAt_) return;
+  lastManualFloorCommandAt_ = timestamp;
+  // Do not replace an active call or let a duplicate competing command start later.
+  if (manualFloorRunning()) return;
+
+  copy(manualFloorCommandId_, commandId);
+  manualFloorTarget_ = configuringTiming ? 0 : floorNumber(data, "floor");
+  manualFloorResult_ = ManualFloorResult::Rejected;
+  lastStateSignature_ = UINT32_MAX;
+
+  if (hasUnfinishedTrip() || !panel_.allOutputsOff()) return;
+  if (configuringTiming) {
+    const cJSON *on = field(data, "onMs");
+    const cJSON *off = field(data, "offMs");
+    if (timing_ && cJSON_IsNumber(on) && cJSON_IsNumber(off) && on->valueint > 0 && off->valueint > 0 &&
+        on->valuedouble == on->valueint && off->valuedouble == off->valueint &&
+        timing_->saveDurations(on->valueint, off->valueint)) manualFloorResult_ = ManualFloorResult::TimingSaved;
+    return;
+  }
+
+  const LiftFeedback feedback = panel_.feedback();
+  if (!manualFloorTarget_ || !manualFloorReady(feedback)) return;
+  if (floorConfirmed_ && currentFloor(feedback) == manualFloorTarget_) {
+    manualFloorResult_ = ManualFloorResult::Arrived;
+  } else if (feedback.doorClosed) {
+    manualFloorStartedAt_ = now_;
+    manualFloorResult_ = ManualFloorResult::Running;
+  }
+}
+
+bool LiftController::manualFloorRunning() const {
+  return manualFloorResult_ == ManualFloorResult::Running;
+}
+
+bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
+  const uint32_t ackAt = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
+  return ready() && now_ - ackAt < kManualFloorLeaseMs && feedback.input8 != Input8State::Unknown &&
+         feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
+}
+
+bool LiftController::hasUnfinishedTrip() const {
+  for (const Trip &trip : journal_.trips) {
+    if (trip.stage != Stage::Unused && !finished(trip.stage)) return true;
+  }
+  return false;
+}
+
+void LiftController::serviceManualFloor() {
+  const LiftFeedback feedback = panel_.feedback();
+  if (!manualFloorReady(feedback) || hasUnfinishedTrip()) {
+    stopManualFloor(ManualFloorResult::Aborted);
+    return;
+  }
+  const bool inTargetZone = floorConfirmed_ && floor_ == manualFloorTarget_ && now_ - lastFloorAt_ <= kFloorFreshMs;
+  if (inTargetZone && feedback.stopped) {
+    stopManualFloor(ManualFloorResult::Arrived);
+  } else if (now_ - manualFloorStartedAt_ >= config_.arrivalTimeoutMs) {
+    stopManualFloor(ManualFloorResult::Timeout);
+  } else if (!feedback.doorClosed) {
+    stopManualFloor(ManualFloorResult::Aborted);
+  } else if (inTargetZone) {
+    // Stop pulsing immediately in the target zone while waiting for the stopped contact.
+    panel_.release();
+  } else {
+    panel_.request(manualFloorTarget_, false, LiftPanel::FloorRequest::Manual);
+  }
+}
+
+void LiftController::stopManualFloor(ManualFloorResult result) {
+  panel_.release();
+  manualFloorResult_ = panel_.healthy() ? result : ManualFloorResult::Aborted;
   lastStateSignature_ = UINT32_MAX;
 }
 
@@ -566,7 +682,7 @@ void LiftController::updateOnline() {
   }
 }
 
-void LiftController::handleData(const char *topic, const char *payload) {
+void LiftController::handleData(const char *topic, const char *payload, bool qosOne) {
   const size_t prefix = strlen(base_);
   if (strncmp(topic, base_, prefix) != 0 || topic[prefix] != '/') return;
   const char *suffix = topic + prefix + 1;
@@ -580,6 +696,8 @@ void LiftController::handleData(const char *topic, const char *payload) {
       if (cJSON_IsNumber(version) && version->valuedouble == 1) applyBinding(data);
     } else if (online_ && benchEnabled() && same(suffix, kBenchPulseTopic)) {
       handleBenchPulse(data);
+    } else if (same(suffix, kManualFloorTopic)) {
+      if (online_ && qosOne && !benchEnabled()) handleManualFloor(data);
     } else if (online_ && !benchEnabled()) {
       if (Robot *robot = findRobot(string(data, "robotId")); robot && robot->subscribed) {
         char expected[80];
@@ -707,6 +825,8 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
     } else if (previous) {
       result = (previous->pickup == pickup && previous->destination == destination) ? Result::Ok : Result::IdConflict;
       if (result == Result::Ok) trip = previous;
+    } else if (manualFloorRunning()) {
+      result = Result::RobotBusy;
     } else if (!ready()) {
       result = Result::NotReady;
     } else {
@@ -1028,7 +1148,7 @@ void LiftController::reportState() {
   uint8_t status = 0;
   if (recovery) status = 4;
   else if (fault) status = 3;
-  else if (ready()) status = trip ? 2 : 1;
+  else if (ready()) status = trip || manualFloorRunning() ? 2 : 1;
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
                              (static_cast<uint8_t>(feedback.input8) << 12) |
                              (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
@@ -1072,6 +1192,20 @@ void LiftController::reportState() {
     putOptional(data, "benchWindowId", benchWindowId_);
     putOptional(data, "benchAckId", benchAckId_);
     putOptional(data, "benchResult", benchResults[static_cast<uint8_t>(benchResult_)]);
+  } else {
+    static const char *const manualResults[] = {
+        nullptr, "RUNNING", "ARRIVED", "REJECTED", "CANCELED", "TIMEOUT", "ABORTED", "TIMING_SAVED"
+    };
+    cJSON_AddBoolToObject(data, "manualFloorControl", manualFloorSubscribed_);
+    putOptional(data, "manualFloorCommandId", manualFloorCommandId_);
+    putFloor(data, "manualFloorTarget", manualFloorTarget_);
+    putOptional(data, "manualFloorResult", manualResults[static_cast<uint8_t>(manualFloorResult_)]);
+    cJSON_AddBoolToObject(data, "manualTimingConfig", manualFloorSubscribed_ && timing_);
+    if (manualFloorSubscribed_ && timing_) {
+      const auto settings = timing_->snapshot();
+      cJSON_AddNumberToObject(data, "doOnMs", settings.onMs);
+      cJSON_AddNumberToObject(data, "doOffMs", settings.offMs);
+    }
   }
   if (publish("state", data)) {
     lastStateAt_ = now_;

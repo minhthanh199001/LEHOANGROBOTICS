@@ -17,6 +17,7 @@ class MqttLink {
     Kind kind;
     int id;
     bool retained;
+    bool qosOne;
     bool accepted;
     char topic[kTopicSize];
     char payload[kPayloadSize];

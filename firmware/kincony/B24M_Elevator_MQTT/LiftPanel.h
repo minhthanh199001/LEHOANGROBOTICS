@@ -7,6 +7,19 @@ struct LiftInputs {
   uint8_t stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
 };
 
+constexpr bool hasCompleteLiftInputMap(LiftInputs pins) {
+  const uint8_t inputs[] = {pins.stopped, pins.doorOpen, pins.doorClosed,
+                            pins.thresholdClear, pins.cabinClear, pins.permit};
+  uint32_t assigned = 0;
+  for (uint8_t input : inputs) {
+    if (input < 1 || input > 24) return false;
+    const uint32_t mask = uint32_t{1} << (input - 1);
+    if (assigned & mask) return false;
+    assigned |= mask;
+  }
+  return true;
+}
+
 enum class Input8State : uint8_t { Unknown, Off, On };
 
 struct LiftFeedback {
@@ -16,10 +29,12 @@ struct LiftFeedback {
 
 class LiftPanel {
  public:
+  enum class FloorRequest : uint8_t { RobotTrip, Manual };
+
   LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests = false);
   bool begin();
   void tick(uint32_t now, uint32_t onMs, uint32_t offMs);
-  void request(uint8_t floor, bool holdDoor);
+  void request(uint8_t floor, bool holdDoor, FloorRequest source = FloorRequest::RobotTrip);
   void release();
   bool allOutputsOff() const;
   bool startBenchPulse(uint8_t channel, uint32_t now);
@@ -53,6 +68,7 @@ class LiftPanel {
   bool waitingOff_ = false;
   bool benchCompleted_ = false;
   bool benchRepeat_ = false;
+  bool requireCabinClear_ = false;
   uint8_t requestedOutput_ = 0;
   uint8_t benchOutput_ = 0;
   uint8_t activeOutput_ = 0;
