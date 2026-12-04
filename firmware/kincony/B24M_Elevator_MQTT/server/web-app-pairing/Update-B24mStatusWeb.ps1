@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
     [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
-    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints', 'FloorPointsReload', 'Di8Presentation')][string]$Release = 'StatusPoll',
+    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints', 'FloorPointsReload', 'Di8Presentation', 'Di8DoorState')][string]$Release = 'StatusPoll',
     [ValidateNotNullOrEmpty()][string]$ProjectRoot = $PSScriptRoot
 )
 
@@ -11,6 +11,7 @@ $ErrorActionPreference = 'Stop'
 
 $beforeSha = 'E73B25DEA63F790EAB3714BD6584BF6713DFD5DCFCAC8F5A3E76138833EC55BE'
 $afterSha = '80375BE56DE7AF70F17C126BE70A71705BA805E01F1B88B8204B15807BBE3081'
+$alternateBeforeSha = $null
 $releaseFolder = 'b24m-status-poll-20261202'
 if ($Release -eq 'CabinSave') {
     $beforeSha = $afterSha
@@ -36,7 +37,14 @@ if ($Release -eq 'CabinSave') {
     $beforeSha = 'E24337754FCD1265304B4575683F1DDB14341F5330B59F5D3500BDD3ACCDB3BD'
     $afterSha = '3FF981148E829138CD880C7FF4D79CE01F83B5E2D8E12A3B4C6789F5CDB4A104'
     $releaseFolder = 'b24m-di8-display-20261204'
+} elseif ($Release -eq 'Di8DoorState') {
+    $beforeSha = 'E24337754FCD1265304B4575683F1DDB14341F5330B59F5D3500BDD3ACCDB3BD'
+    $alternateBeforeSha = '3FF981148E829138CD880C7FF4D79CE01F83B5E2D8E12A3B4C6789F5CDB4A104'
+    $afterSha = 'F41FD8B5B60DE842AF627699F0A95F80978D35ED30AACAC93EA3AF3F7C09D2E3'
+    $releaseFolder = 'b24m-di8-door-state-20261204'
 }
+$acceptedBeforeHashes = @($beforeSha)
+if ($alternateBeforeSha) { $acceptedBeforeHashes += $alternateBeforeSha }
 $releaseRoot = Join-Path (Join-Path $ProjectRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'
 $backupRoot = Join-Path $releaseRoot 'backup'
@@ -122,11 +130,27 @@ try {
 
     $states = @(foreach ($target in $indexFiles) {
         $original = Get-IndexFile $target.Path
-        if ($original.Hash -cne $beforeSha -and $original.Hash -cne $afterSha) {
+        if ($acceptedBeforeHashes -cnotcontains $original.Hash -and $original.Hash -cne $afterSha) {
             throw "Unexpected SHA-256 at $($target.Path): $($original.Hash). No index files changed."
         }
         [pscustomobject]@{ Target = $target; Original = $original; Destination = $null }
     })
+
+    if ($alternateBeforeSha) {
+        $liveBaselines = @($states | Where-Object { $_.Original.Hash -cne $afterSha } |
+            ForEach-Object { $_.Original.Hash } | Select-Object -Unique)
+        if ($liveBaselines.Count -gt 1) {
+            throw 'Source and runtime indexes have different previous versions. No index files changed.'
+        }
+        if ($liveBaselines.Count -eq 1) {
+            $beforeSha = $liveBaselines[0]
+        } elseif ($Rollback) {
+            $beforeSha = (Get-IndexFile $indexFiles[0].Backup).Hash
+            if ($acceptedBeforeHashes -cnotcontains $beforeSha) {
+                throw 'Backup SHA-256 does not match a supported prior version. No index files changed.'
+            }
+        }
+    }
 
     $beforeCount = @($states | Where-Object { $_.Original.Hash -ceq $beforeSha }).Count
     if (-not $Rollback) {

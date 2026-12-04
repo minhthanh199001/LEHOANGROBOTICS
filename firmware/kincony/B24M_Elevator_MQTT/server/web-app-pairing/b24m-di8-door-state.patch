@@ -1,0 +1,33 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index ed1b2bf..1b87ce3 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8539,8 +8539,8 @@
+       return Number.isFinite(stamp) ? new Date(stamp).toLocaleString("vi-VN") : fallback;
+     }
+ 
+-    function b24mMonitorDi8(value, fallback = "Chưa rõ") {
+-      return value === true ? "Có tín hiệu mở" : value === false ? "Không có tín hiệu mở" : fallback;
++    function b24mMonitorDi8(value) {
++      return value === true ? "Cửa mở (ON)" : value === false ? "Cửa đóng (OFF)" : "Chưa đọc DI8";
+     }
+ 
+     function b24mMonitorDo24(value, fallback = "Chưa rõ") {
+@@ -8675,7 +8675,7 @@
+       view.status.textContent = notice || (live ? "B24M trực tuyến"
+         : data?.online === false ? "B24M ngoại tuyến" : "Chưa nhận trạng thái B24M.");
+       view.floor.textContent = floor(live?.currentFloor);
+-      view.di8.textContent = b24mMonitorDi8(live?.doorInput8, "-");
++      view.di8.textContent = live ? b24mMonitorDi8(live.doorInput8) : "-";
+       view.do24.textContent = b24mMonitorDo24(live?.doorOutput24, "-");
+       view.updated.textContent = b24mMonitorTime(live?.updatedAt, "-");
+ 
+@@ -9073,7 +9073,7 @@
+         floor ? "Tầng " + floor : online ? (rfidDec ? "Chưa có tầng hợp lệ" : "Chưa đọc") : "—";
+       panel.querySelector(".b24m-calib-rfid-dec").textContent = rfidDec || (online ? "Chưa đọc" : "—");
+       panel.querySelector(".b24m-calib-door").textContent =
+-        online ? b24mMonitorDi8(state.doorInput8, "Chưa đọc") : "—";
++        online ? b24mMonitorDi8(state.doorInput8) : "—";
+       const controller = online ? b24mControllerStatusText(state.controllerStatus) : "—";
+       const fault = online && typeof state.faultCode === "string" && state.faultCode !== "NONE" &&
+         /^[A-Z][A-Z0-9_-]{0,63}$/.test(state.faultCode) ? state.faultCode : "";
