@@ -6023,6 +6023,7 @@ public class DeliveryFragment extends Fragment {
             mElevatorMissionStep = ElevatorMissionStep.WAITING_TO_CALL;
             updateMissionStepUI(1, "Đang chờ thang tại " + pickup.label,
                     "Chuẩn bị gửi lệnh gọi thang qua MQTT.", false, "ĐANG CHỜ THANG");
+            elevatorMqtt.setHallWait(pickup.id, destination.id);
             waitToCallElevator(generation, pickup, destination);
         });
     }
@@ -6048,7 +6049,9 @@ public class DeliveryFragment extends Fragment {
             case CONNECTING_TO_BROKER:
                 return "Đang chờ kết nối broker MQTT thang máy.";
             case WAITING_FOR_SYNC:
-                return "Đang chờ B24M xác nhận đồng bộ MQTT.";
+                String code = elevatorMqtt.getSyncRejectedCode();
+                return code == null ? "Đã kết nối broker MQTT. Đang chờ B24M phản hồi."
+                        : "Broker MQTT đã kết nối. B24M từ chối đồng bộ (" + code + ").";
             case PREVIOUS_REQUEST_PENDING:
                 return "Đang đối soát dữ liệu lượt thang trước.";
             default:
@@ -6067,6 +6070,7 @@ public class DeliveryFragment extends Fragment {
             return;
         }
         mElevatorMissionStep = ElevatorMissionStep.WAITING_PICKUP;
+        elevatorMqtt.setHallWait(null, null);
         mMissionTvStatusDetail.setText("Đang gửi yêu cầu đón tại " + pickup.label + " qua MQTT.");
         mMissionTripActive = elevatorMqtt.callElevator(pickup.id, destination.id);
         if (!mMissionTripActive) failElevatorMission("Chưa gửi được lệnh gọi thang.");
@@ -6777,6 +6781,7 @@ public class DeliveryFragment extends Fragment {
 
     private void failElevatorMission(String reason) {
         if (!elevatorMissionRunning()) return;
+        elevatorMqtt.setHallWait(null, null);
         boolean hallTest = mElevatorMissionStep == ElevatorMissionStep.TESTING_HALL;
         mElevatorMissionGeneration++;
         stopMissionHallPathWatch();
@@ -6802,6 +6807,7 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void closeElevatorMission() {
+        elevatorMqtt.setHallWait(null, null);
         mElevatorMissionGeneration++;
         stopMissionHallPathWatch();
         mElevatorMissionStep = ElevatorMissionStep.IDLE;

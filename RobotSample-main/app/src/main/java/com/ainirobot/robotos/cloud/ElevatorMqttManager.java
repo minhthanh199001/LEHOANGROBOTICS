@@ -79,6 +79,8 @@ public final class ElevatorMqttManager {
     private ElevatorEventListener listener;
     private String robotSession, controllerSession;
     private boolean subscribed;
+    private String syncRejectedCode;
+    private String hallPickup, hallDestination;
     private long brokerReadyDeadline, nextSyncAt, nextPingAt;
     private ElevatorProtocol.State state;
     private ElevatorProtocol.Trip trip;
@@ -124,6 +126,7 @@ public final class ElevatorMqttManager {
             preferences.edit().remove(CONFIG_KEY).apply();
             stopConnection("Đã ngắt ghép MQTT thang máy.");
             config = null;
+            ElevatorMqttService.stop(app);
         });
     }
 
@@ -131,6 +134,7 @@ public final class ElevatorMqttManager {
         if (config != null && config.sameConnection(replacement)) return;
         stopConnection("Cấu hình MQTT thang máy đã thay đổi.");
         config = replacement;
+        ElevatorMqttService.start(app);
         connect();
     }
 
@@ -141,6 +145,25 @@ public final class ElevatorMqttManager {
     public boolean isSynced() {
         return config != null && subscribed && controllerSession != null;
     }
+
+    public String getSyncRejectedCode() { return syncRejectedCode; }
+
+    public void setHallWait(String pickup, String destination) {
+        if (pickup != null || destination != null) {
+            if (!ElevatorProtocol.floor(pickup) || !ElevatorProtocol.floor(destination)
+                    || pickup.equals(destination)) return;
+        }
+        if (android.text.TextUtils.equals(pickup, hallPickup)
+                && android.text.TextUtils.equals(destination, hallDestination)) return;
+        hallPickup = pickup;
+        hallDestination = destination;
+        // Replace only a SYNC probe. An in-flight CALL or trip keeps its original correlation ID.
+        if (subscribed && !isSynced() && (pending == null || "SYNC".equals(pending.kind))) {
+            pending = null;
+            startSync();
+        }
+    }
+
 
     public enum TripStartBlocker {
         NONE, MISSING_BINDING, CONNECTING_TO_BROKER, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
@@ -252,7 +275,11 @@ public final class ElevatorMqttManager {
             brokerReadyDeadline = SystemClock.elapsedRealtime() + BROKER_READY_TIMEOUT_MS;
             opened.setCallback(new MqttCallback() {
                 @Override public void connectionLost(Throwable failure) {
-                    main.post(() -> disconnected(opened, "Mất kết nối MQTT thang máy."));
+                    main.post(() -> {
+                        if (opened != client) return;
+                        logConnectionIssue("MQTT connection lost", failure);
+                        disconnected(opened, "Mất kết nối MQTT thang máy.");
+                    });
                 }
 
                 @Override public void messageArrived(String topic, MqttMessage message) {
@@ -285,12 +312,25 @@ public final class ElevatorMqttManager {
             opened.connect(options, null, new IMqttActionListener() {
                 @Override public void onSuccess(IMqttToken token) { main.post(() -> subscribe(opened, selected)); }
                 @Override public void onFailure(IMqttToken token, Throwable failure) {
-                    main.post(() -> disconnected(opened, "Không kết nối được MQTT TLS thang máy."));
+                    main.post(() -> {
+                        if (opened != client) return;
+                        logConnectionIssue("MQTT connection failed", failure);
+                        disconnected(opened, "Không kết nối được MQTT TLS thang máy.");
+                    });
                 }
             });
         } catch (Exception failure) {
             if (client != null) disconnected(client, "Không mở được kết nối MQTT TLS thang máy.");
             else scheduleReconnect();
+        }
+    }
+
+    private static void logConnectionIssue(String message, Throwable failure) {
+        if (failure instanceof org.eclipse.paho.client.mqttv3.MqttException) {
+            int code = ((org.eclipse.paho.client.mqttv3.MqttException) failure).getReasonCode();
+            Log.w(TAG, message + " (Paho " + code + ")");
+        } else {
+            Log.w(TAG, message + (failure == null ? "" : " (" + failure.getClass().getSimpleName() + ")"));
         }
     }
 
@@ -354,6 +394,7 @@ public final class ElevatorMqttManager {
         MqttAsyncClient old = client;
         client = null;
         subscribed = false;
+        syncRejectedCode = null;
         controllerSession = null;
         robotSession = null;
         state = null;
@@ -527,7 +568,12 @@ public final class ElevatorMqttManager {
         nextSyncAt = SystemClock.elapsedRealtime() + RECONNECT_DELAY_MS;
         try {
             Pending outgoing = createPending("SYNC", "SYNC", null, null);
-            send(outgoing, outgoing.data.put("requestId", requestInScope() ? request.id : JSONObject.NULL));
+            outgoing.data.put("requestId", requestInScope() ? request.id : JSONObject.NULL);
+            if (hallPickup != null && hallDestination != null) {
+                outgoing.data.put("hallWait", new JSONObject()
+                        .put("pickupFloor", hallPickup).put("destinationFloor", hallDestination));
+            }
+            send(outgoing, outgoing.data);
         } catch (JSONException ignored) {
             // The next tick retries the synchronization.
         }
@@ -595,6 +641,8 @@ public final class ElevatorMqttManager {
     private void rejected(Pending expected, String code) {
         pending = null;
         if ("SYNC".equals(expected.kind)) {
+            syncRejectedCode = code;
+            Log.w(TAG, "B24M rejected MQTT synchronization: " + code);
             nextSyncAt = SystemClock.elapsedRealtime() + RECONNECT_DELAY_MS;
             return;
         }
@@ -609,6 +657,7 @@ public final class ElevatorMqttManager {
 
     private void acceptSync(String session, ElevatorProtocol.Trip snapshot) {
         controllerSession = session;
+        syncRejectedCode = null;
         Log.i(TAG, "MQTT synchronization acknowledged by B24M");
         if (state != null && !session.equals(state.session)) state = null;
         if (snapshot == null) {
