@@ -202,7 +202,7 @@ function Build-Firmware {
 function Invoke-BoardHttps([string[]]$RequestArgs) {
     $ErrorActionPreference = 'Continue'
     $baseArgs = @(
-        '-q', '--silent', '--fail-with-body', '--connect-timeout', '3', '--noproxy', '*',
+        '-q', '--silent', '--fail-with-body', '--connect-timeout', '12', '--noproxy', '*',
         '--proto', '=https', '--cacert', $certificatePath, '--resolve',
         "$($dnsName):$($otaPort):$normalizedIp", '--header', '@-', '--write-out', '\n%{http_code}'
     )
@@ -222,7 +222,7 @@ function Invoke-BoardHttps([string[]]$RequestArgs) {
 }
 
 function Read-BoardStatus {
-    $result = Invoke-BoardHttps @('--max-time', '5')
+    $result = Invoke-BoardHttps @('--max-time', '16')
     if ($result.Exit -ne 0 -or $result.HttpStatus -ne 200) {
         return $null
     }
