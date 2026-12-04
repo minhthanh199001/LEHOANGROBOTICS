@@ -489,7 +489,18 @@ public class RobotMapManager {
         }
         root.addProperty("imageBase64", imageBase64);
 
-        // 3. Fetch Places: Read place.json from disk FIRST (Authoritative storage for custom & system places)
+        root.add("places", readMapPlaces(mapDir, currentMap, actualMap, true));
+        return root;
+    }
+
+    public static JsonArray getStoredMapPlaces(String mapName) {
+        if (TextUtils.isEmpty(mapName)) return new JsonArray();
+        File dir = resolveMapDir(mapName);
+        if (dir == null || !dir.isDirectory() || !dir.getName().equalsIgnoreCase(mapName)) return new JsonArray();
+        return readMapPlaces(dir, mapName, dir.getName(), false);
+    }
+
+    private static JsonArray readMapPlaces(File mapDir, String currentMap, String actualMap, boolean includeLivePlaces) {
         Map<String, JsonObject> placesMap = new LinkedHashMap<>();
         try {
             File placeFile = new File(mapDir, "place.json");
@@ -543,7 +554,7 @@ public class RobotMapManager {
         }
 
         // Merge places from CoreService ONLY if actualMap is truly the robot's currently active map in RAM
-        String activeMap = getCurrentMapName();
+        String activeMap = includeLivePlaces ? getCurrentMapName() : null;
         boolean isActiveMap = false;
         if (!TextUtils.isEmpty(activeMap) && !TextUtils.isEmpty(actualMap)) {
             String cActive = canonicalize(activeMap);
@@ -580,9 +591,7 @@ public class RobotMapManager {
         for (JsonObject p : placesMap.values()) {
             placesArray.add(p);
         }
-        root.add("places", placesArray);
-
-        return root;
+        return placesArray;
     }
 
     public static void switchMap(final String mapName, final CommandListener listener) {

@@ -439,6 +439,7 @@ public class DeliveryFragment extends Fragment {
     private MissionFloor mMissionSourceFloor, mMissionTargetFloor;
     private MissionPoint mMissionDeliveryPoint, mMissionHomePoint;
     private String mMissionExitGrant;
+    private StatusListener mHallPathWarningListener;
 
     // Elevator Mission Dialog View References
     private TextView mMissionTvRoute;
@@ -5902,7 +5903,7 @@ public class DeliveryFragment extends Fragment {
         title.setText("Thử robot tới điểm chờ");
         mElevatorMissionDialog.findViewById(R.id.ll_step_indicators).setVisibility(View.GONE);
         mMissionTvRoute.setText(map);
-        updateMissionStepUI(0, "Đang tới điểm chờ", hall.name, false, "ĐANG DI CHUYỂN");
+        updateMissionStepUI(0, "Đang tìm đường tới điểm chờ", hall.name, false, "ĐANG TÌM ĐƯỜNG");
         navigateMissionPoint(generation, map, hall, false, null, null, null, () -> {
             mElevatorMissionStep = ElevatorMissionStep.COMPLETED;
             updateMissionStepUI(0, "Đã tới điểm chờ", "Robot đã dừng tại " + hall.name + ".", true, "ĐÓNG");
@@ -5917,7 +5918,7 @@ public class DeliveryFragment extends Fragment {
         MissionFloor destination = returning ? mMissionSourceFloor : mMissionTargetFloor;
         mElevatorMissionStep = ElevatorMissionStep.WALKING_TO_HALL;
         mMissionTvRoute.setText(pickup.label + " → " + destination.label);
-        updateMissionStepUI(1, "Đang tới sảnh chờ thang", pickup.hall.name, false, "ĐANG ĐI TỚI SẢNH");
+        updateMissionStepUI(1, "Đang tìm đường tới sảnh chờ thang", pickup.hall.name, false, "ĐANG TÌM ĐƯỜNG");
         elevatorMqtt.setListener(new ElevatorMqttManager.ElevatorEventListener() {
             @Override
             public void onStateUpdated(String floor, String door, boolean stopped, String status) {
@@ -6558,20 +6559,88 @@ public class DeliveryFragment extends Fragment {
         }
     }
 
+    private void watchMissionHallPath(int generation, ElevatorMissionStep step, Runnable reportNoPath) {
+        stopMissionHallPathWatch();
+        mHallPathWarningListener = new StatusListener() {
+            @Override
+            public void onStatusUpdate(String type, String data) {
+                if (!Definition.STATUS_WARNING_REPORT.equals(type) || data == null
+                        || (!data.contains("path_planning_failure")
+                        && !data.contains(Definition.NAVIGATION_GLOBAL_PATH_FAILED))) return;
+                mHandler.post(() -> {
+                    if (mHallPathWarningListener == this && isCurrentMission(generation, step)) reportNoPath.run();
+                });
+            }
+        };
+        try {
+            RobotApi.getInstance().registerStatusListener(Definition.STATUS_WARNING_REPORT, mHallPathWarningListener);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to monitor RobotOS hall path warnings", e);
+        }
+    }
+
+    private void stopMissionHallPathWatch() {
+        StatusListener listener = mHallPathWarningListener;
+        mHallPathWarningListener = null;
+        if (listener == null) return;
+        try {
+            RobotApi.getInstance().unregisterStatusListener(listener);
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to remove RobotOS hall path listener", e);
+        }
+    }
+
+    private static String missionNavigationFailure(String point, int code, boolean failedToPlan) {
+        switch (code) {
+            case Definition.ERROR_NOT_ESTIMATE:
+                return "RobotOS đã mất định vị. Định vị lại robot trên bản đồ hiện tại.";
+            case Definition.ERROR_DESTINATION_NOT_EXIST:
+                return "RobotOS không tìm thấy điểm " + point + " trên bản đồ hiện tại.";
+            case Definition.STATUS_NAVI_OUT_MAP:
+                return "RobotOS từ chối điểm " + point + " vì nằm ngoài vùng đi được hoặc gần vùng bị chặn.";
+            case Definition.ERROR_DESTINATION_CAN_NOT_ARRAIVE:
+            case Definition.ERROR_NAVIGATION_AVOID_TIMEOUT:
+                return "RobotOS không thể tới " + point + ". Kiểm tra vật cản và lối đi.";
+            case Definition.ACTION_RESPONSE_ALREADY_RUN:
+            case Definition.ACTION_RESPONSE_REQUEST_RES_ERROR:
+                return "RobotOS đang thực hiện một lệnh điều hướng khác.";
+            default:
+                return failedToPlan ? "RobotOS chưa tìm được đường tới " + point
+                        + ". Kiểm tra lối đi và vị trí điểm trên bản đồ."
+                        : "RobotOS không đi được tới " + point + " (mã " + code + ").";
+        }
+    }
+
+    private void showMissionHallNavigation(String title, String detail, String action) {
+        mMissionTvStatusTitle.setText(title);
+        mMissionTvStatusDetail.setText(detail);
+        mMissionBtnAction.setText(action);
+    }
+
     private void navigateMissionPoint(int generation, String map, MissionPoint point, boolean cabin, String phase,
             String floor, String grant, Runnable arrived) {
         ElevatorMissionStep step = mElevatorMissionStep;
+        boolean hall = step == ElevatorMissionStep.TESTING_HALL || step == ElevatorMissionStep.WALKING_TO_HALL;
         confirmMissionMap(generation, step, map, () -> {
-
             RobotApi robot = RobotApi.getInstance();
             boolean[] finished = {false};
+            boolean[] failedToPlan = {false};
+            Runnable reportNoPath = () -> {
+                if (failedToPlan[0]) return;
+                failedToPlan[0] = true;
+                Log.w(TAG, "RobotOS could not plan a path to " + point.name);
+                showMissionHallNavigation("RobotOS chưa tìm được đường",
+                        "Kiểm tra lối đi và vị trí điểm " + point.name + " trên bản đồ.", "ĐANG CHỜ ĐƯỜNG");
+            };
             ActionListener listener = new ActionListener() {
-                private void result(boolean success) {
+                private void result(boolean success, int code) {
                     mHandler.post(() -> {
                         if (finished[0] || !isCurrentMission(generation, step)) return;
                         finished[0] = true;
+                        if (hall) stopMissionHallPathWatch();
                         if (!success) {
-                            failElevatorMission("RobotOS không đi được tới " + point.name + ".");
+                            Log.w(TAG, "RobotOS navigation ended at " + point.name + " with code " + code);
+                            failElevatorMission(missionNavigationFailure(point.name, code, failedToPlan[0]));
                             return;
                         }
                         confirmMissionMap(generation, step, map, () -> {
@@ -6584,7 +6653,7 @@ public class DeliveryFragment extends Fragment {
                 @Override
                 public void onResult(int status, String response) {
                     result(status == Definition.RESULT_OK
-                            && ("true".equalsIgnoreCase(response) || "succeed".equalsIgnoreCase(response)));
+                            && ("true".equalsIgnoreCase(response) || "succeed".equalsIgnoreCase(response)), status);
                 }
 
                 @Override
@@ -6594,12 +6663,42 @@ public class DeliveryFragment extends Fragment {
 
                 @Override
                 public void onError(int errorCode, String message) {
-                    result(errorCode == Definition.ERROR_IN_DESTINATION);
+                    result(errorCode == Definition.ERROR_IN_DESTINATION, errorCode);
                 }
 
                 @Override
                 public void onError(int errorCode, String message, String extra) {
                     onError(errorCode, message);
+                }
+
+                @Override
+                public void onStatusUpdate(int status, String data) {
+                    if (status == Definition.STATUS_NAVI_OUT_MAP || (hall && data != null
+                            && (Definition.NAVIGATION_OUT_MAP.equalsIgnoreCase(data.trim())
+                            || data.toLowerCase(Locale.ROOT).contains("the goal is out of map or more dangerous")))) {
+                        result(false, Definition.STATUS_NAVI_OUT_MAP);
+                        return;
+                    }
+                    if (!hall) return;
+                    mHandler.post(() -> {
+                        if (finished[0] || !isCurrentMission(generation, step)) return;
+                        if (status == Definition.STATUS_NAVI_GLOBAL_PATH_FAILED || status == Definition.STATUS_GOAL_OCCLUDED) {
+                            reportNoPath.run();
+                        } else if (status == Definition.STATUS_NAVI_GLOBAL_PATH_SUCCESS) {
+                            failedToPlan[0] = false;
+                            showMissionHallNavigation("Đã tìm được đường tới điểm chờ", point.name, "ĐANG ĐIỀU HƯỚNG");
+                        } else if (status == Definition.STATUS_START_NAVIGATION && !failedToPlan[0]) {
+                            showMissionHallNavigation("RobotOS đang điều hướng", point.name, "ĐANG ĐIỀU HƯỚNG");
+                        } else if (status == Definition.STATUS_NAVI_AVOID && !failedToPlan[0]) {
+                            showMissionHallNavigation("Đang tránh vật cản",
+                                    "RobotOS đang tìm lối tới " + point.name + ".", "ĐANG CHỜ ĐƯỜNG");
+                        }
+                    });
+                }
+
+                @Override
+                public void onStatusUpdate(int status, String data, String extra) {
+                    onStatusUpdate(status, TextUtils.isEmpty(data) ? extra : data);
                 }
             };
             try {
@@ -6608,6 +6707,7 @@ public class DeliveryFragment extends Fragment {
                     return;
                 }
                 robot.updateRadarStatus(0, true, null);
+                if (hall) watchMissionHallPath(generation, step, reportNoPath);
 
                 int accepted;
                 if (cabin) {
@@ -6630,7 +6730,7 @@ public class DeliveryFragment extends Fragment {
                             MISSION_NAVIGATION_TIMEOUT_MS, listener);
                 }
                 if (accepted < 0) {
-                    failElevatorMission("RobotOS từ chối điều hướng tới " + point.name + ".");
+                    failElevatorMission(missionNavigationFailure(point.name, accepted, false));
                     return;
                 }
             } catch (Exception e) {
@@ -6639,7 +6739,8 @@ public class DeliveryFragment extends Fragment {
             }
             mHandler.postDelayed(() -> {
                 if (!finished[0] && isCurrentMission(generation, step)) {
-                    failElevatorMission("RobotOS chưa xác nhận kết thúc điều hướng tới " + point.name + ".");
+                    failElevatorMission(failedToPlan[0] ? missionNavigationFailure(point.name, 0, true)
+                            : "RobotOS chưa xác nhận kết thúc điều hướng tới " + point.name + ".");
                 }
             }, MISSION_NAVIGATION_TIMEOUT_MS + 5000);
         });
@@ -6672,6 +6773,7 @@ public class DeliveryFragment extends Fragment {
         if (!elevatorMissionRunning()) return;
         boolean hallTest = mElevatorMissionStep == ElevatorMissionStep.TESTING_HALL;
         mElevatorMissionGeneration++;
+        stopMissionHallPathWatch();
         elevatorMqtt.setListener(null);
         if (mMissionTripActive) elevatorMqtt.abandonTrip();
         mMissionTripActive = false;
@@ -6695,6 +6797,7 @@ public class DeliveryFragment extends Fragment {
 
     private void closeElevatorMission() {
         mElevatorMissionGeneration++;
+        stopMissionHallPathWatch();
         mElevatorMissionStep = ElevatorMissionStep.IDLE;
         if (mElevatorMissionDialog != null) {
             mElevatorMissionDialog.dismiss();

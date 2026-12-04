@@ -747,6 +747,23 @@ public class CloudRobotManager {
         }).start();
     }
 
+    private void uploadElevatorMapStations(String mapName) {
+        new Thread(() -> {
+            try {
+                JsonArray places = RobotMapManager.getStoredMapPlaces(mapName);
+                if (places.size() == 0) return;
+                JsonObject payload = new JsonObject();
+                payload.addProperty("type", "MAP_STATIONS");
+                payload.addProperty("robotId", getRobotId());
+                payload.addProperty("mapName", mapName);
+                payload.add("places", places);
+                sendJson(payload.toString());
+            } catch (Exception e) {
+                Log.w(TAG, "Could not send the saved points for " + mapName, e);
+            }
+        }, "fleet-elevator-map").start();
+    }
+
     private void handleIncomingCloudMessage(WebSocketClient source, String jsonString) {
         if (source != mWebSocketClient) return;
         try {
@@ -820,7 +837,14 @@ public class CloudRobotManager {
                     String parameter = json.has("parameter") ? json.get("parameter").getAsString() : "";
                     if (!TextUtils.isEmpty(command)) {
                         String cUpper = command.trim().toUpperCase();
-                        if (cUpper.equals("GET_MAP") || cUpper.equals("REQUEST_MAP") || cUpper.equals("SYNC_MAP") || cUpper.equals("CMD_GET_MAP_DATA")) {
+                        if (cUpper.equals("GET_ELEVATOR_MAP")) {
+                            for (String map : RobotMapManager.getAvailableMapList()) {
+                                if (map.equalsIgnoreCase(parameter)) {
+                                    uploadElevatorMapStations(map);
+                                    break;
+                                }
+                            }
+                        } else if (cUpper.equals("GET_MAP") || cUpper.equals("REQUEST_MAP") || cUpper.equals("SYNC_MAP") || cUpper.equals("CMD_GET_MAP_DATA")) {
                             uploadStationsToCloud(parameter);
                             uploadCurrentMapToCloud(parameter);
                             sendAvailableMapsToCloud();
