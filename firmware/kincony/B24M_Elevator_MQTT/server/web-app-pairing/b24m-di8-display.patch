@@ -1,0 +1,52 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index dbe8718..ed1b2bf 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8338,7 +8338,7 @@
+           <dl style="display:grid; grid-template-columns:max-content 1fr; column-gap:10px; row-gap:4px; margin:6px 0 10px;">
+             <dt>Tầng RFID hiện tại</dt><dd class="b24m-calib-rfid-floor" style="margin:0;">—</dd>
+             <dt>RFID DEC gần nhất</dt><dd class="b24m-calib-rfid-dec" style="margin:0; font-family:monospace; overflow-wrap:anywhere;">—</dd>
+-            <dt>Cảm biến cửa IN8</dt><dd class="b24m-calib-door" style="margin:0;">—</dd>
++            <dt>DI8 · Tín hiệu cửa mở</dt><dd class="b24m-calib-door" style="margin:0;">—</dd>
+             <dt>Bộ điều khiển</dt><dd class="b24m-calib-controller" style="margin:0;">—</dd>
+           </dl>
+           <section style="border-top:1px solid #e2e8f0; padding-top:8px;">
+@@ -8370,7 +8370,7 @@
+             <h4 style="margin:10px 0 4px;">B24M → Robot · Trạng thái cabin</h4>
+             <dl style="display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 10px; margin:6px 0 10px;">
+               <dt>Tầng hiện tại</dt><dd class="b24m-monitor-floor" style="margin:0;">-</dd>
+-              <dt>DI8 · Cảm biến cửa</dt><dd class="b24m-monitor-di8" style="margin:0;">-</dd>
++              <dt>DI8 · Tín hiệu cửa mở</dt><dd class="b24m-monitor-di8" style="margin:0;">-</dd>
+               <dt>DO24 · Lệnh mở cửa</dt><dd class="b24m-monitor-do24" style="margin:0;">-</dd>
+               <dt>Cập nhật B24M</dt><dd class="b24m-monitor-updated" style="margin:0;">-</dd>
+             </dl>
+@@ -8540,7 +8540,7 @@
+     }
+ 
+     function b24mMonitorDi8(value, fallback = "Chưa rõ") {
+-      return value === true ? "Cửa mở (ON)" : value === false ? "Cửa đóng (OFF)" : fallback;
++      return value === true ? "Có tín hiệu mở" : value === false ? "Không có tín hiệu mở" : fallback;
+     }
+ 
+     function b24mMonitorDo24(value, fallback = "Chưa rõ") {
+@@ -8638,7 +8638,7 @@
+         if (event.code) details.push("Mã: " + b24mMonitorValue(event.code));
+         if (event.direction === "state" || event.type === "STATE") {
+           details.push("Tầng: " + floor(event.currentFloor),
+-            "DI8: " + b24mMonitorDi8(event.doorInput8), "DO24: " + b24mMonitorDo24(event.doorOutput24));
++            "DI8 · Tín hiệu cửa mở · " + b24mMonitorDi8(event.doorInput8), "DO24: " + b24mMonitorDo24(event.doorOutput24));
+         }
+         return b24mMonitorRow(title, details.join(" · "), b24mMonitorTime(event.ts));
+       });
+@@ -9072,9 +9072,8 @@
+       panel.querySelector(".b24m-calib-rfid-floor").textContent =
+         floor ? "Tầng " + floor : online ? (rfidDec ? "Chưa có tầng hợp lệ" : "Chưa đọc") : "—";
+       panel.querySelector(".b24m-calib-rfid-dec").textContent = rfidDec || (online ? "Chưa đọc" : "—");
+-      panel.querySelector(".b24m-calib-door").textContent = !online ? "—"
+-        : state.doorInput8 === true ? "Cửa mở · ON"
+-        : state.doorInput8 === false ? "Cửa đóng · OFF" : "Chưa đọc";
++      panel.querySelector(".b24m-calib-door").textContent =
++        online ? b24mMonitorDi8(state.doorInput8, "Chưa đọc") : "—";
+       const controller = online ? b24mControllerStatusText(state.controllerStatus) : "—";
+       const fault = online && typeof state.faultCode === "string" && state.faultCode !== "NONE" &&
+         /^[A-Z][A-Z0-9_-]{0,63}$/.test(state.faultCode) ? state.faultCode : "";

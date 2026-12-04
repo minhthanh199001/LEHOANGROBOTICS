@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
     [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
-    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints', 'FloorPointsReload')][string]$Release = 'StatusPoll',
+    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints', 'FloorPointsReload', 'Di8Presentation')][string]$Release = 'StatusPoll',
     [ValidateNotNullOrEmpty()][string]$ProjectRoot = $PSScriptRoot
 )
 
@@ -32,6 +32,10 @@ if ($Release -eq 'CabinSave') {
     $beforeSha = '0E4DA12E701C268C659745902E09661833C48EC79E5EC3BE266AF2CA7C13CA84'
     $afterSha = 'CB569A1625CEB0D8BFA4DD78C0A91E0FC5E4DAA47EB55BDB089A2A48BB99A6E4'
     $releaseFolder = 'b24m-floor-points-reload-20261204'
+} elseif ($Release -eq 'Di8Presentation') {
+    $beforeSha = 'E24337754FCD1265304B4575683F1DDB14341F5330B59F5D3500BDD3ACCDB3BD'
+    $afterSha = '3FF981148E829138CD880C7FF4D79CE01F83B5E2D8E12A3B4C6789F5CDB4A104'
+    $releaseFolder = 'b24m-di8-display-20261204'
 }
 $releaseRoot = Join-Path (Join-Path $ProjectRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'
