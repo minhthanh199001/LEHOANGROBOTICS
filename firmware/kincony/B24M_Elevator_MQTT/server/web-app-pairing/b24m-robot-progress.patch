@@ -1,0 +1,361 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 6035da8..a916c5f 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -48,6 +48,11 @@ public class MqttBrokerService
+     private static readonly TimeSpan s_benchRecoveryDelay = TimeSpan.FromSeconds(12);
+     private const int MaxB24mRobots = 8;
+     private const int MaxB24mMonitorEvents = 48;
++    private const string RobotProgressType = "ROBOT_PROGRESS";
++    private const int MaxRobotMissions = 512;
++    private const int MaxRetiredRobotMissions = 8;
++    private static readonly TimeSpan s_robotMissionRetention = TimeSpan.FromMinutes(30);
++    private static readonly TimeSpan s_robotMissionFreshness = TimeSpan.FromSeconds(20);
+     private static readonly object s_clientSessionKey = new();
+     private static readonly Regex s_mqttId = new(@"\A[a-z0-9][a-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant);
+     private static readonly string[] s_utcFormats =
+@@ -74,7 +79,17 @@ public class MqttBrokerService
+     private sealed record B24mRobotLink(string RobotId, DateTimeOffset LastSyncAt,
+         string? WaitingPickupFloor, string? WaitingDestinationFloor);
+     private sealed record B24mMqttMonitor(bool Online, string? CurrentFloor, bool? DoorInput8, bool? DoorOutput24,
+-        DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events, B24mRobotLink[] RobotLinks);
++        DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events, B24mRobotLink[] RobotLinks,
++        RobotMissionProgress[] RobotMissions);
++
++    private sealed record RobotMissionProgress(string RobotId, string MissionId, int Seq, string PickupFloor,
++        string DestinationFloor, string Phase, string? FailedPhase, string? ReasonCode,
++        DateTimeOffset Timestamp, DateTimeOffset ReceivedAt);
++    private sealed class RobotMissionEntry(RobotMissionProgress progress)
++    {
++        public RobotMissionProgress Progress = progress;
++        public readonly Queue<string> RetiredMissionIds = new();
++    }
+ 
+     private sealed class B24mMonitorProgress(B24mMonitorRobot view)
+     {
+@@ -106,6 +121,8 @@ public class MqttBrokerService
+     }
+ 
+     private readonly ConcurrentDictionary<string, MqttClientSessionInfo> _sessions = new(StringComparer.OrdinalIgnoreCase);
++    private readonly object _robotMissionsLock = new();
++    private readonly Dictionary<(string Store, string Elevator, string Robot), RobotMissionEntry> _robotMissions = new();
+ 
+     private static readonly JsonSerializerOptions s_jsonOpts = new()
+     {
+@@ -388,12 +405,24 @@ public class MqttBrokerService
+             }
+ 
+             // Validate JSON v=1 & matching IDs with topic
+-            if (!ValidateElevatorPayload(payload, storeId, elevatorId, subKind, robotId))
++            if (!ValidateElevatorPayload(payload, storeId, elevatorId, subKind, robotId, out var messageType))
+             {
+                 _logger.LogWarning("MQTT invalid v1 payload on {Topic} by {ClientId}", topic, args.ClientId);
+                 args.ProcessPublish = false;
+                 return;
+             }
++            if (messageType == RobotProgressType)
++            {
++                // Robot mission telemetry is for Fleet only. Never relay it to the cabin.
++                args.ProcessPublish = false;
++                if (session.Role == "robot" && subKind == "up" && topic ==
++                    $"lh/elevator/v1/stores/{storeId}/elevators/{elevatorId}/robots/{session.RobotId}/up" &&
++                    s_mqttId.IsMatch(storeId) && s_mqttId.IsMatch(elevatorId) &&
++                    args.ApplicationMessage.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce &&
++                    TryReadRobotMissionProgress(segment, robotId, out var progress))
++                    ObserveRobotMissionProgress(storeId, elevatorId, session, progress);
++                return;
++            }
+             if (session.IsB24m && subKind == "state" && !UpdateB24mStatus(segment, session))
+                 args.ProcessPublish = false;
+             else if ((subKind == "up" && session.Role == "robot") || (subKind == "down" && session.IsB24m))
+@@ -472,14 +501,17 @@ public class MqttBrokerService
+         return false;
+     }
+ 
+-    private static bool ValidateElevatorPayload(string payload, string storeId, string elevatorId, string subKind, string robotId)
++    private static bool ValidateElevatorPayload(string payload, string storeId, string elevatorId, string subKind,
++        string robotId, out string? messageType)
+     {
++        messageType = null;
+         try
+         {
+             using var doc = JsonDocument.Parse(payload);
+             var root = doc.RootElement;
+             if (!root.TryGetProperty("v", out var vEl) || vEl.GetInt32() != 1) return false;
+-            if (!root.TryGetProperty("type", out var tEl) || string.IsNullOrWhiteSpace(tEl.GetString())) return false;
++            messageType = ReadString(root, "type");
++            if (string.IsNullOrWhiteSpace(messageType)) return false;
+             if (!root.TryGetProperty("msgId", out var mEl) || string.IsNullOrWhiteSpace(mEl.GetString())) return false;
+             if (!root.TryGetProperty("ts", out var tsEl) || string.IsNullOrWhiteSpace(tsEl.GetString())) return false;
+             if (!root.TryGetProperty("storeId", out var sEl) || sEl.GetString() != storeId) return false;
+@@ -831,6 +863,133 @@ public class MqttBrokerService
+             number is >= 1 and <= 23 && number.ToString(CultureInfo.InvariantCulture) == floor ? floor : null;
+     }
+ 
++    private static bool IsTerminalRobotPhase(string phase) => phase is "COMPLETED" or "STOPPED";
++
++    private static bool IsActiveRobotPhase(string? phase) => phase is "WALKING_TO_HALL" or "WAITING_TO_CALL" or
++        "WAITING_PICKUP" or "REQUESTING_ENTRY" or "ENTERING" or "RIDING" or "LOCALIZING" or "WAITING_EXIT" or
++        "EXITING" or "WAITING_RELEASE" or "DELIVERING" or "WAITING_CUSTOMER" or "RETURNING";
++
++    private static bool IsRobotStopReason(string? code) => code is "POSITION_UNCONFIRMED" or "MAP_UNCONFIRMED" or
++        "NAVIGATION_FAILED" or "ROBOT_NOT_READY" or "B24M_NOT_READY" or "MQTT_INTERRUPTED" or "CANCELED" or
++        "MISSION_INTERRUPTED" or "TRIP_FAILED" or "MISSION_FAILED";
++
++    private static bool TryReadRobotMissionProgress(ArraySegment<byte> payload, string robotId,
++        out RobotMissionProgress progress)
++    {
++        progress = null!;
++        if (payload.Array == null || payload.Count is < 1 or > 2047) return false;
++        try
++        {
++            using var doc = JsonDocument.Parse(payload.AsMemory(), new JsonDocumentOptions { MaxDepth = 8 });
++            var root = doc.RootElement;
++            var now = DateTimeOffset.UtcNow;
++            var missionId = ReadString(root, "missionId");
++            var phase = ReadString(root, "phase");
++            var pickupFloor = ReadWaitingFloor(root, "pickupFloor");
++            var destinationFloor = ReadWaitingFloor(root, "destinationFloor");
++            if (!IsCanonicalUuid(ReadString(root, "msgId")) || !IsCanonicalUuid(ReadString(root, "robotSessionId")) ||
++                !IsCanonicalUuid(missionId) || pickupFloor == null || destinationFloor == null || pickupFloor == destinationFloor ||
++                phase == null || (!IsActiveRobotPhase(phase) && !IsTerminalRobotPhase(phase)) ||
++                !root.TryGetProperty("seq", out var seqProperty) || seqProperty.ValueKind != JsonValueKind.Number ||
++                !seqProperty.TryGetInt32(out var seq) || seq < 1 ||
++                !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
++                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var stamp) || !IsFresh(stamp, now, 10))
++                return false;
++
++            var failedPhase = ReadString(root, "failedPhase");
++            var reasonCode = ReadString(root, "reasonCode");
++            if (root.TryGetProperty("failedPhase", out var failure) && failure.ValueKind is not (JsonValueKind.Null or JsonValueKind.String) ||
++                root.TryGetProperty("reasonCode", out var reason) && reason.ValueKind is not (JsonValueKind.Null or JsonValueKind.String))
++                return false;
++            if (phase == "STOPPED")
++            {
++                if (!IsActiveRobotPhase(failedPhase) || !IsRobotStopReason(reasonCode)) return false;
++            }
++            else if (failedPhase != null || (reasonCode != null &&
++                (phase != "WAITING_TO_CALL" || reasonCode is not ("B24M_NOT_READY" or "MQTT_INTERRUPTED" or "B24M_BENCH" or "WAITING_SYNC"))))
++                return false;
++
++            progress = new RobotMissionProgress(robotId, missionId!, seq, pickupFloor, destinationFloor, phase,
++                failedPhase, reasonCode, stamp, now);
++            return true;
++        }
++        catch (JsonException)
++        {
++            return false;
++        }
++    }
++
++    private void ObserveRobotMissionProgress(string store, string elevator, MqttClientSessionInfo session,
++        RobotMissionProgress progress)
++    {
++        var key = (store, elevator, progress.RobotId);
++        lock (_robotMissionsLock)
++        {
++            if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session) ||
++                !_db.IsElevatorBindingEnabled(store, elevator, progress.RobotId))
++                return;
++
++            if (_robotMissions.TryGetValue(key, out var entry))
++            {
++                var previous = entry.Progress;
++                if (progress.Timestamp < previous.Timestamp) return;
++                if (progress.MissionId == previous.MissionId)
++                {
++                    if (IsTerminalRobotPhase(previous.Phase) || progress.Seq < previous.Seq ||
++                        progress.PickupFloor != previous.PickupFloor || progress.DestinationFloor != previous.DestinationFloor ||
++                        (progress.Seq == previous.Seq && (progress.Timestamp <= previous.Timestamp ||
++                        (progress with { Timestamp = previous.Timestamp, ReceivedAt = previous.ReceivedAt }) != previous)))
++                        return;
++                }
++                else
++                {
++                    if (progress.Timestamp <= previous.Timestamp || entry.RetiredMissionIds.Contains(progress.MissionId)) return;
++                    if (entry.RetiredMissionIds.Count == MaxRetiredRobotMissions) entry.RetiredMissionIds.Dequeue();
++                    entry.RetiredMissionIds.Enqueue(previous.MissionId);
++                }
++                entry.Progress = progress;
++                return;
++            }
++
++            if (_robotMissions.Count == MaxRobotMissions)
++            {
++                var oldest = _robotMissions.MinBy(item => item.Value.Progress.ReceivedAt).Key;
++                _robotMissions.Remove(oldest);
++            }
++            _robotMissions.Add(key, new RobotMissionEntry(progress));
++        }
++    }
++
++    private void ForgetRevokedRobotMissions(Func<(string Store, string Elevator, string Robot), bool> inScope)
++    {
++        lock (_robotMissionsLock)
++        {
++            foreach (var key in _robotMissions.Keys.Where(inScope).ToArray())
++            {
++                if (!_db.IsElevatorBindingEnabled(key.Store, key.Elevator, key.Robot)) _robotMissions.Remove(key);
++            }
++        }
++    }
++
++    private RobotMissionProgress[] GetRobotMissions(string store, string elevator, HashSet<string> boundRobots)
++    {
++        var now = DateTimeOffset.UtcNow;
++        var result = new List<RobotMissionProgress>();
++        lock (_robotMissionsLock)
++        {
++            foreach (var robot in boundRobots.Order(StringComparer.Ordinal))
++            {
++                var key = (store, elevator, robot);
++                if (!_robotMissions.TryGetValue(key, out var entry)) continue;
++                var progress = entry.Progress;
++                var age = now - progress.ReceivedAt;
++                if (age > s_robotMissionRetention) _robotMissions.Remove(key);
++                else if (age <= s_robotMissionFreshness || IsTerminalRobotPhase(progress.Phase)) result.Add(progress);
++            }
++        }
++        return result.ToArray();
++    }
++
+     private static void ObserveRobotSync(JsonElement root, MqttClientSessionInfo session,
+         (string Store, string Elevator) cabin, DateTimeOffset now, DateTimeOffset ts)
+     {
+@@ -940,8 +1099,9 @@ public class MqttBrokerService
+         if (!UsesPhysicalB24m(cabin)) return null;
+         var boundRobots = new HashSet<string>(robotIds, StringComparer.Ordinal);
+         var links = GetB24mRobotLinks((cabin!.StoreId, cabin.ElevatorId), boundRobots);
++        var missions = GetRobotMissions(cabin.StoreId, cabin.ElevatorId, boundRobots);
+         var offline = new B24mMqttMonitor(false, null, null, null, null,
+-            Array.Empty<B24mMonitorRobot>(), Array.Empty<B24mMonitorEvent>(), links);
++            Array.Empty<B24mMonitorRobot>(), Array.Empty<B24mMonitorEvent>(), links, missions);
+         if (FindAuthorizedBenchSession(cabin) is not { } session) return offline;
+         lock (session.BenchLock)
+         {
+@@ -955,7 +1115,7 @@ public class MqttBrokerService
+             var events = session.MonitorEvents.Select(item => item.Event).Reverse()
+                 .Where(entry => entry.RobotId == null || boundRobots.Contains(entry.RobotId)).ToArray();
+             return new B24mMqttMonitor(fresh, fresh ? status!.CurrentFloor : null,
+-                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events, links);
++                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events, links, missions);
+         }
+     }
+ 
+@@ -1260,11 +1420,12 @@ public class MqttBrokerService
+ 
+     public async Task RefreshB24mBindingsAsync(string storeId, string elevatorId)
+     {
++        string store = MqttIdHelper.Normalize(storeId);
++        string elevator = MqttIdHelper.Normalize(elevatorId);
++        ForgetRevokedRobotMissions(key => key.Store == store && key.Elevator == elevator);
+         if (_mqttServer is not { IsStarted: true } server)
+             return;
+ 
+-        string store = MqttIdHelper.Normalize(storeId);
+-        string elevator = MqttIdHelper.Normalize(elevatorId);
+         var cabin = FindCabin(store, elevator);
+         foreach (var session in _sessions.Values.Where(s => s.Role == "controller" && InScope(s, store, elevator)))
+         {
+@@ -1280,8 +1441,9 @@ public class MqttBrokerService
+ 
+     public async Task RevokeRobotBindingAsync(string robotId)
+     {
+-        if (_mqttServer == null) return;
+         string norm = MqttIdHelper.Normalize(robotId);
++        ForgetRevokedRobotMissions(key => key.Robot == norm);
++        if (_mqttServer == null) return;
+         foreach (var kv in _sessions.Where(x => x.Value.Role == "robot" && string.Equals(x.Value.RobotId, norm, StringComparison.OrdinalIgnoreCase)).ToList())
+         {
+             try
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 0c22b4c..9f7471f 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8569,6 +8569,39 @@
+       }
+     }
+ 
++    const b24mRobotMissionPhases = new Map([
++      ["WALKING_TO_HALL", "Đang đi tới điểm chờ thang"],
++      ["WAITING_TO_CALL", "Đang chờ gửi lệnh gọi"],
++      ["WAITING_PICKUP", "Đang đợi thang đến tầng đón"],
++      ["REQUESTING_ENTRY", "Đang xin vào cabin"],
++      ["ENTERING", "Đang vào cabin"],
++      ["RIDING", "Đang đi thang tới tầng đích"],
++      ["LOCALIZING", "Đang đổi bản đồ và xác định vị trí"],
++      ["WAITING_EXIT", "Đang đợi tín hiệu ra cabin"],
++      ["EXITING", "Đang ra cabin"],
++      ["WAITING_RELEASE", "Đang đợi kết thúc lượt thang"],
++      ["DELIVERING", "Đang di chuyển tới điểm giao hàng"],
++      ["WAITING_CUSTOMER", "Đang chờ bàn giao hàng"],
++      ["RETURNING", "Đang quay về điểm chờ"],
++      ["COMPLETED", "Đã hoàn thành"],
++      ["STOPPED", "Đã dừng"]
++    ]);
++
++    const b24mRobotMissionReasons = new Map([
++      ["POSITION_UNCONFIRMED", "Chưa xác nhận được vị trí robot"],
++      ["MAP_UNCONFIRMED", "Chưa xác nhận được bản đồ tầng"],
++      ["NAVIGATION_FAILED", "Robot báo lỗi di chuyển"],
++      ["ROBOT_NOT_READY", "Robot chưa sẵn sàng"],
++      ["B24M_NOT_READY", "B24M chưa sẵn sàng"],
++      ["B24M_BENCH", "B24M đang ở chế độ bàn thử"],
++      ["WAITING_SYNC", "Đang đợi đồng bộ MQTT với B24M"],
++      ["MQTT_INTERRUPTED", "Kết nối MQTT bị gián đoạn"],
++      ["CANCELED", "Nhiệm vụ đã bị hủy"],
++      ["MISSION_INTERRUPTED", "Nhiệm vụ bị gián đoạn"],
++      ["TRIP_FAILED", "Lượt đi thang gặp lỗi"],
++      ["MISSION_FAILED", "Robot báo lỗi nhiệm vụ"]
++    ]);
++
+     function b24mMonitorStage(value) {
+       return value === "QUEUED" ? "Đợi lượt kế tiếp" : b24mMonitorValue(value, "");
+     }
+@@ -8660,15 +8693,22 @@
+         .filter(robot => typeof robot?.robotId === "string").map(robot => [robot.robotId, robot]));
+       const robotLinks = new Map((Array.isArray(data?.robotLinks) ? data.robotLinks : [])
+         .filter(link => typeof link?.robotId === "string").map(link => [link.robotId, link]));
++      const robotMissions = new Map((Array.isArray(data?.robotMissions) ? data.robotMissions : [])
++        .filter(mission => typeof mission?.robotId === "string").map(mission => [mission.robotId, mission]));
+       const { storeId, elevatorId } = view.elevator;
+       const bindings = (currentElevatorsData?.bindings || []).filter(binding =>
+         binding.enabled && binding.storeId === storeId && binding.elevatorId === elevatorId);
+       const rows = (bindings.length ? bindings : [null]).map(binding => {
+         const robot = observed.get(binding?.robotId);
+         const link = robotLinks.get(binding?.robotId);
++        const mission = robotMissions.get(binding?.robotId);
+         const activeTrip = robot?.stage && !["COMPLETED", "SKIPPED", "FAILED"].includes(robot.stage);
+         const waitingAtLobby = !activeTrip && link?.waitingPickupFloor && link?.waitingDestinationFloor;
+         const controller = waitingAtLobby ? null : robot;
++        const useMissionFloors = mission &&
++          !(activeTrip && Date.parse(robot.updatedAt) >= Date.parse(mission.timestamp));
++        const pickupFloor = useMissionFloors ? mission.pickupFloor : waitingAtLobby ? link.waitingPickupFloor : robot?.pickupFloor;
++        const destinationFloor = useMissionFloors ? mission.destinationFloor : waitingAtLobby ? link.waitingDestinationFloor : robot?.requestedFloor;
+         const summary = document.createElement("section");
+         summary.style.cssText = "border-top:1px solid #e2e8f0;padding:8px 0;overflow-wrap:anywhere";
+         const heading = document.createElement("p");
+@@ -8680,8 +8720,8 @@
+         directions.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:8px 16px";
+         directions.append(
+           b24mMonitorFieldGroup("Robot → B24M", [
+-            ["Tầng đón", floor(waitingAtLobby ? link.waitingPickupFloor : robot?.pickupFloor)],
+-            ["Tầng đích yêu cầu", floor(waitingAtLobby ? link.waitingDestinationFloor : robot?.requestedFloor)],
++            ["Tầng đón", floor(pickupFloor)],
++            ["Tầng đích yêu cầu", floor(destinationFloor)],
+             ["Trạng thái robot", waitingAtLobby ? "Đang đợi thang" : b24mMonitorRobotStatus(robot?.robotStatus, "-")]
+           ]),
+           b24mMonitorFieldGroup("B24M → Robot", [
+@@ -8689,6 +8729,12 @@
+             ["Tầng đang thực thi", floor(controller?.activeFloor)],
+             ["Pha", b24mMonitorValue(controller?.phase, "-")],
+             ["Trạng thái lượt", b24mMonitorStage(controller?.stage) || "-"]
++          ]),
++          b24mMonitorFieldGroup("Tiến độ robot", [
++            ["Giai đoạn", b24mRobotMissionPhases.get(mission?.phase) ?? "-"],
++            ["Dừng tại", b24mRobotMissionPhases.get(mission?.failedPhase) ?? "-"],
++            ["Lý do", b24mRobotMissionReasons.get(mission?.reasonCode) ?? "-"],
++            ["Cập nhật", b24mMonitorTime(mission?.timestamp, "-")]
+           ])
+         );
+         const stamp = document.createElement("p");
