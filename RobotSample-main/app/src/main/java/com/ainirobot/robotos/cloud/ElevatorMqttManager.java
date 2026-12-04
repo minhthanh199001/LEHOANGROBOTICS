@@ -143,19 +143,13 @@ public final class ElevatorMqttManager {
     }
 
     public enum TripStartBlocker {
-        NONE, MISSING_BINDING, CONNECTING_TO_BROKER, WAITING_FOR_STATE, BENCH_PROFILE,
-        CONTROLLER_NOT_READY, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
+        NONE, MISSING_BINDING, CONNECTING_TO_BROKER, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
     }
 
-    public TripStartBlocker getTripStartBlocker() {
+    public TripStartBlocker getCallBlocker() {
         if (!isConfigured()) return TripStartBlocker.MISSING_BINDING;
         if (!subscribed) return TripStartBlocker.CONNECTING_TO_BROKER;
-        if (state == null || !state.isFresh(state.session, System.currentTimeMillis(), SystemClock.elapsedRealtime())) {
-            return TripStartBlocker.WAITING_FOR_STATE;
-        }
-        if (state.benchProfile) return TripStartBlocker.BENCH_PROFILE;
-        if (!oneOf(state.status, "READY", "BUSY")) return TripStartBlocker.CONTROLLER_NOT_READY;
-        if (!isSynced() || !freshState()) return TripStartBlocker.WAITING_FOR_SYNC;
+        if (!isSynced()) return TripStartBlocker.WAITING_FOR_SYNC;
         if (!requestStorageHealthy || request != null || pending != null) {
             return TripStartBlocker.PREVIOUS_REQUEST_PENDING;
         }
@@ -163,7 +157,7 @@ public final class ElevatorMqttManager {
     }
 
     public boolean callElevator(String pickupFloor, String destinationFloor) {
-        if (getTripStartBlocker() != TripStartBlocker.NONE || !ElevatorProtocol.floor(pickupFloor) ||
+        if (getCallBlocker() != TripStartBlocker.NONE || !ElevatorProtocol.floor(pickupFloor) ||
                 !ElevatorProtocol.floor(destinationFloor) || pickupFloor.equals(destinationFloor)) return false;
         Request call = new Request(config.scope, uuid(), pickupFloor, destinationFloor, System.currentTimeMillis());
         if (!saveRequest(call)) return false;
@@ -204,7 +198,8 @@ public final class ElevatorMqttManager {
     }
 
     private boolean validStart(String phase, String floor, String grant) {
-        return locallyActive && isSynced() && request != null && trip != null && freshState() && state.doorSafeAt(floor) &&
+        return locallyActive && isSynced() && request != null && trip != null && freshState() &&
+                !state.benchProfile && state.doorSafeAt(floor) &&
                 trip.validGrant(phase, floor, grant, System.currentTimeMillis());
     }
 
@@ -487,7 +482,9 @@ public final class ElevatorMqttManager {
 
     private void checkSupervision() {
         if (!locallyActive) return;
-        if (!freshState() || oneOf(state.status, "ERROR", "RECOVERY", "NOT_READY")) {
+        // Let B24M decide whether to accept the initial CALL. No crossing can start without a trip.
+        if (trip == null && pending != null && "CALL".equals(pending.kind)) return;
+        if (!freshState() || state.benchProfile || oneOf(state.status, "ERROR", "RECOVERY", "NOT_READY")) {
             loseTrip("Mất trạng thái mới hoặc B24M chưa sẵn sàng.");
         } else if (approvedGrant != null && !state.doorSafeAt(trip != null ? trip.target : null)) {
             loseTrip("B24M không còn xác nhận cửa mở và cabin dừng đúng tầng.");

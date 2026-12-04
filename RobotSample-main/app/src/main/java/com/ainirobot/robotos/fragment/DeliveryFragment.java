@@ -398,9 +398,10 @@ public class DeliveryFragment extends Fragment {
 
     private static final double MISSION_ARRIVAL_METERS = 0.35;
     private static final int MISSION_NAVIGATION_TIMEOUT_MS = 90000;
+    private static final int MISSION_MQTT_RETRY_MS = 1000;
 
     private enum ElevatorMissionStep {
-        IDLE, WALKING_TO_HALL, WAITING_PICKUP, REQUESTING_ENTRY, ENTERING, RIDING, LOCALIZING,
+        IDLE, WALKING_TO_HALL, WAITING_TO_CALL, WAITING_PICKUP, REQUESTING_ENTRY, ENTERING, RIDING, LOCALIZING,
         WAITING_EXIT, EXITING, WAITING_RELEASE, DELIVERING, WAITING_CUSTOMER, RETURNING_HOME, COMPLETED, STOPPED
     }
 
@@ -5724,9 +5725,8 @@ public class DeliveryFragment extends Fragment {
             showMissionNotice("Robot đang thực hiện nhiệm vụ liên tầng.");
             return;
         }
-        String blocker = missionStartBlocker();
-        if (blocker != null) {
-            showMissionNotice(blocker);
+        if (!missionRobotReady()) {
+            showMissionNotice("Robot cần kết nối CoreService, nhả nút dừng và định vị trước khi đi thang.");
             return;
         }
 
@@ -5749,27 +5749,6 @@ public class DeliveryFragment extends Fragment {
                 .show();
     }
 
-    private String missionStartBlocker() {
-        switch (elevatorMqtt.getTripStartBlocker()) {
-            case MISSING_BINDING:
-                return "Lucki chưa nhận cấu hình MQTT thang máy từ Fleet.";
-            case CONNECTING_TO_BROKER:
-                return "Đã có binding. Lucki đang chờ kết nối broker MQTT thang máy.";
-            case WAITING_FOR_STATE:
-                return "Đã kết nối broker MQTT. Lucki đang chờ trạng thái mới từ B24M.";
-            case BENCH_PROFILE:
-                return "B24M đang chạy chế độ bàn thử. Giao hàng liên tầng chưa khả dụng.";
-            case CONTROLLER_NOT_READY:
-                return "B24M chưa sẵn sàng nhận chuyến. Xem trạng thái cabin trên Fleet.";
-            case WAITING_FOR_SYNC:
-                return "Đã có binding. Lucki đang chờ B24M xác nhận đồng bộ MQTT.";
-            case PREVIOUS_REQUEST_PENDING:
-                return "Lucki chưa đối soát xong dữ liệu lượt thang trước.";
-            default:
-                return missionRobotReady() ? null
-                        : "Robot cần kết nối CoreService, nhả nút dừng và định vị trước khi đi thang.";
-        }
-    }
 
     private MissionFloor findMissionFloor(String map) {
         RobotMapManager.FloorItem matching = null;
@@ -5808,9 +5787,8 @@ public class DeliveryFragment extends Fragment {
             MissionPoint home) {
         Context context = getContext();
         if (context == null || !isResumed() || mElevatorMissionStep != ElevatorMissionStep.IDLE) return;
-        String blocker = missionStartBlocker();
-        if (blocker != null) {
-            showMissionNotice(blocker);
+        if (!missionRobotReady()) {
+            showMissionNotice("Robot cần kết nối CoreService, nhả nút dừng và định vị trước khi đi thang.");
             return;
         }
 
@@ -5844,11 +5822,6 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void startElevatorRide(boolean returning) {
-        String blocker = missionStartBlocker();
-        if (blocker != null) {
-            failElevatorMission(blocker);
-            return;
-        }
         mMissionReturning = returning;
         mMissionExitGrant = null;
         int generation = ++mElevatorMissionGeneration;
@@ -5937,7 +5910,13 @@ public class DeliveryFragment extends Fragment {
 
             @Override
             public void onTripAborted(String stage, String reason) {
-                if (isCurrentMission(generation)) failElevatorMission("B24M đã dừng lượt (" + stage + ").");
+                if (!isCurrentMission(generation)) return;
+                if ("NOT_READY".equals(reason)) {
+                    failElevatorMission("B24M đã nhận lệnh gọi tại " + pickup.label + " và báo chưa sẵn sàng.");
+                } else {
+                    String detail = TextUtils.isEmpty(reason) ? stage : stage + " · " + reason;
+                    failElevatorMission("B24M đã dừng lượt (" + detail + ").");
+                }
             }
 
             @Override
@@ -5946,15 +5925,56 @@ public class DeliveryFragment extends Fragment {
             }
         });
         navigateMissionPoint(generation, pickup.map, pickup.hall, false, null, null, null, () -> {
-            mElevatorMissionStep = ElevatorMissionStep.WAITING_PICKUP;
+            mElevatorMissionStep = ElevatorMissionStep.WAITING_TO_CALL;
             updateMissionStepUI(1, "Đang chờ thang tại " + pickup.label,
-                    "Gọi thang tới tầng đón qua MQTT.", false, "ĐANG CHỜ THANG");
-            mMissionTripActive = elevatorMqtt.callElevator(pickup.id, destination.id);
-            if (!mMissionTripActive) {
-                String currentBlocker = missionStartBlocker();
-                failElevatorMission(currentBlocker != null ? currentBlocker : "Chưa gửi được lệnh gọi thang.");
-            }
+                    "Chuẩn bị gửi lệnh gọi thang qua MQTT.", false, "ĐANG CHỜ THANG");
+            waitToCallElevator(generation, pickup, destination);
         });
+    }
+
+    private void waitToCallElevator(int generation, MissionFloor pickup, MissionFloor destination) {
+        if (!isCurrentMission(generation, ElevatorMissionStep.WAITING_TO_CALL)) return;
+        if (isResumed()) {
+            ElevatorMqttManager.TripStartBlocker blocker = elevatorMqtt.getCallBlocker();
+            if (blocker == ElevatorMqttManager.TripStartBlocker.NONE) {
+                confirmMissionMap(generation, ElevatorMissionStep.WAITING_TO_CALL, pickup.map,
+                        () -> callElevatorFromHall(generation, pickup, destination));
+                return;
+            }
+            mMissionTvStatusDetail.setText(missionCallBlockerMessage(blocker));
+        }
+        mHandler.postDelayed(() -> waitToCallElevator(generation, pickup, destination), MISSION_MQTT_RETRY_MS);
+    }
+
+    private String missionCallBlockerMessage(ElevatorMqttManager.TripStartBlocker blocker) {
+        switch (blocker) {
+            case MISSING_BINDING:
+                return "Đang chờ cấu hình MQTT thang máy từ Fleet.";
+            case CONNECTING_TO_BROKER:
+                return "Đang chờ kết nối broker MQTT thang máy.";
+            case WAITING_FOR_SYNC:
+                return "Đang chờ B24M xác nhận đồng bộ MQTT.";
+            case PREVIOUS_REQUEST_PENDING:
+                return "Đang đối soát dữ liệu lượt thang trước.";
+            default:
+                return "Chuẩn bị gửi lệnh gọi thang qua MQTT.";
+        }
+    }
+
+    private void callElevatorFromHall(int generation, MissionFloor pickup, MissionFloor destination) {
+        if (!isCurrentMission(generation, ElevatorMissionStep.WAITING_TO_CALL)) return;
+        if (!isResumed() || elevatorMqtt.getCallBlocker() != ElevatorMqttManager.TripStartBlocker.NONE) {
+            waitToCallElevator(generation, pickup, destination);
+            return;
+        }
+        if (!missionAtPoint(pickup.hall)) {
+            failElevatorMission("Robot chưa ở đúng điểm chờ tại " + pickup.label + ".");
+            return;
+        }
+        mElevatorMissionStep = ElevatorMissionStep.WAITING_PICKUP;
+        mMissionTvStatusDetail.setText("Đang gửi yêu cầu đón tại " + pickup.label + " qua MQTT.");
+        mMissionTripActive = elevatorMqtt.callElevator(pickup.id, destination.id);
+        if (!mMissionTripActive) failElevatorMission("Chưa gửi được lệnh gọi thang.");
     }
 
     private void enterMissionCabin(int generation, MissionFloor floor, String grantId) {
@@ -6367,7 +6387,9 @@ public class DeliveryFragment extends Fragment {
     }
 
     private boolean isCurrentMission(int generation, ElevatorMissionStep step) {
-        return isCurrentMission(generation) && mElevatorMissionStep == step;
+        // Keep the hall map reply across a brief pause. Sending CALL still needs a resumed screen.
+        return generation == mElevatorMissionGeneration && mElevatorMissionDialog != null
+                && mElevatorMissionStep == step && (isResumed() || step == ElevatorMissionStep.WAITING_TO_CALL);
     }
 
     private boolean missionRobotReady() {
@@ -6450,13 +6472,7 @@ public class DeliveryFragment extends Fragment {
             String floor, String grant, Runnable arrived) {
         ElevatorMissionStep step = mElevatorMissionStep;
         confirmMissionMap(generation, step, map, () -> {
-            if (step == ElevatorMissionStep.WALKING_TO_HALL) {
-                String blocker = missionStartBlocker();
-                if (blocker != null) {
-                    failElevatorMission(blocker);
-                    return;
-                }
-            }
+
             RobotApi robot = RobotApi.getInstance();
             boolean[] finished = {false};
             ActionListener listener = new ActionListener() {
