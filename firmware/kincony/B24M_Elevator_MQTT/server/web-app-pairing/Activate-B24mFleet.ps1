@@ -3,7 +3,8 @@
 param(
     [string]$PackageRoot = $PSScriptRoot,
     [switch]$CheckOnly,
-    [switch]$DiagnosticsRelease
+    [switch]$DiagnosticsRelease,
+    [switch]$RobotMqttRelease
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -20,9 +21,12 @@ $sourcePaths = @(
     'Services/MqttBrokerService.cs',
     'wwwroot/index.html'
 )
-if ($DiagnosticsRelease) {
+if ($RobotMqttRelease) {
+    $sourcePaths = @('Program.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
+} elseif ($DiagnosticsRelease) {
     $sourcePaths = @('Controllers/FleetApiController.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
 }
+$verifyRuntimeBaseline = $DiagnosticsRelease -or $RobotMqttRelease
 $files = [ordered]@{}
 foreach ($relative in $sourcePaths) {
     $files["source/$relative"] = [IO.Path]::Combine($project, $relative)
@@ -62,12 +66,27 @@ if ($release -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\z') {
 }
 $packageHashes = Get-ManifestHashes $manifest.files @($files.Keys)
 $baseline = Get-ManifestHashes $manifest.baseline $sourcePaths
-$baselineRuntimeHash = if ($DiagnosticsRelease) { [string]$manifest.baselineRuntimeSha256 } else { '' }
-if ($DiagnosticsRelease -and $baselineRuntimeHash -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
+$baselineRuntimeHash = if ($verifyRuntimeBaseline) { [string]$manifest.baselineRuntimeSha256 } else { '' }
+if ($verifyRuntimeBaseline -and $baselineRuntimeHash -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
     throw 'The Fleet runtime baseline SHA-256 is invalid.'
 }
 foreach ($entry in $files.Keys) {
     Assert-FileHash (Join-Path $PackageRoot $entry) $packageHashes[$entry]
+}
+$payloadOverrides = @{}
+$dashboardVariants = @{}
+if ($RobotMqttRelease) {
+    foreach ($entry in $manifest.dashboardVariants) {
+        $before = [string]$entry.baselineSha256
+        $after = [string]$entry.sha256
+        if ($before -cnotmatch '\A[0-9A-Fa-f]{64}\z' -or $after -cnotmatch '\A[0-9A-Fa-f]{64}\z' -or
+            $dashboardVariants.ContainsKey($before)) {
+            throw 'The package contains an invalid dashboard variant.'
+        }
+        $path = Join-Path $PackageRoot "variants/$before/index.html"
+        Assert-FileHash $path $after
+        $dashboardVariants[$before] = @{ Path = $path; Hash = $after }
+    }
 }
 if (!(Test-Same $packageHashes['source/wwwroot/index.html'] $packageHashes['runtime/wwwroot/index.html'])) {
     throw 'The source and runtime dashboard files differ in the package.'
@@ -94,12 +113,25 @@ if (!(Test-Path -LiteralPath (Join-Path $project 'LeHoangCloudServer.csproj') -P
 }
 if (!(Test-Path -LiteralPath $database -PathType Leaf)) { throw 'The existing Lucki SQLite database is missing.' }
 
+if ($RobotMqttRelease) {
+    $sourceIndex = 'source/wwwroot/index.html'
+    $runtimeIndex = 'runtime/wwwroot/index.html'
+    $actualDashboard = Get-Sha256 $files[$sourceIndex]
+    if ($dashboardVariants.ContainsKey($actualDashboard)) {
+        $variant = $dashboardVariants[$actualDashboard]
+        foreach ($target in @($sourceIndex, $runtimeIndex)) {
+            $payloadOverrides[$target] = $variant.Path
+            $packageHashes[$target] = $variant.Hash
+        }
+        $baseline['wwwroot/index.html'] = $actualDashboard
+    }
+}
 function Assert-Baseline {
     foreach ($relative in $sourcePaths) {
         Assert-FileHash ([IO.Path]::Combine($project, $relative)) $baseline[$relative]
     }
     Assert-FileHash $files['runtime/wwwroot/index.html'] $baseline['wwwroot/index.html']
-    if ($DiagnosticsRelease) {
+    if ($verifyRuntimeBaseline) {
         Assert-FileHash $files['runtime/LeHoangCloudServer.dll'] $baselineRuntimeHash
     } elseif (!(Test-Path -LiteralPath $files['runtime/LeHoangCloudServer.dll'] -PathType Leaf)) {
         throw 'The existing Fleet runtime assembly is missing.'
@@ -192,7 +224,7 @@ function Wait-FleetHealth($Process, [string]$ExpectedHash, [switch]$CheckPairing
                     Assert-ProtectedFleetApi
                     if ($CheckPairingRoute) {
                         Assert-PairingRoute
-                        if ($DiagnosticsRelease) { Assert-ProtectedFleetApi '/api/fleet/elevators/status' }
+                        if ($verifyRuntimeBaseline) { Assert-ProtectedFleetApi '/api/fleet/elevators/status' }
                     }
                     return
                 }
@@ -279,7 +311,9 @@ try {
 
         $patchStarted = $true
         foreach ($entry in $files.Keys) {
-            Replace-Checked (Join-Path $PackageRoot $entry) $files[$entry] $packageHashes[$entry]
+            $payload = if ($payloadOverrides.ContainsKey($entry)) { $payloadOverrides[$entry] }
+                       else { Join-Path $PackageRoot $entry }
+            Replace-Checked $payload $files[$entry] $packageHashes[$entry]
         }
         $candidate = Start-FleetBackend $owner.ExecutablePath
         Wait-FleetHealth $candidate $packageHashes['runtime/wwwroot/index.html'] -CheckPairingRoute

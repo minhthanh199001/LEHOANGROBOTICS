@@ -1,0 +1,213 @@
+diff --git a/Program.cs b/Program.cs
+index 1e215bd..59f0abf 100644
+--- a/Program.cs
++++ b/Program.cs
+@@ -65,6 +65,10 @@ app.UseRouting();
+ app.UseAuthentication();
+ app.UseAuthorization();
+ 
++// The MQTT protocol manages its own keepalive. Older Paho clients cannot handle unsolicited WebSocket PONG frames.
++app.UseWhen(context => context.Request.Path.StartsWithSegments("/mqtt", StringComparison.OrdinalIgnoreCase),
++    mqtt => mqtt.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.Zero }));
++
+ // 3. WebSockets for Android Robots
+ app.UseWebSockets(new WebSocketOptions
+ {
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 3022d6e..6dbcb6e 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -69,8 +69,12 @@ public class MqttBrokerService
+         string? CurrentFloor = null, bool? DoorInput8 = null, bool? DoorOutput24 = null);
+     private sealed record B24mMonitorRobot(string RobotId, string? PickupFloor, string? RequestedFloor, string? RobotStatus,
+         string? AcceptedFloor, string? ActiveFloor, string? Phase, string? Stage, DateTimeOffset UpdatedAt);
++    private sealed record B24mRobotSync(DateTimeOffset Timestamp, DateTimeOffset ReceivedAt,
++        string? PickupFloor, string? DestinationFloor);
++    private sealed record B24mRobotLink(string RobotId, DateTimeOffset LastSyncAt,
++        string? WaitingPickupFloor, string? WaitingDestinationFloor);
+     private sealed record B24mMqttMonitor(bool Online, string? CurrentFloor, bool? DoorInput8, bool? DoorOutput24,
+-        DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events);
++        DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events, B24mRobotLink[] RobotLinks);
+ 
+     private sealed class B24mMonitorProgress(B24mMonitorRobot view)
+     {
+@@ -98,6 +102,7 @@ public class MqttBrokerService
+         public B24mBenchPulse? PendingBenchPulse;
+         public readonly Queue<(string MessageId, B24mMonitorEvent Event)> MonitorEvents = new();
+         public readonly Dictionary<string, B24mMonitorProgress> MonitorRobots = new(StringComparer.Ordinal);
++        public readonly ConcurrentDictionary<(string Store, string Elevator), B24mRobotSync> RobotSync = new();
+     }
+ 
+     private readonly ConcurrentDictionary<string, MqttClientSessionInfo> _sessions = new(StringComparer.OrdinalIgnoreCase);
+@@ -392,7 +397,8 @@ public class MqttBrokerService
+             if (session.IsB24m && subKind == "state" && !UpdateB24mStatus(segment, session))
+                 args.ProcessPublish = false;
+             else if ((subKind == "up" && session.Role == "robot") || (subKind == "down" && session.IsB24m))
+-                ObserveB24mRobotTraffic(segment, session, storeId, elevatorId, subKind, robotId);
++                ObserveB24mRobotTraffic(segment, session, storeId, elevatorId, subKind, robotId,
++                    args.ApplicationMessage.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce);
+         };
+ 
+         server.InterceptingClientEnqueueAsync += args =>
+@@ -818,8 +824,35 @@ public class MqttBrokerService
+             Phase: downPhase, Stage: stage, Result: result, Code: code);
+     }
+ 
++    private static string? ReadWaitingFloor(JsonElement wait, string key)
++    {
++        var floor = ReadString(wait, key);
++        return int.TryParse(floor, NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
++            number is >= 1 and <= 23 && number.ToString(CultureInfo.InvariantCulture) == floor ? floor : null;
++    }
++
++    private static void ObserveRobotSync(JsonElement root, MqttClientSessionInfo session,
++        (string Store, string Elevator) cabin, DateTimeOffset now, DateTimeOffset ts)
++    {
++        if (!root.TryGetProperty("requestId", out var requestId) ||
++            (requestId.ValueKind != JsonValueKind.Null &&
++             (requestId.ValueKind != JsonValueKind.String || !IsCanonicalUuid(requestId.GetString()))))
++            return;
++
++        string? pickup = null;
++        string? destination = null;
++        if (root.TryGetProperty("hallWait", out var wait) && wait.ValueKind == JsonValueKind.Object)
++        {
++            pickup = ReadWaitingFloor(wait, "pickupFloor");
++            destination = ReadWaitingFloor(wait, "destinationFloor");
++            if (pickup == null || destination == null || pickup == destination) pickup = destination = null;
++        }
++        var update = new B24mRobotSync(ts, now, pickup, destination);
++        session.RobotSync.AddOrUpdate(cabin, update, (_, previous) => ts > previous.Timestamp ? update : previous);
++    }
++
+     private void ObserveB24mRobotTraffic(ArraySegment<byte> payload, MqttClientSessionInfo sender,
+-        string storeId, string elevatorId, string direction, string robotId)
++        string storeId, string elevatorId, string direction, string robotId, bool qos1)
+     {
+         if (payload.Array == null || payload.Count is < 1 or > 2047) return;
+         try
+@@ -827,19 +860,28 @@ public class MqttBrokerService
+             using var doc = JsonDocument.Parse(payload.AsMemory(), new JsonDocumentOptions { MaxDepth = 8 });
+             var root = doc.RootElement;
+             var type = ReadString(root, "type");
+-            if (direction == "up" ? type is not ("CALL" or "ROBOT_STATUS") : type is not ("ACK" or "TRIP_STATE"))
++            if (direction == "up" ? type is not ("SYNC" or "CALL" or "ROBOT_STATUS") : type is not ("ACK" or "TRIP_STATE"))
+                 return;
+             var now = DateTimeOffset.UtcNow;
+             var id = ReadString(root, "msgId");
+-            var controllerSessionId = ReadString(root, "controllerSessionId");
+             if (id == null || !IsCanonicalUuid(id) || !IsCanonicalUuid(ReadString(root, "robotSessionId")) ||
+-                !IsCanonicalUuid(controllerSessionId) ||
+                 !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
+-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ts) ||
+-                !IsFresh(ts, now, 10) ||
+-                ReadB24mRobotEvent(root, direction, robotId, type!, ts, out var tripId, out var tripRev) is not { } entry)
++                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ts) || !IsFresh(ts, now, 10))
+                 return;
+             var cabin = FindCabin(storeId, elevatorId);
++            if (!UsesPhysicalB24m(cabin)) return;
++            var key = (cabin!.StoreId, cabin.ElevatorId);
++            if (type == "SYNC")
++            {
++                if (qos1) ObserveRobotSync(root, sender, key, now, ts);
++                return;
++            }
++            var controllerSessionId = ReadString(root, "controllerSessionId");
++            if (!IsCanonicalUuid(controllerSessionId) ||
++                ReadB24mRobotEvent(root, direction, robotId, type!, ts, out var tripId, out var tripRev) is not { } entry)
++                return;
++            if (type == "CALL" && sender.RobotSync.TryGetValue(key, out var sync) && ts >= sync.Timestamp)
++                sender.RobotSync.TryUpdate(key, sync with { PickupFloor = null, DestinationFloor = null }, sync);
+             if (cabin == null || FindAuthorizedBenchSession(cabin) is not { } session ||
+                 (direction == "down" && !ReferenceEquals(sender, session)))
+                 return;
+@@ -894,16 +936,13 @@ public class MqttBrokerService
+ 
+     public object? GetB24mMqttMonitor(string storeId, string elevatorId)
+     {
+-        var cabin = FindCabin(storeId, elevatorId);
++        var (cabin, robotIds) = _db.GetB24mBindingSnapshot(storeId, elevatorId);
+         if (!UsesPhysicalB24m(cabin)) return null;
+-        var offline = new B24mMqttMonitor(false, null, null, null, null,
+-            Array.Empty<B24mMonitorRobot>(), Array.Empty<B24mMonitorEvent>());
+-        if (FindAuthorizedBenchSession(cabin!) is not { } session) return offline;
+-
+-        var (snapshotCabin, robotIds) = _db.GetB24mBindingSnapshot(storeId, elevatorId);
+-        if (!UsesPhysicalB24m(snapshotCabin) || snapshotCabin!.ControllerModuleId != session.ClientId)
+-            return offline;
+         var boundRobots = new HashSet<string>(robotIds, StringComparer.Ordinal);
++        var links = GetB24mRobotLinks((cabin!.StoreId, cabin.ElevatorId), boundRobots);
++        var offline = new B24mMqttMonitor(false, null, null, null, null,
++            Array.Empty<B24mMonitorRobot>(), Array.Empty<B24mMonitorEvent>(), links);
++        if (FindAuthorizedBenchSession(cabin) is not { } session) return offline;
+         lock (session.BenchLock)
+         {
+             if (!_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session))
+@@ -916,10 +955,30 @@ public class MqttBrokerService
+             var events = session.MonitorEvents.Select(item => item.Event).Reverse()
+                 .Where(entry => entry.RobotId == null || boundRobots.Contains(entry.RobotId)).ToArray();
+             return new B24mMqttMonitor(fresh, fresh ? status!.CurrentFloor : null,
+-                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events);
++                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events, links);
+         }
+     }
+ 
++    private B24mRobotLink[] GetB24mRobotLinks((string Store, string Elevator) cabin, HashSet<string> boundRobots)
++    {
++        var links = new Dictionary<string, B24mRobotSync>(StringComparer.Ordinal);
++        foreach (var session in _sessions.Values)
++        {
++            if (session.Role != "robot" || !boundRobots.Contains(session.RobotId) ||
++                !session.RobotSync.TryGetValue(cabin, out var sync)) continue;
++            if (!links.TryGetValue(session.RobotId, out var previous) || sync.ReceivedAt > previous.ReceivedAt)
++                links[session.RobotId] = sync;
++        }
++        var now = DateTimeOffset.UtcNow;
++        return links.OrderBy(item => item.Key, StringComparer.Ordinal).Select(item =>
++        {
++            var sync = item.Value;
++            bool fresh = IsFresh(sync.Timestamp, now, 12);
++            return new B24mRobotLink(item.Key, sync.ReceivedAt, fresh ? sync.PickupFloor : null,
++                fresh ? sync.DestinationFloor : null);
++        }).ToArray();
++    }
++
+     public object GetB24mStatusSnapshot(string? storeId = null)
+     {
+         var now = DateTimeOffset.UtcNow;
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 76b480c..5cb7950 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8658,11 +8658,14 @@
+ 
+       const observed = new Map((Array.isArray(live?.robots) ? live.robots : [])
+         .filter(robot => typeof robot?.robotId === "string").map(robot => [robot.robotId, robot]));
++      const robotLinks = new Map((Array.isArray(data?.robotLinks) ? data.robotLinks : [])
++        .filter(link => typeof link?.robotId === "string").map(link => [link.robotId, link]));
+       const { storeId, elevatorId } = view.elevator;
+       const bindings = (currentElevatorsData?.bindings || []).filter(binding =>
+         binding.enabled && binding.storeId === storeId && binding.elevatorId === elevatorId);
+       const rows = (bindings.length ? bindings : [null]).map(binding => {
+         const robot = observed.get(binding?.robotId);
++        const link = robotLinks.get(binding?.robotId);
+         const summary = document.createElement("section");
+         summary.style.cssText = "border-top:1px solid #e2e8f0;padding:8px 0;overflow-wrap:anywhere";
+         const heading = document.createElement("p");
+@@ -8688,7 +8691,15 @@
+         const stamp = document.createElement("p");
+         stamp.style.cssText = "margin:6px 0 0;color:#475569";
+         stamp.textContent = "Cập nhật lượt " + b24mMonitorTime(robot?.updatedAt, "-");
+-        summary.append(heading, directions, stamp);
++        const linkStatus = document.createElement("p");
++        linkStatus.style.cssText = "margin:0 0 6px;color:#475569";
++        linkStatus.textContent = link ? "Robot đã kết nối broker · SYNC " + b24mMonitorTime(link.lastSyncAt, "-")
++          : "Kết nối MQTT của robot · -";
++        if (link?.waitingPickupFloor && link?.waitingDestinationFloor) {
++          linkStatus.textContent += " · Đang chờ tại " + floor(link.waitingPickupFloor) +
++            " · Dự kiến đến " + floor(link.waitingDestinationFloor);
++        }
++        summary.append(heading, linkStatus, directions, stamp);
+         return summary;
+       });
+       view.robots.replaceChildren(...rows);
