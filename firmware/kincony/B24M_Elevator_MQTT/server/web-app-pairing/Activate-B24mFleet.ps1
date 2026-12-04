@@ -4,7 +4,8 @@ param(
     [string]$PackageRoot = $PSScriptRoot,
     [switch]$CheckOnly,
     [switch]$DiagnosticsRelease,
-    [switch]$RobotMqttRelease
+    [switch]$RobotMqttRelease,
+    [switch]$B24mMonitorRelease
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -23,10 +24,12 @@ $sourcePaths = @(
 )
 if ($RobotMqttRelease) {
     $sourcePaths = @('Program.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
+} elseif ($B24mMonitorRelease) {
+    $sourcePaths = @('Services/CloudDatabaseService.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
 } elseif ($DiagnosticsRelease) {
     $sourcePaths = @('Controllers/FleetApiController.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
 }
-$verifyRuntimeBaseline = $DiagnosticsRelease -or $RobotMqttRelease
+$verifyRuntimeBaseline = $DiagnosticsRelease -or $RobotMqttRelease -or $B24mMonitorRelease
 $files = [ordered]@{}
 foreach ($relative in $sourcePaths) {
     $files["source/$relative"] = [IO.Path]::Combine($project, $relative)

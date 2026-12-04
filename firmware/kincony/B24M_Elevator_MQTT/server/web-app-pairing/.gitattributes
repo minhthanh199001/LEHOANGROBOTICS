@@ -21,3 +21,5 @@ b24m-floor-reload.patch -text
 CAP_NHAT_DIEM_THANG_VA_GIU_BAN_DO.cmd text eol=crlf
 b24m-mqtt-startup.patch -text
 CAP_NHAT_MQTT_KHOI_DONG_LUCKI.cmd text eol=crlf
+b24m-monitor-sync.patch -text
+CAP_NHAT_DONG_BO_MONITOR_B24M.cmd text eol=crlf

@@ -1,0 +1,119 @@
+diff --git a/Services/CloudDatabaseService.cs b/Services/CloudDatabaseService.cs
+index 0df9e8a..d90d779 100644
+--- a/Services/CloudDatabaseService.cs
++++ b/Services/CloudDatabaseService.cs
+@@ -2779,14 +2779,15 @@ public class CloudDatabaseService
+             MqttIdHelper.Normalize(storeId), MqttIdHelper.Normalize(elevatorId));
+     }
+ 
+-    public (ElevatorItem? cabin, string[] robotIds) GetB24mBindingSnapshot(string storeId, string elevatorId)
++    public (ElevatorItem? cabin, string[] robotIds) GetB24mBindingSnapshot(string storeId, string elevatorId,
++        bool includeControllerCredentials = false)
+     {
+         using var connection = new SqliteConnection(_connectionString);
+         connection.Open();
+         using var transaction = connection.BeginTransaction(deferred: true);
+         string store = MqttIdHelper.Normalize(storeId);
+         string elevator = MqttIdHelper.Normalize(elevatorId);
+-        var cabin = ReadElevatorHardwareBinding(connection, transaction, store, elevator);
++        var cabin = ReadElevatorHardwareBinding(connection, transaction, store, elevator, includeControllerCredentials);
+         if (cabin == null) return (null, Array.Empty<string>());
+ 
+         var robotIds = new List<string>();
+@@ -2805,13 +2806,17 @@ public class CloudDatabaseService
+     }
+ 
+     private static ElevatorItem? ReadElevatorHardwareBinding(
+-        SqliteConnection connection, SqliteTransaction? transaction, string storeId, string elevatorId)
++        SqliteConnection connection, SqliteTransaction? transaction, string storeId, string elevatorId,
++        bool includeControllerCredentials = false)
+     {
+         using var command = new SqliteCommand(@"
+-            SELECT StoreId, ElevatorId, ControllerModuleId, BindingRevision, Enabled, UseSimulator
++            SELECT StoreId, ElevatorId, ControllerModuleId, BindingRevision, Enabled, UseSimulator,
++                CASE WHEN @IncludeControllerCredentials THEN ControllerUsername ELSE '' END,
++                CASE WHEN @IncludeControllerCredentials THEN ControllerPassword ELSE '' END
+             FROM Elevators WHERE StoreId = @StoreId AND ElevatorId = @ElevatorId;", connection, transaction);
+         command.Parameters.AddWithValue("@StoreId", storeId);
+         command.Parameters.AddWithValue("@ElevatorId", elevatorId);
++        command.Parameters.AddWithValue("@IncludeControllerCredentials", includeControllerCredentials);
+         using var reader = command.ExecuteReader();
+         if (!reader.Read()) return null;
+         return new ElevatorItem
+@@ -2821,7 +2826,9 @@ public class CloudDatabaseService
+             ControllerModuleId = reader.IsDBNull(2) ? null : reader.GetString(2),
+             BindingRevision = checked((uint)reader.GetInt64(3)),
+             Enabled = reader.GetInt32(4) == 1,
+-            UseSimulator = reader.GetInt32(5) == 1
++            UseSimulator = reader.GetInt32(5) == 1,
++            ControllerUsername = reader.GetString(6),
++            ControllerPassword = reader.GetString(7)
+         };
+     }
+ 
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 6dbcb6e..6035da8 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -936,7 +936,7 @@ public class MqttBrokerService
+ 
+     public object? GetB24mMqttMonitor(string storeId, string elevatorId)
+     {
+-        var (cabin, robotIds) = _db.GetB24mBindingSnapshot(storeId, elevatorId);
++        var (cabin, robotIds) = _db.GetB24mBindingSnapshot(storeId, elevatorId, includeControllerCredentials: true);
+         if (!UsesPhysicalB24m(cabin)) return null;
+         var boundRobots = new HashSet<string>(robotIds, StringComparer.Ordinal);
+         var links = GetB24mRobotLinks((cabin!.StoreId, cabin.ElevatorId), boundRobots);
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index af6968a..0c22b4c 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8666,6 +8666,9 @@
+       const rows = (bindings.length ? bindings : [null]).map(binding => {
+         const robot = observed.get(binding?.robotId);
+         const link = robotLinks.get(binding?.robotId);
++        const activeTrip = robot?.stage && !["COMPLETED", "SKIPPED", "FAILED"].includes(robot.stage);
++        const waitingAtLobby = !activeTrip && link?.waitingPickupFloor && link?.waitingDestinationFloor;
++        const controller = waitingAtLobby ? null : robot;
+         const summary = document.createElement("section");
+         summary.style.cssText = "border-top:1px solid #e2e8f0;padding:8px 0;overflow-wrap:anywhere";
+         const heading = document.createElement("p");
+@@ -8677,28 +8680,26 @@
+         directions.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:8px 16px";
+         directions.append(
+           b24mMonitorFieldGroup("Robot → B24M", [
+-            ["Tầng đón", floor(robot?.pickupFloor)],
+-            ["Tầng đích yêu cầu", floor(robot?.requestedFloor)],
+-            ["Trạng thái robot", b24mMonitorRobotStatus(robot?.robotStatus, "-")]
++            ["Tầng đón", floor(waitingAtLobby ? link.waitingPickupFloor : robot?.pickupFloor)],
++            ["Tầng đích yêu cầu", floor(waitingAtLobby ? link.waitingDestinationFloor : robot?.requestedFloor)],
++            ["Trạng thái robot", waitingAtLobby ? "Đang đợi thang" : b24mMonitorRobotStatus(robot?.robotStatus, "-")]
+           ]),
+           b24mMonitorFieldGroup("B24M → Robot", [
+-            ["Tầng đích đã nhận", floor(robot?.acceptedFloor)],
+-            ["Tầng đang thực thi", floor(robot?.activeFloor)],
+-            ["Pha", b24mMonitorValue(robot?.phase, "-")],
+-            ["Trạng thái lượt", b24mMonitorStage(robot?.stage) || "-"]
++            ["Tầng đích đã nhận", floor(controller?.acceptedFloor)],
++            ["Tầng đang thực thi", floor(controller?.activeFloor)],
++            ["Pha", b24mMonitorValue(controller?.phase, "-")],
++            ["Trạng thái lượt", b24mMonitorStage(controller?.stage) || "-"]
+           ])
+         );
+         const stamp = document.createElement("p");
+         stamp.style.cssText = "margin:6px 0 0;color:#475569";
+-        stamp.textContent = "Cập nhật lượt " + b24mMonitorTime(robot?.updatedAt, "-");
++        stamp.textContent = waitingAtLobby
++          ? "Cập nhật chờ thang " + b24mMonitorTime(link.lastSyncAt, "-")
++          : "Cập nhật lượt " + b24mMonitorTime(robot?.updatedAt, "-");
+         const linkStatus = document.createElement("p");
+         linkStatus.style.cssText = "margin:0 0 6px;color:#475569";
+         linkStatus.textContent = link ? "Robot đã kết nối broker · SYNC " + b24mMonitorTime(link.lastSyncAt, "-")
+           : "Kết nối MQTT của robot · -";
+-        if (link?.waitingPickupFloor && link?.waitingDestinationFloor) {
+-          linkStatus.textContent += " · Đang chờ tại " + floor(link.waitingPickupFloor) +
+-            " · Dự kiến đến " + floor(link.waitingDestinationFloor);
+-        }
+         summary.append(heading, linkStatus, directions, stamp);
+         return summary;
+       });
