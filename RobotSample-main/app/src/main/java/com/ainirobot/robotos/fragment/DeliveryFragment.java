@@ -1562,8 +1562,8 @@ public class DeliveryFragment extends Fragment {
                         final Double finalY = coordY;
                         final Float finalTheta = coordTheta;
                         cancelStandbyIdleTimer();
-                        mIsReturningHome = false;
-                        mIsDelivering = false;
+                        if (mIsDelivering || mIsReturningHome) abortDelivery();
+                        else ++mNavSeqId;
                         mIsCruising = false;
                         mIsMultiDelivering = false;
                         Toast.makeText(getContext(), "Lệnh Cloud: Đi tới " + finalTarget, Toast.LENGTH_SHORT)
@@ -1610,7 +1610,8 @@ public class DeliveryFragment extends Fragment {
                 case "CHARGE":
                 case "START_CHARGE":
                     cancelStandbyIdleTimer();
-                    mIsDelivering = false;
+                    if (mIsDelivering || mIsReturningHome) abortDelivery();
+                    else ++mNavSeqId;
                     mIsCruising = false;
                     mIsMultiDelivering = false;
                     Toast.makeText(getContext(), "Lệnh Cloud: Quay về trạm sạc", Toast.LENGTH_SHORT).show();
@@ -1619,11 +1620,8 @@ public class DeliveryFragment extends Fragment {
                 case "EMERGENCY_STOP":
                     mIsMultiDelivering = false;
                     Toast.makeText(getContext(), "Lệnh Cloud: DỪNG KHẨN CẤP", Toast.LENGTH_LONG).show();
-                    try {
-                        RobotApi.getInstance().stopNavigation(0);
-                        RobotApi.getInstance().stopMove(0, null);
-                    } catch (Throwable ignored) {
-                    }
+                    if (mIsDelivering || mIsReturningHome) abortDelivery();
+                    else stopNamedNavigation();
                     break;
                 case "RESUME":
                     Toast.makeText(getContext(), "Lệnh Cloud: TIẾP TỤC HÀNH TRÌNH", Toast.LENGTH_SHORT).show();
@@ -3063,7 +3061,8 @@ public class DeliveryFragment extends Fragment {
         mIsDelivering = true;
         mCurrentQueueIndex = 0;
 
-        // Show delivering overlay
+        cancelStandbyIdleTimer();
+        // Show delivery progress.
         mPanelDeliveryConfig.setVisibility(View.GONE);
         mOverlayDelivering.setVisibility(View.VISIBLE);
         startDeliveryAdSlideshow(mIvDeliveryAdBanner);
@@ -3096,12 +3095,10 @@ public class DeliveryFragment extends Fragment {
         mTvRobotEyeLeft.setText("●  ●");
         mTvRobotEyeRight.setText("●  ●");
 
-        mTvDeliveryTitle.setText(mIsEnglish ? ("ROBOT DELIVERING (Tray " + current.number + "/3)")
-                : ("ROBOT ĐANG GIAO HÀNG (Tầng " + current.number + "/3)"));
-        mTvDeliveryCurrentTarget
-                .setText((mIsEnglish ? "GOING TO: " : "ĐANG TỚI: ") + current.destination.toUpperCase());
-        mTvDeliveryTrayInfo.setText(mIsEnglish ? ("Delivering items on Tray " + current.number)
-                : ("Giao thức ăn tại Tầng " + current.number));
+        mTvDeliveryTitle.setText(mIsEnglish ? "FINDING A ROUTE" : "ĐANG TÌM ĐƯỜNG");
+        mTvDeliveryCurrentTarget.setText(current.destination);
+        mTvDeliveryTrayInfo.setText(mIsEnglish ? ("Tray " + current.number + "/3")
+                : ("Khay " + current.number + "/3"));
 
         mTvDeliveryArrivalPrompt.setVisibility(View.GONE);
         mBtnConfirmTaken.setVisibility(View.GONE);
@@ -3111,9 +3108,11 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void onArrivedAtDestination() {
+        final long arrivalSeq = mNavSeqId;
         mHandler.post(new Runnable() {
             @Override
             public void run() {
+                if (arrivalSeq != mNavSeqId) return;
                 if (!mIsDelivering || mCurrentQueueIndex >= mActiveDeliveryQueue.size()) {
                     scheduleStandbyIdleTimer();
                     return;
@@ -3128,8 +3127,9 @@ public class DeliveryFragment extends Fragment {
                 mTvDeliveryTitle.setText(mIsEnglish ? "🎉 ARRIVED!" : "🎉 ĐÃ TỚI NƠI!");
                 mTvDeliveryCurrentTarget.setText(current.destination.toUpperCase());
                 mTvDeliveryArrivalPrompt.setText(mIsEnglish ? ("Please receive items on Tray " + current.number + "!")
-                        : ("Kính mời quý khách nhận món tại Tầng " + current.number + "!"));
+                        : ("Kính mời quý khách nhận món ở khay " + current.number + "!"));
                 mTvDeliveryArrivalPrompt.setVisibility(View.VISIBLE);
+                mBtnConfirmTaken.setEnabled(true);
                 mBtnConfirmTaken.setVisibility(View.VISIBLE);
 
                 if (mIsEnglish) {
@@ -3137,7 +3137,7 @@ public class DeliveryFragment extends Fragment {
                             "Welcome! Your items have arrived on Tray " + current.number + ". Please take your items!",
                             null);
                 } else {
-                    TTSPlayer.playVietnameseText("Kính chào quý khách! Món ăn đã tới tại Tầng " + current.number
+                    TTSPlayer.playVietnameseText("Kính chào quý khách! Món ăn đã tới ở khay " + current.number
                             + ", xin kính mời quý khách nhận món!", null);
                 }
 
@@ -3176,12 +3176,11 @@ public class DeliveryFragment extends Fragment {
             TTSPlayer.playVietnameseText("Cảm ơn quý khách, chúc quý khách ngon miệng!", null);
         }
 
+        mBtnConfirmTaken.setEnabled(false);
         mCurrentQueueIndex++;
-        mHandler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                executeNextDeliveryLeg();
-            }
+        final long nextLegSeq = mNavSeqId;
+        mHandler.postDelayed(() -> {
+            if (nextLegSeq == mNavSeqId) executeNextDeliveryLeg();
         }, 2000);
     }
 
@@ -3326,25 +3325,30 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void abortDelivery() {
+        cancelStandbyIdleTimer();
         if (mArrivalTimer != null) {
             mArrivalTimer.cancel();
             mArrivalTimer = null;
         }
         mIsDelivering = false;
         mIsReturningHome = false;
+        stopNamedNavigation();
+        stopDeliveryAdSlideshow();
+        mOverlayDelivering.setVisibility(View.GONE);
+        mPanelDeliveryConfig.setVisibility(View.VISIBLE);
+        refreshTrayShelvesUi();
+    }
 
+    private void stopNamedNavigation() {
+        ++mNavSeqId;
         try {
             if (RobotApi.getInstance().isApiConnectedService()) {
                 RobotApi.getInstance().stopNavigation(0);
                 RobotApi.getInstance().stopMove(0, null);
             }
-        } catch (Throwable ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "Could not stop navigation", e);
         }
-
-        stopDeliveryAdSlideshow();
-        mOverlayDelivering.setVisibility(View.GONE);
-        mPanelDeliveryConfig.setVisibility(View.VISIBLE);
-        refreshTrayShelvesUi();
     }
 
     private void navigateRobotTo(final String dest) {
@@ -3383,133 +3387,135 @@ public class DeliveryFragment extends Fragment {
     }
 
     private void navigateRobotToInternal(final String dest) {
-        final long mySeq = ++mNavSeqId;
+        final long seq = ++mNavSeqId;
+        RobotApi robot = RobotApi.getInstance();
+        if (!robot.isApiConnectedService()) {
+            failNamedNavigation(seq, mIsEnglish ? "RobotOS is disconnected." : "Mất kết nối với RobotOS.");
+            return;
+        }
         try {
-            if (RobotApi.getInstance().isApiConnectedService()) {
-                try {
-                    RobotApi.getInstance().stopNavigation(0);
-                    RobotApi.getInstance().stopAutoChargeAction(0, true);
-                    RobotApi.getInstance().updateRadarStatus(0, true, null);
-                } catch (Throwable ignored) {
-                }
+            robot.stopNavigation(0);
+            robot.stopAutoChargeAction(0, true);
+            robot.setLineSpeed(0, String.format(Locale.US, "%.1f", mCurrentSpeed), null);
+        } catch (Exception e) {
+            Log.w(TAG, "Could not prepare navigation to " + dest, e);
+        }
+        mHandler.postDelayed(() -> startNamedNavigation(seq, dest, true), 150);
+    }
 
-                // Apply speed to RobotApi
-                try {
-                    RobotApi.getInstance().setLineSpeed(0, String.format(Locale.US, "%.1f", mCurrentSpeed), null);
-                } catch (Throwable t) {
-                    Log.w(TAG, "setLineSpeed error: " + t.getMessage());
-                }
-
-                mHandler.postDelayed(() -> {
-                    if (mySeq != mNavSeqId) return;
-                    try {
-                        final ActionListener navListener = new ActionListener() {
-                                    @Override
-                                    public void onResult(int status, String responseString) throws android.os.RemoteException {
-                                        if (mySeq != mNavSeqId) return;
-                                        Log.i(TAG, "startNavigation onResult: " + status + ", " + responseString);
-                                        if (status == Definition.RESULT_OK || "succeed".equalsIgnoreCase(responseString)) {
-                                            mHandler.post(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    if (mySeq != mNavSeqId) return;
-                                                    if (mIsReturningHome) {
-                                                        onReturnedHome();
-                                                    } else {
-                                                        onArrivedAtDestination();
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-
-                                    @Override
-                                    public void onError(int errorCode, String errorString) throws android.os.RemoteException {
-                                        if (mySeq != mNavSeqId) return;
-                                        Log.e(TAG, "startNavigation error: " + errorCode + ", " + errorString);
-                                        mHandler.post(new Runnable() {
-                                            @Override
-                                            public void run() {
-                                                if (mySeq != mNavSeqId) return;
-                                                if (errorCode == Definition.ERROR_IN_DESTINATION || errorCode == -113
-                                                        || isRobotNearDestination(dest, 0.95)) {
-                                                    Log.i(TAG, "Robot is already near/in destination (" + errorCode + ") to " + dest
-                                                            + ", marking arrived successfully!");
-                                                    if (mIsReturningHome) {
-                                                        onReturnedHome();
-                                                    } else {
-                                                        onArrivedAtDestination();
-                                                    }
-                                                    return;
-                                                }
-                                                String errLow = errorString != null ? errorString.toLowerCase() : "";
-                                                if (errLow.contains("cancel") || errLow.contains("stop")) {
-                                                    Log.i(TAG, "Ignoring cancelled navigation error: " + errorString);
-                                                    return;
-                                                }
-                                                Toast.makeText(getContext(),
-                                                        "Lỗi điều hướng (" + errorCode + "): " + errorString, Toast.LENGTH_LONG)
-                                                        .show();
-                                                if (mIsEnglish) {
-                                                    TTSPlayer.playEnglishText("Navigation error, please check path.", null);
-                                                } else {
-                                                    TTSPlayer.playVietnameseText(
-                                                            "Không thể di chuyển đến " + dest + ", vui lòng kiểm tra vật cản.",
-                                                            null);
-                                                }
-                                            }
-                                        });
-                                    }
-
-                                    @Override
-                                    public void onStatusUpdate(int status, String data) throws android.os.RemoteException {
-                                        Log.i(TAG, "onStatusUpdate: " + status + " data=" + data);
-                                    }
-                                };
-                        int ret = RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, navListener);
-                        if (ret < 0) {
-                            Log.w(TAG, "startNavigation(" + dest + ") rejected immediately (ret=" + ret + "), retrying in 800ms...");
-                            try {
-                                RobotApi.getInstance().stopAutoChargeAction(0, true);
-                                RobotApi.getInstance().stopChargingByApp();
-                                RobotApi.getInstance().updateRadarStatus(0, true, null);
-                            } catch (Throwable ignored) {}
-                            mHandler.postDelayed(() -> {
-                                if (mySeq != mNavSeqId) return;
-                                try {
-                                    RobotApi.getInstance().startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90 * 1000, navListener);
-                                } catch (Throwable ignored) {}
-                            }, 800);
-                        }
-                    } catch (Throwable t) {
-                        Log.e(TAG, "delayed startNavigation error: " + t.getMessage());
-                    }
-                }, 150);
-            } else {
-                // Testing simulation when CoreService is not available
-                mHandler.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (mIsReturningHome) {
-                            onReturnedHome();
-                        } else {
-                            onArrivedAtDestination();
-                        }
-                    }
-                }, 4000);
+    private void startNamedNavigation(long seq, String dest, boolean retry) {
+        if (seq != mNavSeqId) return;
+        RobotApi robot = RobotApi.getInstance();
+        ActionListener listener = new ActionListener() {
+            private void result(boolean arrived, int code) {
+                mHandler.post(() -> finishNamedNavigation(seq, dest, arrived, code));
             }
-        } catch (Throwable t) {
-            Log.e(TAG, "navigate error: " + t.getMessage());
-            mHandler.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    if (mIsReturningHome) {
-                        onReturnedHome();
-                    } else {
-                        onArrivedAtDestination();
-                    }
+
+            @Override
+            public void onResult(int status, String response) {
+                Log.i(TAG, "Navigation to " + dest + " result " + status + ": " + response);
+                boolean arrived = status == Definition.RESULT_OK
+                        && ("true".equalsIgnoreCase(response) || "succeed".equalsIgnoreCase(response));
+                result(arrived, status);
+            }
+
+            @Override
+            public void onResult(int status, String response, String extra) {
+                onResult(status, TextUtils.isEmpty(response) ? extra : response);
+            }
+
+            @Override
+            public void onError(int code, String message) {
+                Log.w(TAG, "Navigation to " + dest + " error " + code + ": " + message);
+                result(code == Definition.ERROR_IN_DESTINATION, code);
+            }
+
+            @Override
+            public void onError(int code, String message, String extra) {
+                onError(code, TextUtils.isEmpty(message) ? extra : message);
+            }
+
+            @Override
+            public void onStatusUpdate(int status, String data) {
+                Log.i(TAG, "Navigation to " + dest + " status " + status + ": " + data);
+                if (status == Definition.STATUS_NAVI_OUT_MAP || Definition.NAVIGATION_OUT_MAP.equalsIgnoreCase(data)) {
+                    result(false, Definition.STATUS_NAVI_OUT_MAP);
+                } else if (status == Definition.STATUS_NAVI_GLOBAL_PATH_FAILED) {
+                    result(false, status);
+                } else {
+                    mHandler.post(() -> updateNamedNavigationProgress(seq, status));
                 }
-            }, 4000);
+            }
+
+            @Override
+            public void onStatusUpdate(int status, String data, String extra) {
+                onStatusUpdate(status, TextUtils.isEmpty(data) ? extra : data);
+            }
+        };
+
+        try {
+            int code = robot.startNavigation(0, dest, 0.75, (double) mCurrentSpeed, 90_000, listener);
+            if (code >= 0) return;
+            Log.w(TAG, "Navigation to " + dest + " rejected: " + code);
+            if (retry && (code == Definition.ACTION_RESPONSE_ALREADY_RUN
+                    || code == Definition.ACTION_RESPONSE_REQUEST_RES_ERROR)) {
+                robot.stopAutoChargeAction(0, true);
+                robot.stopChargingByApp();
+                final long retrySeq = ++mNavSeqId;
+                mHandler.postDelayed(() -> startNamedNavigation(retrySeq, dest, false), 800);
+                return;
+            }
+            finishNamedNavigation(seq, dest, false, code);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not start navigation to " + dest, e);
+            finishNamedNavigation(seq, dest, false, Definition.ERROR_NAVIGATION_FAILED);
+        }
+    }
+
+    private void updateNamedNavigationProgress(long seq, int status) {
+        if (seq != mNavSeqId || !mIsDelivering || mIsReturningHome) return;
+        switch (status) {
+            case Definition.STATUS_NAVI_GLOBAL_PATH_SUCCESS:
+            case Definition.STATUS_NAVI_AVOID_END:
+                mTvDeliveryTitle.setText(mIsEnglish ? "NAVIGATING" : "ĐANG ĐIỀU HƯỚNG");
+                break;
+            case Definition.STATUS_GOAL_OCCLUDED:
+            case Definition.STATUS_NAVI_AVOID:
+                mTvDeliveryTitle.setText(mIsEnglish ? "WAITING FOR A CLEAR PATH" : "ĐANG CHỜ LỐI ĐI");
+                break;
+        }
+    }
+
+    private void finishNamedNavigation(long seq, String dest, boolean arrived, int code) {
+        if (seq != mNavSeqId) return;
+        if (arrived) {
+            ++mNavSeqId;
+            if (mIsReturningHome) onReturnedHome();
+            else onArrivedAtDestination();
+            return;
+        }
+
+        String detail = mIsEnglish ? ("RobotOS could not navigate to " + dest + " (code " + code + ").")
+                : missionNavigationFailure(dest, code, code == Definition.STATUS_NAVI_GLOBAL_PATH_FAILED);
+        failNamedNavigation(seq, detail);
+    }
+
+    private void failNamedNavigation(long seq, String detail) {
+        if (seq != mNavSeqId) return;
+        final boolean delivering = mIsDelivering;
+        if (delivering || mIsReturningHome) abortDelivery();
+        else stopNamedNavigation();
+        if (delivering) broadcastStatusToPc("DELIVERY_FAILED");
+        Context context = getContext();
+        if (context == null) return;
+        if (delivering) {
+            new AlertDialog.Builder(context, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+                    .setTitle(mIsEnglish ? "Delivery interrupted" : "Đã dừng giao hàng")
+                    .setMessage(detail)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+        } else {
+            Toast.makeText(context, detail, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -6815,6 +6821,9 @@ public class DeliveryFragment extends Fragment {
     public void onDestroyView() {
         if (elevatorMissionRunning()) failElevatorMission("Màn hình điều khiển robot đã đóng.");
         closeElevatorMission();
+        if (mIsDelivering || mIsReturningHome) abortDelivery();
+        else ++mNavSeqId;
+        cancelStandbyIdleTimer();
         super.onDestroyView();
         if (mCloudStatusListener != null) {
             com.ainirobot.robotos.cloud.CloudRobotManager.getInstance().removeListener(mCloudStatusListener);
