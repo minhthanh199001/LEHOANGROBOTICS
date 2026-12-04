@@ -29,6 +29,19 @@ class LiftController {
   void begin();
   void observeFloor(uint64_t number, uint32_t now);
   void tick(uint32_t now, bool networkReady, bool clockReady);
+  struct Diagnostics {
+    const char *phase = "WAITING_NETWORK";
+    MqttLink::DiagnosticError error;
+    uint32_t bindingRevision = 0;
+    uint32_t lastStateMs = 0;
+    uint32_t connectionAttempts = 0;
+    uint32_t disconnects = 0;
+    bool connected = false;
+    bool bindingSubscribed = false;
+    bool online = false;
+    bool bench = false;
+  };
+  Diagnostics diagnostics(bool networkReady, bool clockReady) const;
   void locallyClearRecovery();
   // Use from the controller loop. Suspend tick() and local commands until the update finishes.
   bool prepareFirmwareUpdate(uint32_t now);
@@ -119,6 +132,8 @@ class LiftController {
   uint32_t now_ = 0;
   uint32_t reconnectAt_ = 0;
   uint32_t connectStartedAt_ = 0;
+  uint32_t connectionAttempts_ = 0;
+  uint32_t disconnects_ = 0;
   uint32_t lastBindingRequestAt_ = 0;
   uint32_t bindingRequestedAt_ = 0;
   uint32_t lastStateAt_ = 0;

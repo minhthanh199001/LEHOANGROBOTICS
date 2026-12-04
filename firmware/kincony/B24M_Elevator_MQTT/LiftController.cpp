@@ -138,6 +138,38 @@ void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   }
 }
 
+LiftController::Diagnostics LiftController::diagnostics(bool networkReady, bool clockReady) const {
+  Diagnostics result;
+  result.error = mqtt_.diagnosticError();
+  result.bindingRevision = bindingRevision_;
+  result.lastStateMs = lastStateAt_;
+  result.connectionAttempts = connectionAttempts_;
+  result.disconnects = disconnects_;
+  result.connected = connected_;
+  result.bindingSubscribed = bindingSubscribed_;
+  result.online = online_;
+  result.bench = benchEnabled();
+
+  if (!networkReady) result.phase = "WAITING_NETWORK";
+  else if (!clockReady) result.phase = "WAITING_TIME";
+  else if (!settingsOk_) result.phase = "INVALID_SETTINGS";
+  else if (!hasClient_) result.phase = "RETRYING";
+  else if (!connected_) result.phase = "CONNECTING";
+  else if (!bindingSubscribed_) result.phase = "WAITING_SUBACK";
+  else if (!bindingRevision_) result.phase = "WAITING_BINDING";
+  else if (online_) result.phase = "ONLINE";
+  else {
+    result.phase = "PUBLISHING";
+    for (const Robot &robot : robots_) {
+      if (robot.id[0] && !robot.subscribed) {
+        result.phase = "WAITING_ROBOT_SUBSCRIPTIONS";
+        break;
+      }
+    }
+  }
+  return result;
+}
+
 bool LiftController::prepareFirmwareUpdate(uint32_t now) {
   if (!persistenceOk_ || benchArmed() || panel_.benchPulseActive()) return false;
   for (const Trip &trip : journal_.trips) {
@@ -160,6 +192,7 @@ bool LiftController::prepareFirmwareUpdate(uint32_t now) {
 }
 
 void LiftController::startLink() {
+  ++connectionAttempts_;
   newUuid(session_);
   cJSON *will = message("PRESENCE");
   if (!will) return;
@@ -176,6 +209,7 @@ void LiftController::startLink() {
 }
 
 void LiftController::disconnect() {
+  ++disconnects_;
   disableBenchOutputs();
   panel_.release();
   abortActive(Reason::ControllerFault);

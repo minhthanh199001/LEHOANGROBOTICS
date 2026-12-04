@@ -125,7 +125,10 @@ void loop() {
   ethernetOta.service(ETH.netif(), hasIp, panelStarted && panel.healthy());
   if (!ethernetOta.suspendController(controller, millis())) {
     readLocalConsole();
-    controller.tick(millis(), hasIp, time(nullptr) >= 1704067200);
+    const time_t utc = time(nullptr);
+    const bool clockReady = utc >= 1704067200;
+    controller.tick(millis(), hasIp, clockReady);
+    ethernetOta.recordDiagnostics(controller, hasIp, clockReady, ETH.localIP(), ETH.gatewayIP(), utc, millis());
   }
   delay(1);
 }

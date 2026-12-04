@@ -88,8 +88,12 @@ void EthernetOta::start(esp_netif_t *ethernet) {
   httpd_uri_t post = get;
   post.method = HTTP_POST;
   post.handler = postFirmware;
+  httpd_uri_t diagnostic = get;
+  diagnostic.uri = "/diagnostics";
+  diagnostic.handler = getDiagnostics;
   if (httpd_register_uri_handler(server_, &get) != ESP_OK ||
-      httpd_register_uri_handler(server_, &post) != ESP_OK) {
+      httpd_register_uri_handler(server_, &post) != ESP_OK ||
+      httpd_register_uri_handler(server_, &diagnostic) != ESP_OK) {
     httpd_ssl_stop(server_);
     server_ = nullptr;
   }
@@ -160,6 +164,59 @@ esp_err_t EthernetOta::getFirmware(httpd_req_t *request) {
            "{\"moduleId\":\"%s\",\"slot\":\"ota_%u\",\"maxBytes\":%lu,\"build\":\"%s\",\"ota\":1}",
            ota.moduleId_, static_cast<unsigned>(running->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_0),
            static_cast<unsigned long>(next ? next->size : 0), build);
+  return json(request, "200 OK", response);
+}
+
+void EthernetOta::recordDiagnostics(const LiftController &controller, bool hasIp, bool clockReady,
+                                    IPAddress ip, IPAddress gateway, int64_t utc, uint32_t now) {
+  if (lastDiagnosticAt_ && now - lastDiagnosticAt_ < 500) return;
+  lastDiagnosticAt_ = now;
+
+  DiagnosticSnapshot snapshot;
+  snapshot.mqtt = controller.diagnostics(hasIp, clockReady);
+  snapshot.ip = ip;
+  snapshot.gateway = gateway;
+  snapshot.utc = utc;
+  snapshot.uptimeMs = now;
+  snapshot.clockReady = clockReady;
+  const std::lock_guard<std::mutex> lock(diagnosticMutex_);
+  diagnostic_ = snapshot;
+}
+
+esp_err_t EthernetOta::getDiagnostics(httpd_req_t *request) {
+  if (!authorized(request)) return unauthorized(request);
+  auto &ota = *static_cast<EthernetOta *>(request->user_ctx);
+  DiagnosticSnapshot snapshot;
+  {
+    const std::lock_guard<std::mutex> lock(ota.diagnosticMutex_);
+    snapshot = ota.diagnostic_;
+  }
+  const auto &digest = esp_app_get_description()->app_elf_sha256;
+  char build[sizeof(digest) * 2 + 1];
+  for (size_t i = 0; i < sizeof(digest); ++i) snprintf(build + 2 * i, 3, "%02x", digest[i]);
+
+  const auto &mqtt = snapshot.mqtt;
+  const auto &error = mqtt.error;
+  const String ip = IPAddress(snapshot.ip).toString();
+  const String gateway = IPAddress(snapshot.gateway).toString();
+  char response[768];
+  const int length = snprintf(response, sizeof(response),
+      "{\"moduleId\":\"%s\",\"build\":\"%s\",\"phase\":\"%s\",\"ip\":\"%s\",\"gateway\":\"%s\","
+      "\"uptimeMs\":%lu,\"utc\":%lld,\"clockReady\":%s,\"connected\":%s,\"bindingSubscribed\":%s,"
+      "\"online\":%s,\"bench\":%s,\"bindingRevision\":%lu,\"lastStateMs\":%lu,"
+      "\"connectionAttempts\":%lu,\"disconnects\":%lu,\"lastError\":%d,\"tcpError\":%d,"
+      "\"tlsError\":%d,\"socketError\":%d,\"connack\":%d,\"tlsVerifyFlags\":%d}",
+      ota.moduleId_, build, mqtt.phase, ip.c_str(), gateway.c_str(),
+      static_cast<unsigned long>(snapshot.uptimeMs), static_cast<long long>(snapshot.utc),
+      snapshot.clockReady ? "true" : "false", mqtt.connected ? "true" : "false",
+      mqtt.bindingSubscribed ? "true" : "false", mqtt.online ? "true" : "false",
+      mqtt.bench ? "true" : "false", static_cast<unsigned long>(mqtt.bindingRevision),
+      static_cast<unsigned long>(mqtt.lastStateMs), static_cast<unsigned long>(mqtt.connectionAttempts),
+      static_cast<unsigned long>(mqtt.disconnects), error.lastError, error.tcpError, error.tlsError,
+      error.socketError, error.connack, error.tlsVerifyFlags);
+  if (length < 0 || static_cast<size_t>(length) >= sizeof(response)) {
+    return json(request, "500 Internal Server Error", "{\"error\":\"diagnostics unavailable\"}");
+  }
   return json(request, "200 OK", response);
 }
 
@@ -234,6 +291,7 @@ esp_err_t EthernetOta::upload(httpd_req_t *request) {
 #else
 
 void EthernetOta::service(esp_netif_t *, bool, bool) {}
+void EthernetOta::recordDiagnostics(const LiftController &, bool, bool, IPAddress, IPAddress, int64_t, uint32_t) {}
 bool EthernetOta::suspendController(LiftController &, uint32_t) { return false; }
 
 #endif

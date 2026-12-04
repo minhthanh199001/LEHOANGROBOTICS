@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <mutex>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <mqtt_client.h>
@@ -21,7 +22,17 @@ class MqttLink {
     char payload[kPayloadSize];
   };
 
+  struct DiagnosticError {
+    int lastError = 0;
+    int tcpError = 0;
+    int tlsError = 0;
+    int socketError = 0;
+    int connack = -1;
+    int tlsVerifyFlags = 0;
+  };
+
   ~MqttLink();
+  DiagnosticError diagnosticError() const;
 
   // Call from one application task. MQTT callbacks post events from their own task.
   bool start(const char* uri, const char* clientId, const char* user, const char* password,
@@ -38,7 +49,7 @@ class MqttLink {
   void handleData(const esp_mqtt_event_t& event);
   void queueStatus(Kind kind, int id, bool accepted = true);
   void queueEvent();
-  void recordFault(int id);
+  void recordFault(int id, const esp_mqtt_error_codes_t *details = nullptr);
   bool pollTerminal(Event& event);
   bool canSend() const;
 
@@ -53,6 +64,8 @@ class MqttLink {
   std::atomic<int> fault_{0};
   std::atomic<int> lastPubAck_{0};
   bool terminalReported_ = false;
+  mutable std::mutex diagnosticMutex_;
+  DiagnosticError diagnosticError_;
 
   // Used only by the MQTT task while the client is running.
   Event scratch_{};

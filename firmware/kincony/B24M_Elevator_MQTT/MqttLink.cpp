@@ -249,7 +249,7 @@ void MqttLink::handleEvent(int32_t id, const esp_mqtt_event_t& event) {
     case MQTT_EVENT_ERROR:
       recordFault(event.error_handle && event.error_handle->esp_tls_last_esp_err
                       ? event.error_handle->esp_tls_last_esp_err
-                      : kTransportError);
+                      : kTransportError, event.error_handle);
       break;
 
     case MQTT_EVENT_DELETED:
@@ -326,7 +326,25 @@ void MqttLink::queueEvent() {
   }
 }
 
-void MqttLink::recordFault(int id) {
+MqttLink::DiagnosticError MqttLink::diagnosticError() const {
+  const std::lock_guard<std::mutex> lock(diagnosticMutex_);
+  return diagnosticError_;
+}
+
+void MqttLink::recordFault(int id, const esp_mqtt_error_codes_t *details) {
   int noFault = 0;
-  fault_.compare_exchange_strong(noFault, id);
+  if (!fault_.compare_exchange_strong(noFault, id)) return;
+
+  DiagnosticError error;
+  error.lastError = id;
+  if (details && details->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+    error.tcpError = details->esp_tls_last_esp_err;
+    error.tlsError = details->esp_tls_stack_err;
+    error.socketError = details->esp_transport_sock_errno;
+    error.tlsVerifyFlags = details->esp_tls_cert_verify_flags;
+  } else if (details && details->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
+    error.connack = details->connect_return_code;
+  }
+  const std::lock_guard<std::mutex> lock(diagnosticMutex_);
+  diagnosticError_ = error;
 }

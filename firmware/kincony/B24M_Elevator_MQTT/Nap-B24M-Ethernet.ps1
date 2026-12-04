@@ -12,11 +12,19 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Check')]
     [switch]$Check,
 
+    [Parameter(Mandatory, ParameterSetName = 'Monitor')]
+    [switch]$Monitor,
+
+    [Parameter(ParameterSetName = 'Monitor')]
+    [ValidateRange(0, 10000)]
+    [int]$Samples = 0,
+
     [Parameter(Mandatory)]
     [ValidatePattern('^[a-z0-9][a-z0-9_-]{0,63}$')]
     [string]$ModuleId,
 
     [Parameter(Mandatory, ParameterSetName = 'Check')]
+    [Parameter(Mandatory, ParameterSetName = 'Monitor')]
     [Parameter(Mandatory, ParameterSetName = 'Upload')]
     [string]$BoardIp,
 
@@ -199,7 +207,7 @@ function Build-Firmware {
     Write-Host $firmware.Path
 }
 
-function Invoke-BoardHttps([string[]]$RequestArgs) {
+function Invoke-BoardHttps([string[]]$RequestArgs, [string]$Resource = '/firmware') {
     $ErrorActionPreference = 'Continue'
     $baseArgs = @(
         '-q', '--silent', '--fail-with-body', '--connect-timeout', '12', '--noproxy', '*',
@@ -208,7 +216,7 @@ function Invoke-BoardHttps([string[]]$RequestArgs) {
     )
     # Pass the token through stdin so it is not visible in the curl command line.
     $lines = @("Authorization: Bearer $token" |
-        & $curl @baseArgs @RequestArgs "https://$($dnsName):$otaPort/firmware")
+        & $curl @baseArgs @RequestArgs "https://$($dnsName):${otaPort}$Resource")
     $curlExit = $LASTEXITCODE
     $httpStatus = 0
     $body = ''
@@ -239,6 +247,37 @@ function Read-BoardStatus {
         throw 'The board OTA status did not match the expected module or partition.'
     }
     return $status
+}
+
+function Watch-BoardDiagnostics {
+    $fields = @(
+        'moduleId', 'build', 'uptimeMs', 'phase', 'ip', 'gateway', 'utc', 'clockReady',
+        'connected', 'bindingSubscribed', 'online', 'bench', 'lastError', 'tcpError',
+        'tlsError', 'socketError', 'connack', 'tlsVerifyFlags', 'bindingRevision', 'lastStateMs',
+        'connectionAttempts', 'disconnects'
+    )
+    $sample = 0
+    while ($Samples -eq 0 -or $sample -lt $Samples) {
+        $result = Invoke-BoardHttps -RequestArgs @('--max-time', '16') -Resource '/diagnostics'
+        if ($result.HttpStatus -eq 404) {
+            throw 'The running firmware has no Ethernet diagnostics endpoint. Use -Check to identify its build.'
+        }
+        if ($result.Exit -ne 0 -or $result.HttpStatus -ne 200) {
+            throw "Cannot read authenticated diagnostics from $ModuleId at ${BoardIp}:$otaPort (curl $($result.Exit), HTTP $($result.HttpStatus))."
+        }
+        try {
+            $status = $result.Body | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw 'The board returned invalid Ethernet diagnostics.'
+        }
+        if ($status.moduleId -cne $ModuleId -or $status.build -cnotmatch '^[0-9a-f]{64}$' -or
+            $status.phase -cnotmatch '^[A-Z_]{1,40}$') {
+            throw 'The diagnostics response did not match the expected module or format.'
+        }
+        $status | Select-Object -Property $fields | ConvertTo-Json -Compress
+        ++$sample
+        if ($Samples -eq 0 -or $sample -lt $Samples) { Start-Sleep -Seconds 2 }
+    }
 }
 
 if ($Prepare) {
@@ -273,6 +312,10 @@ if ($tokenMatches.Count -ne 1 -or $moduleMatches.Count -ne 1 -or
 }
 $token = $tokenMatches[0].Groups[1].Value
 $curl = (Get-Command curl.exe -CommandType Application | Select-Object -First 1).Source
+if ($Monitor) {
+    Watch-BoardDiagnostics
+    return
+}
 $previous = Read-BoardStatus
 if (!$previous) {
     throw "Cannot establish an authenticated HTTPS connection to $ModuleId at $BoardIp on port $otaPort."
@@ -307,7 +350,16 @@ if ($upload.HttpStatus -eq 409) {
     throw "B24M refused the update (HTTP 409): $reason"
 }
 if ($upload.Exit -notin @(0, 28, 52, 56)) {
-    throw "Upload failed on $ModuleId (curl exit $($upload.Exit))."
+    $reason = ''
+    try {
+        $detail = ($upload.Body | ConvertFrom-Json).error
+        if ($detail -is [string] -and $detail -cmatch '^[A-Za-z0-9_. -]{1,100}$' -and !$detail.Contains($token)) {
+            $reason = " $detail"
+        }
+    } catch {
+        # Only report recognized board error text.
+    }
+    throw "Upload failed on $ModuleId (HTTP $($upload.HttpStatus), curl exit $($upload.Exit)).$reason"
 }
 
 $deadline = [DateTime]::UtcNow.AddSeconds(45)

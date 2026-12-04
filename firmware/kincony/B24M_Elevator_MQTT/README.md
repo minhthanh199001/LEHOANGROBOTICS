@@ -26,6 +26,14 @@ Firmware đang chạy phải có bộ nhận OTA. Nếu bo vẫn chạy bản c�
 
 B24M giữ DO ở trạng thái tắt trong lúc nạp. Hãy tắt **Test DO** và đợi các lượt đã nhận kết thúc trước khi cập nhật. Khi chạy ở chế độ vận hành thang, bo còn kiểm tra phản hồi tại chỗ của cabin. Nếu đường truyền bị ngắt giữa lúc nạp, bo tiếp tục chạy firmware cũ. Nếu địa chỉ DHCP thay đổi, dùng địa chỉ mới khi chạy `-Check`.
 
+## Monitor MQTT qua Ethernet
+
+```powershell
+.\Nap-B24M-Ethernet.ps1 -Monitor -ModuleId b24m-01 -BoardIp 192.168.0.78
+```
+
+Monitor đọc trạng thái qua HTTPS cổng 8443 bằng cấu hình xác thực OTA hiện có. Thêm `-Samples 1` để lấy một mẫu. Dùng `Ctrl+C` để dừng khi xem liên tục. `WAITING_TIME` cho biết firmware đang chờ UTC. `WAITING_BINDING` cho biết broker đã kết nối và bo đang chờ cấu hình Fleet. `ONLINE` cho biết bo đã ghép xong. `lastStateMs` là mốc tính từ lúc khởi động khi bo đưa `STATE` vào hàng gửi.
+
 ## Cấu hình trước khi nạp
 
 1. Mở `B24M_Elevator_MQTT.ino` bằng Arduino IDE với **esp32 by Espressif Systems 4.0.0**. Chọn **ESP32S3 Dev Module**, **Flash Size → 16MB**, **PSRAM → OPI PSRAM**, **USB Mode → Hardware CDC and JTAG**, **Upload Mode → UART0 / Hardware CDC**. Giữ `partitions.csv` cạnh sketch để journal có phân vùng riêng.
