@@ -17,7 +17,7 @@ Firmware đang chạy phải có bộ nhận OTA. Nếu bo vẫn chạy bản c�
 
    Lệnh `-Build` dùng cấu hình ESP32-S3, flash 16 MB, OPI PSRAM và `partitions.csv` của dự án. Đường dẫn file `B24M_Elevator_MQTT.ino.bin` được in sau khi build. Giữ cấu hình OTA, khóa riêng và file firmware trong thư mục cục bộ của máy nạp tại `%LOCALAPPDATA%\B24M-OTA\b24m-01`. Dùng lại cùng cấu hình OTA cho các lần build sau.
 
-2. Dùng IP Ethernet hiện tại của B24M. Ví dụ sau dùng địa chỉ `192.168.0.32`.
+2. Kết nối máy nạp và B24M vào cùng mạng LAN. Trình nạp gửi trực tiếp tới IP Ethernet hiện tại của bo. Ví dụ sau dùng địa chỉ `192.168.0.32`.
 
    ```powershell
    .\Nap-B24M-Ethernet.ps1 -Check -ModuleId b24m-01 -BoardIp 192.168.0.32
