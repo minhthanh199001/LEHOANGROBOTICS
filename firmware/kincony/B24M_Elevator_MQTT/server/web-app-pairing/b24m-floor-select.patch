@@ -1,0 +1,161 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 115c981..2e63909 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -2555,7 +2555,7 @@
+             <div>
+               <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                 <label style="font-size:12px; font-weight:700; color:#334155; margin:0;">🗺️ Gán Bản Đồ Robot Vào Tầng</label>
+-                <button class="btn-tool" type="button" onclick="addElevatorFloorRow()" style="padding:2px 8px; font-size:11.5px;">➕ Thêm Tầng</button>
++                <button id="btnAddElevFloor" class="btn-tool" type="button" onclick="addElevatorFloorRow()" style="padding:2px 8px; font-size:11.5px;">➕ Thêm Tầng</button>
+               </div>
+               <div id="elevFloorRows" style="display:flex; flex-direction:column; gap:6px; max-height:260px; overflow-y:auto;"></div>
+             </div>
+@@ -7726,38 +7726,75 @@
+       refreshElevatorFloorMapOptions();
+     }
+ 
+-    function addElevatorFloorRow(m = {}) {
++    const elevatorFloorCodes = Array.from({ length: 23 }, (_, index) => String(index + 1));
++
++    function refreshElevatorFloorCodeOptions(box) {
++      const selects = Array.from(box.querySelectorAll(".ef-id"));
++      const assigned = selects.map(select => select.value);
++      for (const [index, select] of selects.entries()) {
++        for (const option of select.options) {
++          if (!option.value) continue;
++          option.disabled = option.value !== select.value &&
++            assigned.some((code, other) => other !== index && code === option.value);
++        }
++      }
++      const addButton = document.getElementById("btnAddElevFloor");
++      if (addButton) addButton.disabled = selects.length >= elevatorFloorCodes.length;
++    }
++
++    function addElevatorFloorRow(m = null) {
+       const box = document.getElementById("elevFloorRows");
+       if (!box) return;
+-      const floorId = m.floorId || String(box.children.length + 1);
+-      const floorLabel = m.floorLabel || (floorId === "G" ? "Tầng G" : `Tầng ${floorId}`);
+-      const mapName = m.mapName || "";
+-      const outsidePt = m.outsideWaitingPoint || "ChoThangMay";
+-      const insidePt = m.insideCabinPoint || "TrongThangMay";
++      let floorId = canonicalB24mFloor(m?.floorId);
++      if (m === null) {
++        const selects = Array.from(box.querySelectorAll(".ef-id"));
++        if (selects.length >= elevatorFloorCodes.length) return;
++        const assigned = new Set(selects.map(select => select.value).filter(Boolean));
++        const next = String(Math.max(0, ...Array.from(assigned, Number)) + 1);
++        floorId = elevatorFloorCodes.includes(next) ? next : elevatorFloorCodes.find(code => !assigned.has(code));
++      }
++      const floorLabel = m?.floorLabel || "Tầng " + (m?.floorId || floorId);
++      const mapName = m?.mapName || "";
++      const outsidePt = m?.outsideWaitingPoint || "ChoThangMay";
++      const insidePt = m?.insideCabinPoint || "TrongThangMay";
+ 
+       const row = document.createElement("div");
+       row.className = "elev-floor-row";
+       row.style.cssText = "background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px; display:flex; flex-direction:column; gap:5px;";
+       row.innerHTML = `
+         <div style="display:grid; grid-template-columns:68px 1fr 28px; gap:5px; align-items:center;">
+-          <input class="form-control ef-id" value="${floorId}" placeholder="G,1,2" title="Mã tầng (floorId)" style="font-size:12px; padding:4px 6px;">
+-          <input class="form-control ef-label" value="${floorLabel}" placeholder="Tầng 2" title="Tên tầng hiển thị" style="font-size:12px; padding:4px 6px;">
+-          <button type="button" class="btn-tool" onclick="this.closest('.elev-floor-row').remove()" style="padding:2px; color:#dc2626;" title="Xóa tầng">✕</button>
++          <select class="form-control ef-id" aria-label="Mã tầng" title="Mã tầng (1–23)" style="font-size:12px; padding:4px 6px;">
++            <option value="" disabled>Chọn</option>
++            ${elevatorFloorCodes.map(code => '<option value="' + code + '">' + code + '</option>').join("")}
++          </select>
++          <input class="form-control ef-label" placeholder="Tầng 2" title="Tên tầng hiển thị" style="font-size:12px; padding:4px 6px;">
++          <button type="button" class="btn-tool ef-remove" style="padding:2px; color:#dc2626;" title="Xóa tầng">✕</button>
+         </div>
+         <select class="form-control ef-map" style="font-size:12px; padding:4px 6px;">${buildElevatorMapOptionsHtml(mapName)}</select>
+         <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+-          <input class="form-control ef-out" value="${outsidePt}" placeholder="ChoThangMay" title="Điểm chờ ngoài cửa" style="font-size:11px; padding:3px 6px;">
+-          <input class="form-control ef-in" value="${insidePt}" placeholder="TrongThangMay" title="Điểm trong cabin" style="font-size:11px; padding:3px 6px;">
++          <input class="form-control ef-out" placeholder="ChoThangMay" title="Điểm chờ ngoài cửa" style="font-size:11px; padding:3px 6px;">
++          <input class="form-control ef-in" placeholder="TrongThangMay" title="Điểm trong cabin" style="font-size:11px; padding:3px 6px;">
+         </div>
+       `;
++      const codeSelect = row.querySelector(".ef-id");
++      codeSelect.value = floorId;
++      row.querySelector(".ef-label").value = floorLabel;
++      row.querySelector(".ef-out").value = outsidePt;
++      row.querySelector(".ef-in").value = insidePt;
++      codeSelect.addEventListener("change", () => refreshElevatorFloorCodeOptions(box));
++      row.querySelector(".ef-remove").addEventListener("click", () => {
++        row.remove();
++        refreshElevatorFloorCodeOptions(box);
++      });
+       box.appendChild(row);
++      refreshElevatorFloorCodeOptions(box);
+     }
+ 
+     function ensureDefaultElevatorFloorRows() {
+       const box = document.getElementById("elevFloorRows");
+       const maps = getMergedElevatorMaps();
+       if (box && box.children.length === 0) {
+-        addElevatorFloorRow({ floorId: "G", floorLabel: "Tầng G", mapName: maps[0] || "" });
++        addElevatorFloorRow({ floorId: "1", floorLabel: "Tầng 1", mapName: maps[0] || "" });
+         addElevatorFloorRow({ floorId: "2", floorLabel: "Tầng 2", mapName: maps[1] || maps[0] || "" });
+       } else {
+         refreshElevatorFloorMapOptions();
+@@ -9016,13 +9053,30 @@
+       const name = document.getElementById("inpElevName")?.value || elevatorId;
+       syncElevatorSimulatorAvailability();
+       const useSimulator = document.getElementById("chkElevSim")?.checked ?? true;
+-      const floorMappings = Array.from(document.querySelectorAll("#elevFloorRows .elev-floor-row")).map(row => ({
++      const floorRows = Array.from(document.querySelectorAll("#elevFloorRows .elev-floor-row"));
++      if (floorRows.length === 0) {
++        showToast("❌ Thêm ít nhất một tầng trước khi lưu.");
++        document.getElementById("btnAddElevFloor")?.focus();
++        return;
++      }
++      const assigned = new Set();
++      for (const row of floorRows) {
++        const select = row.querySelector(".ef-id");
++        const code = canonicalB24mFloor(select?.value);
++        if (!code || assigned.has(code)) {
++          showToast(code ? `❌ Mã tầng ${code} đang được chọn ở nhiều dòng.` : "❌ Chọn mã tầng từ 1 đến 23 cho mỗi dòng.");
++          select?.focus();
++          return;
++        }
++        assigned.add(code);
++      }
++      const floorMappings = floorRows.map(row => ({
+         floorId: row.querySelector(".ef-id")?.value?.trim() || "",
+         floorLabel: row.querySelector(".ef-label")?.value?.trim() || "",
+         mapName: row.querySelector(".ef-map")?.value?.trim() || "",
+         outsideWaitingPoint: row.querySelector(".ef-out")?.value?.trim() || "ChoThangMay",
+         insideCabinPoint: row.querySelector(".ef-in")?.value?.trim() || "TrongThangMay"
+-      })).filter(m => m.floorId);
++      }));
+       const floors = floorMappings.map(m => m.floorId);
+       const checkedBotIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+ 
+@@ -9030,13 +9084,21 @@
+       let failureStep = "Lưu cabin";
+       let successMessage = "Đã lưu cấu hình cabin thang máy.";
+       try {
+-        await postElevatorConfig("/api/fleet/elevators", { storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator });
+-
+-        if (checkedBotIds.length > 0) {
++        const result = await postElevatorConfig("/api/fleet/elevators", { storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator });
++        const savedStoreId = result.elevator?.storeId || normalizeElevatorFormId(getUserScope().siteId || storeId, "site-default");
++        const savedElevatorId = result.elevator?.elevatorId || normalizeElevatorFormId(elevatorId, "lift-01");
++        const enabledBindings = (currentElevatorsData?.bindings || []).filter(b =>
++          b.enabled && b.storeId === savedStoreId && b.elevatorId === savedElevatorId);
++        const newBotIds = checkedBotIds.filter(id => !enabledBindings.some(binding =>
++          binding.robotId === normalizeElevatorFormId(id, "robot") ||
++          (binding.rawRobotId || "").toLowerCase() === id.toLowerCase()));
++
++        // Saving a cabin already pushes the floor map to robots with existing bindings.
++        if (newBotIds.length > 0) {
+           failureStep = "Đã lưu cabin. Lỗi cấp binding";
+-          await postElevatorConfig("/api/fleet/elevators/bindings", { storeId, elevatorId, robotIds: checkedBotIds, enabled: true });
++          await postElevatorConfig("/api/fleet/elevators/bindings", { storeId: savedStoreId, elevatorId: savedElevatorId, robotIds: newBotIds, enabled: true });
+           failureStep = "Đã lưu cabin và binding. Lỗi đồng bộ tầng";
+-          const syncPath = `/api/fleet/elevators/${encodeURIComponent(storeId)}/${encodeURIComponent(elevatorId)}/sync-floors`;
++          const syncPath = `/api/fleet/elevators/${encodeURIComponent(savedStoreId)}/${encodeURIComponent(savedElevatorId)}/sync-floors`;
+           const syncResult = await postElevatorConfig(syncPath);
+           successMessage = syncResult.sentCount === 0
+             ? "Đã lưu cabin và binding. Chưa gửi được cấu hình tầng tới robot."

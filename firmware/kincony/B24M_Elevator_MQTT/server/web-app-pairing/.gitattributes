@@ -13,3 +13,5 @@ b24m-do-timing.patch -text
 CAP_NHAT_CHU_KY_VA_MONITOR_B24M.cmd text eol=crlf
 b24m-mqtt-tabs.patch -text
 CAP_NHAT_TAB_MQTT_B24M.cmd text eol=crlf
+b24m-floor-select.patch -text
+CAP_NHAT_CHON_MA_TANG_B24M.cmd text eol=crlf

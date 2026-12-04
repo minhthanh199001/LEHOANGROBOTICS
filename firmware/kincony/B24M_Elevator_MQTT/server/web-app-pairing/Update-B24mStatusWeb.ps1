@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
     [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
-    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs')][string]$Release = 'StatusPoll',
+    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect')][string]$Release = 'StatusPoll',
     [ValidateNotNullOrEmpty()][string]$ProjectRoot = $PSScriptRoot
 )
 
@@ -20,6 +20,10 @@ if ($Release -eq 'CabinSave') {
     $beforeSha = 'C188762DE574E8146C0BDC71BC65E5B730889AFF56E409254959BEB311D29287'
     $afterSha = 'CB45EE19516886F640B29E64F77EFDA12C38D9E7D24083CADED9E5634F57BB03'
     $releaseFolder = 'b24m-monitor-tabs-20261204'
+} elseif ($Release -eq 'FloorSelect') {
+    $beforeSha = 'CB45EE19516886F640B29E64F77EFDA12C38D9E7D24083CADED9E5634F57BB03'
+    $afterSha = '0E4DA12E701C268C659745902E09661833C48EC79E5EC3BE266AF2CA7C13CA84'
+    $releaseFolder = 'b24m-floor-select-20261204'
 }
 $releaseRoot = Join-Path (Join-Path $ProjectRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'

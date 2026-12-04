@@ -87,3 +87,9 @@ Tab **Monitor MQTT** hiển thị thông tin các bản tin đã nhận trong ph
 Áp dụng `b24m-mqtt-tabs.patch` sau `b24m-do-timing.patch`. Trên Windows, đặt `CAP_NHAT_TAB_MQTT_B24M.cmd` cạnh `LeHoangCloudServer.csproj`. Thư mục `remote-updates/b24m-monitor-tabs-20261204` chứa `Update-B24mStatusWeb.ps1` và `wwwroot/index.html` mới. Chạy `/check` để xác minh, sau đó chạy CMD và tải lại Fleet.
 
 **Monitor MQTT** liệt kê các biến theo hai chiều cho từng robot đã binding. Dấu `-` chỉ giá trị chưa có và `OFF` là trạng thái đã đọc. **Lịch sử MQTT** hiển thị các sự kiện mới nhất trước. Gói này cập nhật hai tệp HTML và có hỗ trợ `/rollback`.
+
+### Danh sách mã tầng 1–23
+
+Áp dụng `b24m-floor-select.patch` sau `b24m-mqtt-tabs.patch`. Gói Windows dùng `CAP_NHAT_CHON_MA_TANG_B24M.cmd` và thư mục `remote-updates/b24m-floor-select-20261204` với `Update-B24mStatusWeb.ps1` và `wwwroot/index.html`. Chạy `/check` để xác minh gói, sau đó chạy CMD và tải lại Fleet.
+
+Chọn mã tầng từ danh sách số **1–23**. Nút **Thêm Tầng** chọn sẵn mã kế tiếp còn dùng được. Với tầng đã lưu bằng mã chữ, chọn số tương ứng tín hiệu RFID và DO của cabin rồi lưu. Tên hiển thị, bản đồ và điểm chờ, điểm cabin tiếp tục dùng các cấu hình đã lưu.
