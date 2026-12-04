@@ -60,6 +60,8 @@ public final class ElevatorMqttManager {
     private static final int RECONNECT_DELAY_MS = 4000;
     private static final int BROKER_READY_TIMEOUT_MS = 20000;
     private static final int MAX_PACKET = 4096;
+    private static final int PROGRESS_INTERVAL_MS = 5000;
+    private static final int TERMINAL_PROGRESS_TTL_MS = 60000;
     private static final long HISTORY_MS = 24 * 60 * 60 * 1000L;
     private static final class Holder {
         static final ElevatorMqttManager INSTANCE = new ElevatorMqttManager();
@@ -82,6 +84,8 @@ public final class ElevatorMqttManager {
     private String syncRejectedCode;
     private String hallPickup, hallDestination;
     private long brokerReadyDeadline, nextSyncAt, nextPingAt;
+    private MissionProgress missionProgress;
+    private long nextProgressAt;
     private ElevatorProtocol.State state;
     private ElevatorProtocol.Trip trip;
     private Request request;
@@ -126,6 +130,7 @@ public final class ElevatorMqttManager {
             preferences.edit().remove(CONFIG_KEY).apply();
             stopConnection("Đã ngắt ghép MQTT thang máy.");
             config = null;
+            missionProgress = null;
             ElevatorMqttService.stop(app);
         });
     }
@@ -134,6 +139,10 @@ public final class ElevatorMqttManager {
         if (config != null && config.sameConnection(replacement)) return;
         stopConnection("Cấu hình MQTT thang máy đã thay đổi.");
         config = replacement;
+        if (missionProgress != null) {
+            if (missionProgress.scope == null) missionProgress.scope = replacement.scope;
+            else if (!missionProgress.scope.equals(replacement.scope)) missionProgress = null;
+        }
         ElevatorMqttService.start(app);
         connect();
     }
@@ -165,13 +174,61 @@ public final class ElevatorMqttManager {
     }
 
 
+    public void beginMissionProgress(String pickup, String destination) {
+        missionProgress = new MissionProgress(config != null ? config.scope : null, pickup, destination);
+        reportMissionProgress("WALKING_TO_HALL", null, null);
+    }
+
+    public void reportMissionProgress(String phase, String failedPhase, String reasonCode) {
+        MissionProgress progress = missionProgress;
+        if (progress == null || progress.terminalAt != 0 ||
+                (phase.equals(progress.phase) && android.text.TextUtils.equals(failedPhase, progress.failedPhase)
+                        && android.text.TextUtils.equals(reasonCode, progress.reasonCode))) return;
+        progress.phase = phase;
+        progress.failedPhase = failedPhase;
+        progress.reasonCode = reasonCode;
+        progress.seq++;
+        long now = SystemClock.elapsedRealtime();
+        if (oneOf(phase, "COMPLETED", "STOPPED")) progress.terminalAt = now;
+        publishProgress(now);
+        Log.i(TAG, "Mission " + phase + (reasonCode == null ? "" : " (" + reasonCode + ")"));
+    }
+
+    private void publishProgress(long now) {
+        MissionProgress progress = missionProgress;
+        if (progress == null || !subscribed || client == null || config == null ||
+                !config.scope.equals(progress.scope)) return;
+        if (progress.terminalAt != 0 && now - progress.terminalAt >= TERMINAL_PROGRESS_TTL_MS) {
+            missionProgress = null;
+            return;
+        }
+        nextProgressAt = now + PROGRESS_INTERVAL_MS;
+        try {
+            JSONObject data = ElevatorProtocol.message("ROBOT_PROGRESS", uuid(), System.currentTimeMillis(),
+                    config.store, config.elevator, config.robot, robotSession, null)
+                    .put("missionId", progress.id).put("seq", progress.seq)
+                    .put("pickupFloor", progress.pickup).put("destinationFloor", progress.destination)
+                    .put("phase", progress.phase);
+            if (progress.failedPhase != null) data.put("failedPhase", progress.failedPhase);
+            if (progress.reasonCode != null) data.put("reasonCode", progress.reasonCode);
+            client.publish(config.up, data.toString().getBytes(UTF8), 1, false);
+        } catch (Exception failure) {
+            // Progress retries independently of safety-critical commands and their ACKs.
+            logConnectionIssue("MQTT mission progress not queued", failure);
+        }
+    }
+
     public enum TripStartBlocker {
-        NONE, MISSING_BINDING, CONNECTING_TO_BROKER, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
+        NONE, MISSING_BINDING, CONNECTING_TO_BROKER, B24M_BENCH, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
     }
 
     public TripStartBlocker getCallBlocker() {
         if (!isConfigured()) return TripStartBlocker.MISSING_BINDING;
         if (!subscribed) return TripStartBlocker.CONNECTING_TO_BROKER;
+        if (state != null && state.benchProfile &&
+                state.isFresh(state.session, System.currentTimeMillis(), SystemClock.elapsedRealtime())) {
+            return TripStartBlocker.B24M_BENCH;
+        }
         if (!isSynced()) return TripStartBlocker.WAITING_FOR_SYNC;
         if (!requestStorageHealthy || request != null || pending != null) {
             return TripStartBlocker.PREVIOUS_REQUEST_PENDING;
@@ -367,6 +424,7 @@ public final class ElevatorMqttManager {
                         robotSession = uuid();
                         nextSyncAt = 0;
                         startSync();
+                        publishProgress(SystemClock.elapsedRealtime());
                     });
                 }
                 @Override public void onFailure(IMqttToken token, Throwable failure) {
@@ -516,6 +574,7 @@ public final class ElevatorMqttManager {
             }
             if (pending == null && !isSynced() && now >= nextSyncAt) startSync();
             if (locallyActive && isSynced() && now >= nextPingAt) sendPing(now);
+            if (missionProgress != null && now >= nextProgressAt) publishProgress(now);
             announceGrant();
         }
         main.postDelayed(ticker, 250);
@@ -764,6 +823,20 @@ public final class ElevatorMqttManager {
             this.phase = phase;
             this.grant = grant;
             this.data = data;
+        }
+    }
+
+    private static final class MissionProgress {
+        final String id = uuid();
+        final String pickup, destination;
+        String scope, phase, failedPhase, reasonCode;
+        int seq;
+        long terminalAt;
+
+        MissionProgress(String scope, String pickup, String destination) {
+            this.scope = scope;
+            this.pickup = pickup;
+            this.destination = destination;
         }
     }
 
