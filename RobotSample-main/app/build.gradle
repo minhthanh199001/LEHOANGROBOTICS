@@ -9,8 +9,8 @@ android {
         applicationId "com.lehoangrobotics.robotos"
         minSdkVersion 16
         targetSdkVersion 29
-        versionCode 14
-        versionName "5.2.3"
+        versionCode 15
+        versionName "5.2.4"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
