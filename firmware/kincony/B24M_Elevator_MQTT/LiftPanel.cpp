@@ -87,7 +87,7 @@ bool LiftPanel::sampleFeedback() {
   // Normalize the expander bit order so bit 0 corresponds to DI1.
   const uint32_t open = (first >> 8) | ((first & 0xFFu) << 8) | ((shared & 0xFFu) << 16);
   const uint32_t closed = open ^ 0xFFFFFFu;
-  feedback_.input8 = (closed & inputMask(8)) ? Input8State::On : Input8State::Off;
+  input8_ = (closed & inputMask(kDoorTelemetryInput)) ? Input8State::On : Input8State::Off;
   lastSampleAt_ = millis();
   // Confirm a closed contact on two samples and clear it on the first open sample.
   assertedInputs_ = closed & (assertedInputs_ | previousSample_);
@@ -294,13 +294,20 @@ bool LiftPanel::benchPulseCompleted() const {
   return benchCompleted_;
 }
 
+bool LiftPanel::hasFreshInputsLocked() const {
+  return busReady_ && !faultLatched_ && !elapsedAtLeast(millis(), lastSampleAt_, kSampleFreshMs);
+}
+
 LiftFeedback LiftPanel::feedback() const {
   const std::lock_guard<std::mutex> lock(mutex_);
   LiftFeedback snapshot = feedback_;
-  if (faultLatched_ || elapsedAtLeast(millis(), lastSampleAt_, kSampleFreshMs)) {
-    snapshot.input8 = Input8State::Unknown;
-  }
+  snapshot.valid = snapshot.valid && hasFreshInputsLocked();
   return snapshot;
+}
+
+Input8State LiftPanel::input8() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return hasFreshInputsLocked() ? input8_ : Input8State::Unknown;
 }
 
 bool LiftPanel::healthy() const {
@@ -315,8 +322,7 @@ bool LiftPanel::outputActive(uint8_t channel) const {
 
 bool LiftPanel::readDoorOutput(bool &active) const {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (!busReady_ || faultLatched_ || feedback_.input8 == Input8State::Unknown ||
-      elapsedAtLeast(millis(), lastSampleAt_, kSampleFreshMs)) return false;
+  if (!hasFreshInputsLocked()) return false;
   active = activeOutput_ == kDoorOutput;
   return true;
 }

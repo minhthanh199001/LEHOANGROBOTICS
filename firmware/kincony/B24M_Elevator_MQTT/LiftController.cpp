@@ -215,8 +215,7 @@ bool LiftController::prepareFirmwareUpdate(uint32_t now) {
       manualFloorRunning() || hasUnfinishedTrip()) return false;
   if (config_.outputsEnabled) {
     const LiftFeedback feedback = panel_.feedback();
-    // The panel reports IN8 as unknown when its feedback sample is stale or faulted.
-    if (feedback.input8 == Input8State::Unknown || !feedback.valid || !feedback.configured ||
+    if (!feedback.valid || !feedback.configured ||
         !feedback.stopped || !feedback.doorClosed || !feedback.thresholdClear || !feedback.cabinClear) {
       return false;
     }
@@ -418,7 +417,7 @@ void LiftController::handleBenchPulse(const cJSON *data) {
 
   if (same(type, "BENCH_ENABLE")) {
     lastBenchCommandAt_ = timestamp;
-    if (panel_.healthy() && panel_.feedback().input8 != Input8State::Unknown) {
+    if (panel_.healthy() && panel_.feedback().valid) {
       if (!benchArmed()) newUuid(benchWindowId_);
       benchResult_ = BenchResult::Enabled;
     } else {
@@ -518,7 +517,7 @@ bool LiftController::manualFloorRunning() const {
 
 bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
   const uint32_t ackAt = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
-  return ready() && now_ - ackAt < kManualFloorLeaseMs && feedback.input8 != Input8State::Unknown &&
+  return ready() && now_ - ackAt < kManualFloorLeaseMs &&
          feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
 }
 
@@ -1138,6 +1137,7 @@ void LiftController::reportState() {
   const LiftFeedback feedback = panel_.feedback();
   const uint8_t reportedFloor = currentFloor(feedback);
   const bool feedbackKnown = feedback.valid && feedback.configured;
+  const Input8State input8 = panel_.input8();
   bool doorOutputOn = false;
   const bool doorOutputKnown = panel_.readDoorOutput(doorOutputOn);
   const uint8_t door = feedbackKnown && feedback.doorOpen ? 1 : feedbackKnown && feedback.doorClosed ? 2 : 0;
@@ -1150,7 +1150,7 @@ void LiftController::reportState() {
   else if (fault) status = 3;
   else if (ready()) status = trip || manualFloorRunning() ? 2 : 1;
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
-                             (static_cast<uint8_t>(feedback.input8) << 12) |
+                             (static_cast<uint8_t>(input8) << 12) |
                              (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
                              (benchSubscribed_ << 18) | ((doorOutputKnown ? (doorOutputOn ? 2 : 1) : 0) << 19);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
@@ -1171,8 +1171,8 @@ void LiftController::reportState() {
     snprintf(rfidDec, sizeof(rfidDec), "%llu", static_cast<unsigned long long>(lastRfidDec_));
   }
   putOptional(data, "rfidDec", lastRfidDec_ == kNoRfid ? nullptr : rfidDec);
-  if (feedback.input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
-  else cJSON_AddBoolToObject(data, "doorInput8", feedback.input8 == Input8State::On);
+  if (input8 == Input8State::Unknown) cJSON_AddNullToObject(data, "doorInput8");
+  else cJSON_AddBoolToObject(data, "doorInput8", input8 == Input8State::On);
   if (doorOutputKnown) cJSON_AddBoolToObject(data, "doorOutput24", doorOutputOn);
   else cJSON_AddNullToObject(data, "doorOutput24");
   if (benchEnabled()) {

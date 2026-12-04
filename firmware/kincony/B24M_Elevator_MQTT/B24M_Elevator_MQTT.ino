@@ -21,10 +21,10 @@ constexpr char kTimingWebPassword[] = "";
 
 // Set only after the elevator provider identifies the six feedback contacts.
 // Order: stopped, door open, door closed, threshold clear, cabin clear, permit.
-constexpr LiftInputs kInputs{0, 8, 0, 0, 0, 0};
+constexpr LiftInputs kInputs{0, 0, 0, 0, 0, 0};
 constexpr bool kEnablePhysicalOutputs = false;
 static_assert(!kEnablePhysicalOutputs || hasCompleteLiftInputMap(kInputs),
-              "Assign six distinct DI channels (1-24) before enabling elevator outputs.");
+              "Assign six distinct DI channels (1-24, excluding DI8) before enabling elevator outputs.");
 constexpr uint32_t kArrivalTimeoutMs = 120000;
 constexpr uint32_t kBoardingTimeoutMs = 30000;
 

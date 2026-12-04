@@ -7,12 +7,14 @@ struct LiftInputs {
   uint8_t stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
 };
 
+constexpr uint8_t kDoorTelemetryInput = 8;
+
 constexpr bool hasCompleteLiftInputMap(LiftInputs pins) {
   const uint8_t inputs[] = {pins.stopped, pins.doorOpen, pins.doorClosed,
                             pins.thresholdClear, pins.cabinClear, pins.permit};
   uint32_t assigned = 0;
   for (uint8_t input : inputs) {
-    if (input < 1 || input > 24) return false;
+    if (input < 1 || input > 24 || input == kDoorTelemetryInput) return false;
     const uint32_t mask = uint32_t{1} << (input - 1);
     if (assigned & mask) return false;
     assigned |= mask;
@@ -24,7 +26,6 @@ enum class Input8State : uint8_t { Unknown, Off, On };
 
 struct LiftFeedback {
   bool valid, configured, stopped, doorOpen, doorClosed, thresholdClear, cabinClear, permit;
-  Input8State input8 = Input8State::Unknown;
 };
 
 class LiftPanel {
@@ -44,12 +45,14 @@ class LiftPanel {
   bool benchPulseActive() const;
   bool benchPulseCompleted() const;
   LiftFeedback feedback() const;
+  Input8State input8() const;
   bool healthy() const;
   bool outputActive(uint8_t channel) const;
   bool readDoorOutput(bool &active) const;
 
  private:
   bool sampleFeedback();
+  bool hasFreshInputsLocked() const;
   void releaseLocked(uint32_t now);
   bool writeAllOff(uint32_t now);
   void endPulse(uint32_t now);
@@ -62,6 +65,7 @@ class LiftPanel {
   const bool enableBenchTests_;
   mutable std::mutex mutex_;
   LiftFeedback feedback_{};
+  Input8State input8_ = Input8State::Unknown;
   bool busReady_ = false;
   bool faultLatched_ = false;
   bool outputsOff_ = false;
