@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
     [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
-    [ValidateSet('StatusPoll', 'CabinSave')][string]$Release = 'StatusPoll'
+    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs')][string]$Release = 'StatusPoll',
+    [ValidateNotNullOrEmpty()][string]$ProjectRoot = $PSScriptRoot
 )
 
 Set-StrictMode -Version Latest
@@ -15,20 +16,24 @@ if ($Release -eq 'CabinSave') {
     $beforeSha = $afterSha
     $afterSha = '8F2EBBFD9251129BA71250A328001B1AC1C9384B9E5B181DEB0AA783235F9B07'
     $releaseFolder = 'b24m-cabin-save-20261202'
+} elseif ($Release -eq 'MonitorTabs') {
+    $beforeSha = 'C188762DE574E8146C0BDC71BC65E5B730889AFF56E409254959BEB311D29287'
+    $afterSha = 'CB45EE19516886F640B29E64F77EFDA12C38D9E7D24083CADED9E5634F57BB03'
+    $releaseFolder = 'b24m-monitor-tabs-20261204'
 }
-$releaseRoot = Join-Path (Join-Path $PSScriptRoot 'remote-updates') $releaseFolder
+$releaseRoot = Join-Path (Join-Path $ProjectRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'
 $backupRoot = Join-Path $releaseRoot 'backup'
 
 $indexFiles = @(
     [pscustomobject]@{
         Name = 'Source'
-        Path = Join-Path $PSScriptRoot 'wwwroot\index.html'
+        Path = Join-Path $ProjectRoot 'wwwroot\index.html'
         Backup = Join-Path $backupRoot 'source-index.html'
     }
     [pscustomobject]@{
         Name = 'Fleet runtime'
-        Path = Join-Path $PSScriptRoot 'bin\Release\net8.0\wwwroot\index.html'
+        Path = Join-Path $ProjectRoot 'bin\Release\net8.0\wwwroot\index.html'
         Backup = Join-Path $backupRoot 'runtime-index.html'
     }
 )
@@ -84,7 +89,7 @@ function Set-IndexFile([string]$FilePath, [string]$FromHash, $ToFile) {
     }
 }
 
-if (-not [IO.File]::Exists((Join-Path $PSScriptRoot 'LeHoangCloudServer.csproj'))) {
+if (-not [IO.File]::Exists((Join-Path $ProjectRoot 'LeHoangCloudServer.csproj'))) {
     throw 'Place the launcher and this script in the LeHoangCloudServer project root.'
 }
 if (-not [IO.Directory]::Exists($releaseRoot)) {

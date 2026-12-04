@@ -1,0 +1,307 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index f0f1a95..115c981 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8074,6 +8074,7 @@
+           <div role="tablist" aria-label="B24M cabin" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+             <button id="b24m-tab-calib-${index}" class="btn-tool b24m-calib-tab" type="button" role="tab" aria-selected="true" aria-controls="b24m-pane-calib-${index}">Calib &amp; Test</button>
+             <button id="b24m-tab-monitor-${index}" class="btn-tool b24m-monitor-tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="b24m-pane-monitor-${index}">Monitor MQTT</button>
++            <button id="b24m-tab-history-${index}" class="btn-tool b24m-history-tab" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="b24m-pane-history-${index}">Lịch sử MQTT</button>
+           </div>
+           <div id="b24m-pane-calib-${index}" class="b24m-calib-pane" role="tabpanel" aria-labelledby="b24m-tab-calib-${index}">
+           <p style="margin:8px 0 4px;"><b>Số đo từ B24M</b> · <span class="b24m-calib-status"></span></p>
+@@ -8119,15 +8120,17 @@
+           </div>
+           <div id="b24m-pane-monitor-${index}" class="b24m-monitor-pane" role="tabpanel" aria-labelledby="b24m-tab-monitor-${index}" hidden>
+             <p class="b24m-monitor-connection" style="margin:8px 0 4px; font-weight:600;">Chưa có dữ liệu MQTT.</p>
++            <h4 style="margin:10px 0 4px;">B24M → Robot · Trạng thái cabin</h4>
+             <dl style="display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 10px; margin:6px 0 10px;">
+-              <dt>Tầng hiện tại</dt><dd class="b24m-monitor-floor" style="margin:0;">Chưa rõ</dd>
+-              <dt>DI8 · Cảm biến cửa</dt><dd class="b24m-monitor-di8" style="margin:0;">Chưa rõ</dd>
+-              <dt>DO24 · Lệnh mở cửa</dt><dd class="b24m-monitor-do24" style="margin:0;">Chưa rõ</dd>
+-              <dt>Cập nhật B24M</dt><dd class="b24m-monitor-updated" style="margin:0;">Chưa nhận</dd>
++              <dt>Tầng hiện tại</dt><dd class="b24m-monitor-floor" style="margin:0;">-</dd>
++              <dt>DI8 · Cảm biến cửa</dt><dd class="b24m-monitor-di8" style="margin:0;">-</dd>
++              <dt>DO24 · Lệnh mở cửa</dt><dd class="b24m-monitor-do24" style="margin:0;">-</dd>
++              <dt>Cập nhật B24M</dt><dd class="b24m-monitor-updated" style="margin:0;">-</dd>
+             </dl>
+-            <h4 style="margin:10px 0 4px;">Robot · Ghi nhận gần nhất</h4>
+-            <div class="b24m-monitor-robots"><p style="margin:4px 0; color:#475569;">Chưa ghi nhận yêu cầu hoặc trạng thái robot.</p></div>
+-            <h4 style="margin:10px 0 4px;">Lịch sử MQTT · Mới nhất trước</h4>
++            <div class="b24m-monitor-robots"></div>
++          </div>
++          <div id="b24m-pane-history-${index}" class="b24m-history-pane" role="tabpanel" aria-labelledby="b24m-tab-history-${index}" hidden>
++            <h4 style="margin:10px 0 4px;">Mới nhất trước</h4>
+             <div class="b24m-monitor-events" style="max-height:230px; overflow:auto;">
+               <p style="margin:4px 0; color:#475569;">Chưa ghi nhận gói MQTT.</p>
+             </div>
+@@ -8150,7 +8153,7 @@
+ 
+     function clearB24mMqttMonitorSelection() {
+       const active = b24mMqttMonitorActive;
+-      if (active) showB24mMqttMonitorTab(active, false);
++      if (active) showB24mMqttMonitorTab(active, "calib");
+       b24mMqttMonitorActive = null;
+       stopB24mMqttMonitorPolling();
+     }
+@@ -8158,7 +8161,7 @@
+     function b24mMqttMonitorScopeIsCurrent(scope) {
+       const { view, generation, site, moduleKey, user } = scope;
+       return generation === b24mMqttMonitorGeneration && b24mMqttMonitorActive === view &&
+-        view.selected && view.panel.open && !view.panel.hidden && view.panel.isConnected &&
++        view.activeTab !== "calib" && view.panel.open && !view.panel.hidden && view.panel.isConnected &&
+         canPollElevators() && !!currentUser && currentUser === user &&
+         site === selectedElevatorSiteId() && !!moduleKey && moduleKey === b24mBenchKey(view.elevator);
+     }
+@@ -8213,24 +8216,21 @@
+       return request.done;
+     }
+ 
+-    function showB24mMqttMonitorTab(view, selected) {
+-      view.selected = selected;
+-      view.calibPane.hidden = selected;
+-      view.monitorPane.hidden = !selected;
+-      for (const [tab, active] of [[view.calibTab, !selected], [view.monitorTab, selected]]) {
+-        tab.setAttribute("aria-selected", String(active));
+-        tab.tabIndex = active ? 0 : -1;
+-        tab.style.fontWeight = active ? "700" : "400";
++    function showB24mMqttMonitorTab(view, name) {
++      view.activeTab = name;
++      for (const [tabName, { button, pane }] of Object.entries(view.tabs)) {
++        const active = tabName === name;
++        pane.hidden = !active;
++        button.setAttribute("aria-selected", String(active));
++        button.tabIndex = active ? 0 : -1;
++        button.style.fontWeight = active ? "700" : "400";
+       }
+     }
+ 
+     function bindB24mMqttMonitor(panel, elevator) {
+       const view = {
+-        panel, elevator, selected: false,
+-        calibTab: panel.querySelector(".b24m-calib-tab"),
+-        monitorTab: panel.querySelector(".b24m-monitor-tab"),
+-        calibPane: panel.querySelector(".b24m-calib-pane"),
+-        monitorPane: panel.querySelector(".b24m-monitor-pane"),
++        panel, elevator, activeTab: "calib",
++        tabs: {},
+         status: panel.querySelector(".b24m-monitor-connection"),
+         floor: panel.querySelector(".b24m-monitor-floor"),
+         di8: panel.querySelector(".b24m-monitor-di8"),
+@@ -8239,60 +8239,68 @@
+         robots: panel.querySelector(".b24m-monitor-robots"),
+         events: panel.querySelector(".b24m-monitor-events")
+       };
+-      const activate = selected => {
+-        if (selected) {
+-          if (b24mMqttMonitorActive && b24mMqttMonitorActive !== view) showB24mMqttMonitorTab(b24mMqttMonitorActive, false);
++      const tabNames = ["calib", "monitor", "history"];
++      const activate = name => {
++        if (name !== "calib") {
++          if (b24mMqttMonitorActive && b24mMqttMonitorActive !== view) {
++            showB24mMqttMonitorTab(b24mMqttMonitorActive, "calib");
++          }
+           b24mMqttMonitorActive = view;
+         } else if (b24mMqttMonitorActive === view) {
+           b24mMqttMonitorActive = null;
+         }
+-        showB24mMqttMonitorTab(view, selected);
+-        if (selected || !b24mMqttMonitorActive) restartB24mMqttMonitorPolling();
++        showB24mMqttMonitorTab(view, name);
++        if (name !== "calib" || !b24mMqttMonitorActive) restartB24mMqttMonitorPolling();
+       };
+-      view.calibTab.addEventListener("click", () => activate(false));
+-      view.monitorTab.addEventListener("click", () => activate(true));
+-      for (const tab of [view.calibTab, view.monitorTab]) {
+-        tab.addEventListener("keydown", event => {
++      for (const [index, name] of tabNames.entries()) {
++        const button = panel.querySelector(".b24m-" + name + "-tab");
++        view.tabs[name] = { button, pane: panel.querySelector(".b24m-" + name + "-pane") };
++        button.addEventListener("click", () => activate(name));
++        button.addEventListener("keydown", event => {
+           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+           event.preventDefault();
+-          const next = event.key === "End" || (event.key !== "Home" && tab === view.calibTab);
++          let indexToFocus = 0;
++          if (event.key === "End") indexToFocus = tabNames.length - 1;
++          if (event.key === "ArrowLeft") indexToFocus = (index + tabNames.length - 1) % tabNames.length;
++          if (event.key === "ArrowRight") indexToFocus = (index + 1) % tabNames.length;
++          const next = tabNames[indexToFocus];
+           activate(next);
+-          (next ? view.monitorTab : view.calibTab).focus();
++          view.tabs[next].button.focus();
+         });
+       }
+       panel.addEventListener("toggle", () => {
+-        if (view.selected && panel.open) activate(true);
++        if (view.activeTab !== "calib" && panel.open) activate(view.activeTab);
+         else if (b24mMqttMonitorActive === view) stopB24mMqttMonitorPolling();
+       });
+-      showB24mMqttMonitorTab(view, false);
++      showB24mMqttMonitorTab(view, "calib");
+     }
+ 
+     function b24mMonitorValue(value, fallback = "Chưa rõ") {
+       return (typeof value === "string" && value.trim()) || typeof value === "number" ? String(value) : fallback;
+     }
+ 
+-    function b24mMonitorFloor(value, elevator) {
++    function b24mMonitorFloor(value, elevator, fallback = "Chưa rõ") {
+       const code = b24mMonitorValue(value, "");
+-      if (!code) return "Chưa rõ";
++      if (!code) return fallback;
+       const mapping = (elevator.floorMappings || []).find(item => String(item.floorId) === code);
+       const label = b24mMonitorValue(mapping?.floorLabel, "");
+       return label && label !== code ? label + " (" + code + ")" : code;
+     }
+ 
+-    function b24mMonitorTime(value) {
++    function b24mMonitorTime(value, fallback = "Chưa nhận") {
+       const stamp = typeof value === "string" ? Date.parse(value) : NaN;
+-      return Number.isFinite(stamp) ? new Date(stamp).toLocaleString("vi-VN") : "Chưa nhận";
++      return Number.isFinite(stamp) ? new Date(stamp).toLocaleString("vi-VN") : fallback;
+     }
+ 
+-    function b24mMonitorDi8(value) {
+-      return value === true ? "Cửa mở (ON)" : value === false ? "Cửa đóng (OFF)" : "Chưa rõ";
++    function b24mMonitorDi8(value, fallback = "Chưa rõ") {
++      return value === true ? "Cửa mở (ON)" : value === false ? "Cửa đóng (OFF)" : fallback;
+     }
+ 
+-    function b24mMonitorDo24(value) {
+-      return value === true ? "ON" : value === false ? "OFF" : "Chưa rõ";
++    function b24mMonitorDo24(value, fallback = "Chưa rõ") {
++      return value === true ? "ON" : value === false ? "OFF" : fallback;
+     }
+ 
+-    function b24mMonitorRobotStatus(status) {
++    function b24mMonitorRobotStatus(status, fallback = "Chưa nhận trạng thái") {
+       switch (status) {
+         case "WAITING": return "Đang chờ";
+         case "ENTERING": return "Đang vào cabin";
+@@ -8300,7 +8308,7 @@
+         case "EXITING": return "Đang ra cabin";
+         case "EXITED": return "Đã ra cabin";
+         case "CANNOT_ENTER": return "Không thể vào cabin";
+-        default: return b24mMonitorValue(status, "Chưa nhận trạng thái");
++        default: return b24mMonitorValue(status, fallback);
+       }
+     }
+ 
+@@ -8332,25 +8340,9 @@
+       container.replaceChildren(...rows);
+     }
+ 
+-    function renderB24mMqttMonitor(view, data, notice) {
+-      const online = data?.online === true;
+-      view.status.textContent = notice || (online ? "B24M trực tuyến"
+-        : data?.online === false ? "B24M ngoại tuyến" : "Chưa nhận trạng thái B24M.");
+-      view.floor.textContent = online ? b24mMonitorFloor(data.currentFloor, view.elevator) : "Chưa rõ";
+-      view.di8.textContent = b24mMonitorDi8(online ? data.doorInput8 : null);
+-      view.do24.textContent = b24mMonitorDo24(online ? data.doorOutput24 : null);
+-      view.updated.textContent = b24mMonitorTime(online ? data.updatedAt : null);
+-      if (!data) return;
++    function renderB24mMqttHistory(view, data, notice) {
+       const floor = value => b24mMonitorFloor(value, view.elevator);
+-      const robots = (Array.isArray(data.robots) ? data.robots : []).filter(row => row && typeof row === "object").map(robot => {
+-        const stage = b24mMonitorStage(robot.stage || robot.phase);
+-        const title = b24mMonitorValue(robot.robotId, "Robot chưa rõ định danh") + " · " +
+-          b24mMonitorRobotStatus(robot.robotStatus) + (stage ? " · " + stage : "");
+-        const details = "Đón: " + floor(robot.pickupFloor) + " · Yêu cầu: " + floor(robot.requestedFloor) +
+-          " · Chấp nhận: " + floor(robot.acceptedFloor) + " · Đang chạy: " + floor(robot.activeFloor);
+-        return b24mMonitorRow(title, details, b24mMonitorTime(robot.updatedAt));
+-      });
+-      const events = (Array.isArray(data.events) ? data.events : []).filter(row => row && typeof row === "object").map(event => {
++      const events = (Array.isArray(data?.events) ? data.events : []).filter(row => row && typeof row === "object").map(event => {
+         const direction = event.direction === "up" ? "Robot → B24M" : event.direction === "down" ? "B24M → Robot"
+           : event.direction === "state" ? "B24M → Máy chủ" : "Chưa rõ chiều";
+         const robot = b24mMonitorValue(event.robotId, "");
+@@ -8370,8 +8362,79 @@
+         }
+         return b24mMonitorRow(title, details.join(" · "), b24mMonitorTime(event.ts));
+       });
+-      replaceB24mMonitorRows(view.robots, robots, "Chưa ghi nhận yêu cầu hoặc trạng thái robot.");
+-      replaceB24mMonitorRows(view.events, events, "Chưa ghi nhận gói MQTT.");
++      replaceB24mMonitorRows(view.events, events, notice || "Chưa ghi nhận gói MQTT.");
++    }
++
++    function b24mMonitorFieldGroup(title, fields) {
++      const group = document.createElement("div");
++      const heading = document.createElement("h4");
++      heading.style.margin = "0 0 4px";
++      heading.textContent = title;
++      const list = document.createElement("dl");
++      list.style.cssText = "display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);gap:4px 10px;margin:0;overflow-wrap:anywhere";
++      for (const [label, value] of fields) {
++        const term = document.createElement("dt");
++        const detail = document.createElement("dd");
++        term.textContent = label;
++        detail.textContent = value;
++        detail.style.margin = "0";
++        list.append(term, detail);
++      }
++      group.append(heading, list);
++      return group;
++    }
++
++    function renderB24mMqttMonitor(view, data, notice) {
++      if (view.activeTab === "history") {
++        renderB24mMqttHistory(view, data, notice);
++        return;
++      }
++
++      const live = data?.online === true ? data : null;
++      const floor = value => b24mMonitorFloor(value, view.elevator, "-");
++      view.status.textContent = notice || (live ? "B24M trực tuyến"
++        : data?.online === false ? "B24M ngoại tuyến" : "Chưa nhận trạng thái B24M.");
++      view.floor.textContent = floor(live?.currentFloor);
++      view.di8.textContent = b24mMonitorDi8(live?.doorInput8, "-");
++      view.do24.textContent = b24mMonitorDo24(live?.doorOutput24, "-");
++      view.updated.textContent = b24mMonitorTime(live?.updatedAt, "-");
++
++      const observed = new Map((Array.isArray(live?.robots) ? live.robots : [])
++        .filter(robot => typeof robot?.robotId === "string").map(robot => [robot.robotId, robot]));
++      const { storeId, elevatorId } = view.elevator;
++      const bindings = (currentElevatorsData?.bindings || []).filter(binding =>
++        binding.enabled && binding.storeId === storeId && binding.elevatorId === elevatorId);
++      const rows = (bindings.length ? bindings : [null]).map(binding => {
++        const robot = observed.get(binding?.robotId);
++        const summary = document.createElement("section");
++        summary.style.cssText = "border-top:1px solid #e2e8f0;padding:8px 0;overflow-wrap:anywhere";
++        const heading = document.createElement("p");
++        heading.style.cssText = "margin:0 0 6px;font-weight:700";
++        const id = binding?.rawRobotId || binding?.robotId || "";
++        const name = b24mMonitorValue(binding?.robotName, "");
++        heading.textContent = name && name !== id ? name + " (" + id + ")" : id || "Robot · -";
++        const directions = document.createElement("div");
++        directions.style.cssText = "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:8px 16px";
++        directions.append(
++          b24mMonitorFieldGroup("Robot → B24M", [
++            ["Tầng đón", floor(robot?.pickupFloor)],
++            ["Tầng đích yêu cầu", floor(robot?.requestedFloor)],
++            ["Trạng thái robot", b24mMonitorRobotStatus(robot?.robotStatus, "-")]
++          ]),
++          b24mMonitorFieldGroup("B24M → Robot", [
++            ["Tầng đích đã nhận", floor(robot?.acceptedFloor)],
++            ["Tầng đang thực thi", floor(robot?.activeFloor)],
++            ["Pha", b24mMonitorValue(robot?.phase, "-")],
++            ["Trạng thái lượt", b24mMonitorStage(robot?.stage) || "-"]
++          ])
++        );
++        const stamp = document.createElement("p");
++        stamp.style.cssText = "margin:6px 0 0;color:#475569";
++        stamp.textContent = "Cập nhật lượt " + b24mMonitorTime(robot?.updatedAt, "-");
++        summary.append(heading, directions, stamp);
++        return summary;
++      });
++      view.robots.replaceChildren(...rows);
+     }
+ 
+     function canonicalB24mFloor(value) {
+@@ -9036,4 +9099,4 @@
+   </script>
+ </body>
+ 
+-</html>
+\ No newline at end of file
++</html>

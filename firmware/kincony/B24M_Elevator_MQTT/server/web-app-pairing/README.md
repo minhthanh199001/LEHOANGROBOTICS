@@ -81,3 +81,9 @@ Bật **Test DO** và đợi B24M xác nhận để dùng nút tầng hoặc DO2
 Trong **Calib & Test B24M**, nhập số giây bật từ 0,1 đến 5 và số giây tắt từ 0,5 đến 60. Có thể lưu khi công tắc **Test DO** đang tắt. B24M bàn thử nhận cài đặt khi rảnh và xác nhận sau khi lưu thành công vào bộ nhớ. Chu kỳ DO tầng dùng chung cài đặt với Auto. Các giá trị đã lưu còn sau khi khởi động lại.
 
 Tab **Monitor MQTT** hiển thị thông tin các bản tin đã nhận trong phiên kết nối B24M hiện tại. Chiều robot gửi lên gồm tầng đón, tầng đến và trạng thái robot tự báo. Chiều B24M gửi về gồm tầng đã nhận, tầng đang phục vụ và trạng thái lượt. Tầng hiện tại và DI8 lấy từ bản tin `STATE` mới nhất. DO24 hiển thị trạng thái lệnh mở cửa mà B24M đã ghi ra ngõ, còn DI8 hiển thị phản hồi cảm biến cửa. Nhật ký ngắn lưu các lần đổi trạng thái để thấy cả những xung DO24 ngắn giữa hai lần web cập nhật.
+
+### Tab Monitor và lịch sử MQTT
+
+Áp dụng `b24m-mqtt-tabs.patch` sau `b24m-do-timing.patch`. Trên Windows, đặt `CAP_NHAT_TAB_MQTT_B24M.cmd` cạnh `LeHoangCloudServer.csproj`. Thư mục `remote-updates/b24m-monitor-tabs-20261204` chứa `Update-B24mStatusWeb.ps1` và `wwwroot/index.html` mới. Chạy `/check` để xác minh, sau đó chạy CMD và tải lại Fleet.
+
+**Monitor MQTT** liệt kê các biến theo hai chiều cho từng robot đã binding. Dấu `-` chỉ giá trị chưa có và `OFF` là trạng thái đã đọc. **Lịch sử MQTT** hiển thị các sự kiện mới nhất trước. Gói này cập nhật hai tệp HTML và có hỗ trợ `/rollback`.
