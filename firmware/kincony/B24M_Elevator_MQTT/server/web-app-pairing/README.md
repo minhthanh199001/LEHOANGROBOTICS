@@ -99,3 +99,6 @@ Chọn mã tầng từ danh sách số **1–23**. Nút **Thêm Tầng** chọn 
 Áp dụng `b24m-floor-points.patch` sau `b24m-floor-select.patch`. Gói Windows gồm `CAP_NHAT_CHON_DIEM_THANG_B24M.cmd` và thư mục `remote-updates/b24m-floor-points-20261204`. Giải nén cả hai cạnh `LeHoangCloudServer.csproj`. Chạy CMD với `/check` để kiểm tra bản đang có. Sau đó chạy CMD và tải lại Fleet. Có thể khôi phục bản trước bằng `/rollback`.
 
 Trong cấu hình từng tầng, chọn bản đồ của robot rồi chọn điểm chờ ngoài cửa và điểm đợi trong cabin. Dùng **Lấy điểm từ robot** khi cần tải lại danh sách cho bản đồ đã chọn. Khi đổi bản đồ, chọn lại hai điểm theo danh sách của bản đồ mới rồi lưu cabin.
+### Giữ bản đồ đã lưu khi tải lại Fleet
+
+Áp dụng `b24m-floor-reload.patch` sau `b24m-floor-points.patch`. Gói `FloorPointsReload` đưa cả hai bản vá lên Fleet đang chạy bản chọn mã tầng. Đặt `CAP_NHAT_DIEM_THANG_VA_GIU_BAN_DO.cmd` cạnh `LeHoangCloudServer.csproj` với payload tại `remote-updates/b24m-floor-points-reload-20261204`. Chạy `/check` để đối chiếu hai index trước khi cập nhật.

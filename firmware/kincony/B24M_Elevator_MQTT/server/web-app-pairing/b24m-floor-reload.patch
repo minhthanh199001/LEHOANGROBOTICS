@@ -1,0 +1,207 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index dd02b0e..76b480c 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -2528,8 +2528,11 @@
+       </div>
+ 
+       <div style="display:grid; grid-template-columns:360px 1fr; gap:14px; align-items:start;">
+-        <div class="panel-card" style="padding:16px;">
+-          <h3 style="margin:0 0 10px 0; font-size:14.5px; color:#0f172a;">➕ Khai Báo / Cập Nhật Cabin Thang</h3>
++        <div id="elevatorConfigEditor" class="panel-card" style="padding:16px;">
++          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:10px;">
++            <h3 style="margin:0; font-size:14.5px; color:#0f172a;">Khai Báo / Cập Nhật Cabin Thang</h3>
++            <button type="button" class="btn-tool" onclick="startNewElevatorConfig()">Cabin mới</button>
++          </div>
+           <div style="display:flex; flex-direction:column; gap:10px;">
+             <div>
+               <label style="font-size:12px; font-weight:700; color:#334155;">Store / Chi nhánh (storeId)</label>
+@@ -7644,6 +7647,14 @@
+     // ==========================================
+     let availableCloudMaps = [];
+     let currentElevatorsData = null;
++    let elevatorEditorInitialized = false;
++    const elevatorEditorStorageKey = "fleet-elevator-last-cabin";
++    document.getElementById("elevatorConfigEditor")?.addEventListener("input", () => {
++      elevatorEditorInitialized = true;
++    });
++    document.getElementById("elevatorConfigEditor")?.addEventListener("change", () => {
++      elevatorEditorInitialized = true;
++    });
+ 
+     function getMergedElevatorMaps() {
+       const storeId = document.getElementById("selElevStore")?.value || "";
+@@ -7675,12 +7686,18 @@
+ 
+     function buildElevatorMapOptionsHtml(selectedMap = "") {
+       const maps = getMergedElevatorMaps();
+-      const opts = ['<option value="">-- Chọn bản đồ --</option>']
+-        .concat(maps.map(mp => `<option value="${mp}" ${mp === selectedMap ? "selected" : ""}>🗺️ ${mp}</option>`));
+-      if (selectedMap && !maps.some(m => m.toLowerCase() === selectedMap.toLowerCase())) {
+-        opts.push(`<option value="${selectedMap}" selected>🗺️ ${selectedMap}</option>`);
++      const options = document.createElement("select");
++      options.add(new Option("-- Chọn bản đồ --", ""));
++      const selectedKey = elevatorMapKey(selectedMap);
++      let found = false;
++      for (const map of maps) {
++        const selected = Boolean(selectedKey) && elevatorMapKey(map) === selectedKey;
++        const name = selected ? selectedMap : map;
++        options.add(new Option("🗺️ " + name, name, selected, selected));
++        found ||= selected;
+       }
+-      return opts.join("");
++      if (selectedMap && !found) options.add(new Option("🗺️ " + selectedMap, selectedMap, true, true));
++      return options.innerHTML;
+     }
+ 
+     function refreshElevatorFloorMapOptions() {
+@@ -7887,6 +7904,7 @@
+       if (!box) return;
+       let floorId = canonicalB24mFloor(m?.floorId);
+       if (m === null) {
++        elevatorEditorInitialized = true;
+         const selects = Array.from(box.querySelectorAll(".ef-id"));
+         if (selects.length >= elevatorFloorCodes.length) return;
+         const assigned = new Set(selects.map(select => select.value).filter(Boolean));
+@@ -7941,12 +7959,9 @@
+ 
+     function ensureDefaultElevatorFloorRows() {
+       const box = document.getElementById("elevFloorRows");
+-      const maps = getMergedElevatorMaps();
+       if (box && box.children.length === 0) {
+-        addElevatorFloorRow({ floorId: "1", floorLabel: "Tầng 1", mapName: maps[0] || "" });
+-        addElevatorFloorRow({ floorId: "2", floorLabel: "Tầng 2", mapName: maps[1] || maps[0] || "" });
+-      } else {
+-        refreshElevatorFloorMapOptions();
++        addElevatorFloorRow({ floorId: "1", floorLabel: "Tầng 1" });
++        addElevatorFloorRow({ floorId: "2", floorLabel: "Tầng 2" });
+       }
+     }
+ 
+@@ -8068,16 +8083,20 @@
+         const selStore = document.getElementById("selElevStore");
+         const scope = getUserScope();
+         if (selStore) {
++          const previousStoreId = selStore.value;
+           const sites = scope.siteId ? fleetData.sites.filter(s => s.id === scope.siteId) : fleetData.sites;
+-          selStore.innerHTML = sites.map(s => `<option value="${s.id}">${s.name} (${s.id})</option>`).join("");
+-          if (selectedSiteId && sites.some(s => s.id === selectedSiteId)) selStore.value = selectedSiteId;
++          const preferredStoreId = elevatorEditorInitialized && previousStoreId ? previousStoreId : siteId;
++          selStore.replaceChildren(...sites.map(s => new Option(s.name + " (" + s.id + ")", s.id)));
++          if (sites.some(s => s.id === preferredStoreId)) selStore.value = preferredStoreId;
+         }
+         currentElevatorsData = data;
+-        syncElevatorSimulatorAvailability();
+         elevatorListSiteId = siteId;
+         availableCloudMaps = data.maps || [];
+-        renderElevatorRobotChecklist();
+-        ensureDefaultElevatorFloorRows();
++        if (!elevatorEditorInitialized) initializeElevatorEditor(data, siteId);
++        else {
++          syncElevatorSimulatorAvailability();
++          renderElevatorRobotChecklist();
++        }
+         renderElevatorsList(data);
+       } catch (error) {
+         if (!isCurrentElevatorRefresh(generation, siteId)) return;
+@@ -8120,13 +8139,44 @@
+       }
+     }
+ 
+-    function editElevatorConfig(storeId, elevatorId) {
+-      const el = (currentElevatorsData?.elevators || []).find(x => x.storeId === storeId && x.elevatorId === elevatorId);
+-      if (!el) return;
++    function rememberElevatorConfig(storeId, elevatorId) {
++      try {
++        sessionStorage.setItem(elevatorEditorStorageKey, JSON.stringify({ storeId, elevatorId }));
++      } catch {
++        // The saved cabin can still be found using the selected site and cabin ID.
++      }
++    }
++
++    function initializeElevatorEditor(data, siteId) {
++      elevatorEditorInitialized = true;
++      const selStore = document.getElementById("selElevStore");
++      const normalizeStore = value => normalizeElevatorFormId(value, "site-default");
++      const storeId = normalizeStore(selStore?.value || siteId);
++      const cabinId = normalizeElevatorFormId(document.getElementById("inpElevId").value, "lift-01");
++      const visibleStores = new Set(Array.from(selStore?.options || [], o => normalizeStore(o.value)));
++      const cabins = (data.elevators || []).filter(cabin => visibleStores.has(cabin.storeId) &&
++        (!siteId || cabin.storeId === normalizeStore(siteId)));
++      let remembered;
++      try { remembered = JSON.parse(sessionStorage.getItem(elevatorEditorStorageKey)); } catch {}
++      const sameStore = cabins.filter(cabin => cabin.storeId === storeId);
++      const saved = cabins.find(cabin => cabin.storeId === remembered?.storeId && cabin.elevatorId === remembered?.elevatorId)
++        || sameStore.find(cabin => cabin.elevatorId === cabinId)
++        || (sameStore.length === 1 ? sameStore[0] : null)
++        || (cabins.length === 1 ? cabins[0] : null);
++      if (saved) fillElevatorEditor(saved);
++      else {
++        syncElevatorSimulatorAvailability();
++        renderElevatorRobotChecklist();
++        ensureDefaultElevatorFloorRows();
++      }
++    }
++
++    function fillElevatorEditor(el) {
++      elevatorEditorInitialized = true;
+       const selStore = document.getElementById("selElevStore");
+       if (selStore) {
+-        const matchOpt = Array.from(selStore.options).find(o => normalizeElevatorFormId(o.value, "site-default") === el.storeId);
+-        if (matchOpt) selStore.value = matchOpt.value;
++        const option = Array.from(selStore.options).find(o => normalizeElevatorFormId(o.value, "site-default") === el.storeId);
++        if (option) selStore.value = option.value;
+       }
+       document.getElementById("inpElevId").value = el.elevatorId;
+       document.getElementById("inpElevName").value = el.name || el.elevatorId;
+@@ -8134,14 +8184,35 @@
+       const boundIds = (currentElevatorsData?.bindings || [])
+         .filter(b => b.storeId === el.storeId && b.elevatorId === el.elevatorId && b.enabled)
+         .map(b => b.rawRobotId || b.robotId);
+-      renderElevatorRobotChecklist(boundIds);
+       const box = document.getElementById("elevFloorRows");
+-      if (box) {
+-        box.innerHTML = "";
+-        (el.floorMappings || []).forEach(m => addElevatorFloorRow(m));
+-        if (box.children.length === 0) ensureDefaultElevatorFloorRows();
+-      }
+-      showToast(`✏️ Đang chỉnh sửa cabin ${el.elevatorId}`);
++      box?.replaceChildren();
++      renderElevatorRobotChecklist(boundIds);
++      const floors = el.floorMappings?.length ? el.floorMappings : (el.floors || []).map(floorId => ({ floorId }));
++      floors.forEach(m => addElevatorFloorRow(m));
++      if (!floors.length) ensureDefaultElevatorFloorRows();
++      rememberElevatorConfig(el.storeId, el.elevatorId);
++    }
++
++    function startNewElevatorConfig() {
++      elevatorEditorInitialized = true;
++      const id = document.getElementById("inpElevId");
++      id.value = "";
++      document.getElementById("inpElevName").value = "";
++      document.getElementById("elevFloorRows")?.replaceChildren();
++      const simulator = document.getElementById("chkElevSim");
++      if (simulator) simulator.checked = true;
++      unpairedElevatorSimulatorChoice = true;
++      syncElevatorSimulatorAvailability();
++      renderElevatorRobotChecklist([]);
++      ensureDefaultElevatorFloorRows();
++      id.focus();
++    }
++
++    function editElevatorConfig(storeId, elevatorId) {
++      const el = (currentElevatorsData?.elevators || []).find(x => x.storeId === storeId && x.elevatorId === elevatorId);
++      if (!el) return;
++      fillElevatorEditor(el);
++      showToast("✏️ Đang chỉnh sửa cabin " + el.elevatorId);
+     }
+ 
+     function renderElevatorsList(data) {
+@@ -9249,6 +9320,7 @@
+         const result = await postElevatorConfig("/api/fleet/elevators", { storeId, elevatorId, name, floors, floorMappings, enabled: true, useSimulator });
+         const savedStoreId = result.elevator?.storeId || normalizeElevatorFormId(getUserScope().siteId || storeId, "site-default");
+         const savedElevatorId = result.elevator?.elevatorId || normalizeElevatorFormId(elevatorId, "lift-01");
++        rememberElevatorConfig(savedStoreId, savedElevatorId);
+         const enabledBindings = (currentElevatorsData?.bindings || []).filter(b =>
+           b.enabled && b.storeId === savedStoreId && b.elevatorId === savedElevatorId);
+         const newBotIds = checkedBotIds.filter(id => !enabledBindings.some(binding =>

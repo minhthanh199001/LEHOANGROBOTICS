@@ -17,3 +17,5 @@ b24m-floor-select.patch -text
 CAP_NHAT_CHON_MA_TANG_B24M.cmd text eol=crlf
 b24m-floor-points.patch -text
 CAP_NHAT_CHON_DIEM_THANG_B24M.cmd text eol=crlf
+b24m-floor-reload.patch -text
+CAP_NHAT_DIEM_THANG_VA_GIU_BAN_DO.cmd text eol=crlf

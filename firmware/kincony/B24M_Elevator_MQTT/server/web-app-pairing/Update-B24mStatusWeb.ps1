@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Check')][switch]$CheckOnly,
     [Parameter(Mandatory, ParameterSetName = 'Rollback')][switch]$Rollback,
-    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints')][string]$Release = 'StatusPoll',
+    [ValidateSet('StatusPoll', 'CabinSave', 'MonitorTabs', 'FloorSelect', 'FloorPoints', 'FloorPointsReload')][string]$Release = 'StatusPoll',
     [ValidateNotNullOrEmpty()][string]$ProjectRoot = $PSScriptRoot
 )
 
@@ -28,6 +28,10 @@ if ($Release -eq 'CabinSave') {
     $beforeSha = '0E4DA12E701C268C659745902E09661833C48EC79E5EC3BE266AF2CA7C13CA84'
     $afterSha = '92A4D6D79D11B217C591C2F2D237D4C8056D7CAC69E6236471EC75D19F09E4BE'
     $releaseFolder = 'b24m-floor-points-20261204'
+} elseif ($Release -eq 'FloorPointsReload') {
+    $beforeSha = '0E4DA12E701C268C659745902E09661833C48EC79E5EC3BE266AF2CA7C13CA84'
+    $afterSha = 'CB569A1625CEB0D8BFA4DD78C0A91E0FC5E4DAA47EB55BDB089A2A48BB99A6E4'
+    $releaseFolder = 'b24m-floor-points-reload-20261204'
 }
 $releaseRoot = Join-Path (Join-Path $ProjectRoot 'remote-updates') $releaseFolder
 $payloadFile = Join-Path $releaseRoot 'wwwroot\index.html'
