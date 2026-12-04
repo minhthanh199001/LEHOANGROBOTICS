@@ -112,23 +112,29 @@ void setup() {
 }
 
 void loop() {
-  static bool hadIp = false;
-  const bool hasIp = ETH.hasIP() && ETH.linkUp();
-  if (hasIp && !hadIp) {
+  static IPAddress previousIp;
+  static IPAddress previousGateway;
+  const bool hasIp = ETH.linkUp() && ETH.hasIP();
+  const IPAddress ip = hasIp ? ETH.localIP() : IPAddress();
+  const IPAddress gateway = hasIp ? ETH.gatewayIP() : IPAddress();
+  const bool addressChanged = ip != previousIp || gateway != previousGateway;
+  const bool routeChanged = hasIp && addressChanged && previousIp != IPAddress();
+  if (hasIp && addressChanged) {
     ETH.setDefault();
-    configTime(0, 0, kTimeServer);
+    configTime(0, 0, kTimeServer, "time.google.com", "pool.ntp.org");
     usbConsole.print("Ethernet IP ");
-    usbConsole.println(ETH.localIP());
+    usbConsole.println(ip);
   }
-  hadIp = hasIp;
+  previousIp = ip;
+  previousGateway = gateway;
   readRfid();
   ethernetOta.service(ETH.netif(), hasIp, panelStarted && panel.healthy());
   if (!ethernetOta.suspendController(controller, millis())) {
     readLocalConsole();
     const time_t utc = time(nullptr);
     const bool clockReady = utc >= 1704067200;
-    controller.tick(millis(), hasIp, clockReady);
-    ethernetOta.recordDiagnostics(controller, hasIp, clockReady, ETH.localIP(), ETH.gatewayIP(), utc, millis());
+    controller.tick(millis(), hasIp && !routeChanged, clockReady);
+    ethernetOta.recordDiagnostics(controller, hasIp, clockReady, ip, gateway, utc, millis());
   }
   delay(1);
 }

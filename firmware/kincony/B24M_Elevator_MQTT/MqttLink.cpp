@@ -12,6 +12,8 @@
 namespace {
 constexpr size_t kQueueDepth = 16;
 constexpr int kMqttQos = 1;
+constexpr int kKeepAliveSeconds = 15;
+constexpr int kNetworkTimeoutMs = 8000;
 constexpr uint32_t kOfflineAckWaitMs = 1500;
 constexpr int kInvalidConfiguration = -1000;
 constexpr int kResourceFailure = -1001;
@@ -75,7 +77,7 @@ bool MqttLink::start(const char* uri, const char* clientId, const char* user,
   config.credentials.authentication.password = password && *password ? password : nullptr;
   config.session.protocol_ver = MQTT_PROTOCOL_V_3_1_1;
   config.session.disable_clean_session = false;
-  config.session.keepalive = 20;
+  config.session.keepalive = kKeepAliveSeconds;
   std::strcpy(willTopic_, willTopic);
   std::strcpy(willPayload_, willJson);
   config.session.last_will.topic = willTopic_;
@@ -83,8 +85,7 @@ bool MqttLink::start(const char* uri, const char* clientId, const char* user,
   config.session.last_will.qos = kMqttQos;
   config.session.last_will.retain = true;
   config.network.disable_auto_reconnect = true;
-  config.network.reconnect_timeout_ms = 500;
-  config.network.timeout_ms = 5000;
+  config.network.timeout_ms = kNetworkTimeoutMs;
   config.buffer.size = 1024;
   config.buffer.out_size = kTopicSize + kPayloadSize + 32;
   config.outbox.limit = 16384;
@@ -138,6 +139,7 @@ void MqttLink::stop() {
   disconnected_.store(false);
   fault_.store(0);
   lastPubAck_.store(0);
+  publishedAcks_.store(0, std::memory_order_relaxed);
   terminalReported_ = false;
   pendingLength_ = -1;
   pendingOffset_ = 0;
@@ -206,6 +208,7 @@ void MqttLink::onEvent(void* context, esp_event_base_t, int32_t id, void* data) 
   const auto& event = *static_cast<const esp_mqtt_event_t*>(data);
   if (id == MQTT_EVENT_PUBLISHED) {
     link.lastPubAck_.store(event.msg_id);
+    link.publishedAcks_.fetch_add(1, std::memory_order_relaxed);
     return;
   }
   if (id == MQTT_EVENT_DISCONNECTED) {

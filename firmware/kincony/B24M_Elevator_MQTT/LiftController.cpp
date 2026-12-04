@@ -8,10 +8,15 @@ using namespace LiftProtocol;
 
 namespace {
 constexpr uint32_t kJournalMagic = 0x4c483101;
-constexpr uint32_t kBindingRetryMs = 5000;
-constexpr uint32_t kRetryMs = 4000;
-constexpr uint32_t kConnectTimeoutMs = 15000;
+constexpr uint32_t kConnectTimeoutMs = 20000;
+constexpr uint32_t kSubscriptionTimeoutMs = 15000;
+constexpr uint32_t kBindingTimeoutMs = 35000;
+constexpr uint32_t kBrokerAckTimeoutMs = 15000;
+constexpr uint32_t kStableSessionMs = 30000;
+constexpr uint32_t kMaxRetryMs = 30000;
 constexpr int64_t kMessageAgeMs = 10000;
+// Keep the challenge valid for its full response window on a slow bridge.
+constexpr uint32_t kBindingRetryMs = kMessageAgeMs + 1000;
 const char kBindingTopic[] = "config/bindings";
 const char kBindingRequestTopic[] = "config/binding-request";
 const char kBenchPulseTopic[] = "config/bench-pulse";
@@ -109,33 +114,56 @@ void LiftController::observeFloor(uint64_t number, uint32_t now) {
 void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   now_ = now;
   if (!networkReady || !clockReady || transportFault_) {
-    if (hasClient_) disconnect();
+    if (hasClient_) disconnect(!networkReady ? "NETWORK_LOST" : !clockReady ? "CLOCK_INVALID" : transportFault_);
     return;
   }
   if (!hasClient_) {
-    if (settingsOk_ && static_cast<int32_t>(now_ - reconnectAt_) >= 0) startLink();
+    if (settingsOk_ && (!connectionAttempts_ || static_cast<int32_t>(now_ - reconnectAt_) >= 0)) startLink();
     return;
   }
-  if (!connected_ && now_ - connectStartedAt_ > kConnectTimeoutMs) {
-    disconnect();
+  if (online_ && !brokerAlive()) {
+    disconnect("PUBACK_TIMEOUT");
     return;
   }
   for (uint8_t count = 0; count < 6 && mqtt_.poll(event_); ++count) {
     handleEvent();
     if (transportFault_) {
-      disconnect();
+      disconnect(transportFault_);
       return;
     }
   }
-  if (bindingSubscribed_ && bindingRequestId_[0] && now_ - lastBindingRequestAt_ >= kBindingRetryMs) {
-    askForBinding();
+  if (!connected_ && now_ - connectStartedAt_ >= kConnectTimeoutMs) {
+    disconnect("CONNECT_TIMEOUT");
+    return;
   }
-  updateOnline();
-  if (online_) {
+  if (connected_ && !bindingSubscribed_ && now_ - linkPhaseAt_ >= kSubscriptionTimeoutMs) {
+    disconnect("BINDING_SUBACK_TIMEOUT");
+    return;
+  }
+  if (bindingSubscribed_ && !bindingRevision_) {
+    if (now_ - linkPhaseAt_ >= kBindingTimeoutMs) {
+      disconnect("BINDING_TIMEOUT");
+      return;
+    }
+    if (now_ - lastBindingRequestAt_ >= kBindingRetryMs) askForBinding();
+  }
+  if (bindingRevision_ && now_ - linkPhaseAt_ >= kSubscriptionTimeoutMs) {
+    if (!robotSubscriptionsReady()) {
+      disconnect("ROBOT_SUBACK_TIMEOUT");
+      return;
+    }
+    if (!online_) {
+      disconnect("PRESENCE_TIMEOUT");
+      return;
+    }
+  }
+  if (!transportFault_) updateOnline();
+  if (online_ && !transportFault_) {
     if (benchEnabled()) serviceBench();
     else serviceTrips();
     reportState();
   }
+  if (transportFault_) disconnect(transportFault_);
 }
 
 LiftController::Diagnostics LiftController::diagnostics(bool networkReady, bool clockReady) const {
@@ -145,6 +173,12 @@ LiftController::Diagnostics LiftController::diagnostics(bool networkReady, bool 
   result.lastStateMs = lastStateAt_;
   result.connectionAttempts = connectionAttempts_;
   result.disconnects = disconnects_;
+  result.lastDisconnectReason = lastDisconnectReason_;
+  result.lastBrokerAckMs = lastBrokerAckAt_;
+  if (connectionAttempts_ && !hasClient_) {
+    const int32_t delay = static_cast<int32_t>(reconnectAt_ - now_);
+    if (delay > 0) result.reconnectDelayMs = delay;
+  }
   result.connected = connected_;
   result.bindingSubscribed = bindingSubscribed_;
   result.online = online_;
@@ -187,15 +221,20 @@ bool LiftController::prepareFirmwareUpdate(uint32_t now) {
   panel_.release();
   if (!panel_.allOutputsOff()) return false;
   now_ = now;
-  if (hasClient_) disconnect();
+  if (hasClient_) disconnect("OTA_MAINTENANCE");
   return true;
 }
 
 void LiftController::startLink() {
   ++connectionAttempts_;
+  connectStartedAt_ = now_;
   newUuid(session_);
   cJSON *will = message("PRESENCE");
-  if (!will) return;
+  if (!will) {
+    lastDisconnectReason_ = "WILL_ALLOCATION_FAILED";
+    scheduleReconnect();
+    return;
+  }
   cJSON_AddBoolToObject(will, "online", false);
   const bool willReady = cJSON_PrintPreallocated(will, will_, sizeof(will_), false);
   cJSON_Delete(will);
@@ -203,18 +242,28 @@ void LiftController::startLink() {
   snprintf(topic, sizeof(topic), "%s/presence", base_);
   hasClient_ = willReady && mqtt_.start(config_.brokerUri, config_.moduleId, config_.brokerUser,
                                       config_.brokerPassword, config_.brokerCaPem, topic, will_);
-  connectStartedAt_ = now_;
-  reconnectAt_ = now_ + kRetryMs;
-  if (!hasClient_) log_.println("ERR MQTT start");
+  if (!hasClient_) {
+    lastDisconnectReason_ = "MQTT_START_FAILED";
+    scheduleReconnect();
+    log_.println("ERR MQTT start");
+  }
 }
 
-void LiftController::disconnect() {
+void LiftController::scheduleReconnect() {
+  reconnectAt_ = millis() + retryDelayMs_;
+  retryDelayMs_ = min(retryDelayMs_ * 2, kMaxRetryMs);
+}
+
+void LiftController::disconnect(const char *reason) {
   ++disconnects_;
+  lastDisconnectReason_ = reason;
   disableBenchOutputs();
   panel_.release();
   abortActive(Reason::ControllerFault);
   mqtt_.stop();
-  hasClient_ = connected_ = online_ = bindingSubscribed_ = transportFault_ = false;
+  hasClient_ = connected_ = online_ = bindingSubscribed_ = false;
+  transportFault_ = nullptr;
+  lastBrokerAckAt_ = 0;
   bindingSub_ = -1;
   benchSub_ = -1;
   benchSubscribed_ = false;
@@ -225,8 +274,9 @@ void LiftController::disconnect() {
   bindingRevision_ = stateSeq_ = 0;
   lastStateSignature_ = UINT32_MAX;
   memset(robots_, 0, sizeof(robots_));
-  reconnectAt_ = now_ + kRetryMs;
-  log_.println("MQTT offline");
+  scheduleReconnect();
+  log_.print("MQTT offline: ");
+  log_.println(reason);
 }
 
 void LiftController::handleEvent() {
@@ -240,7 +290,8 @@ void LiftController::handleEvent() {
         benchSub_ = mqtt_.subscribe(topic);
       }
       connected_ = true;
-      transportFault_ = bindingSub_ < 0;
+      linkPhaseAt_ = now_;
+      if (bindingSub_ < 0) transportFault_ = "BINDING_SUBSCRIBE_FAILED";
       break;
     }
     case MqttLink::Kind::SubscribeAck:
@@ -248,9 +299,10 @@ void LiftController::handleEvent() {
         benchSubscribed_ = event_.accepted;
         if (!benchSubscribed_) log_.println("Bench test subscription unavailable.");
       } else if (!event_.accepted) {
-        transportFault_ = true;
+        transportFault_ = "SUBSCRIPTION_REJECTED";
       } else if (event_.id == bindingSub_) {
         bindingSubscribed_ = true;
+        linkPhaseAt_ = now_;
         askForBinding();
       } else {
         for (Robot &robot : robots_) {
@@ -262,8 +314,10 @@ void LiftController::handleEvent() {
       if (!event_.retained) handleData(event_.topic, event_.payload);
       break;
     case MqttLink::Kind::Disconnected:
+      transportFault_ = "MQTT_DISCONNECTED";
+      break;
     case MqttLink::Kind::Fault:
-      transportFault_ = true;
+      transportFault_ = "MQTT_TRANSPORT_FAULT";
       break;
     case MqttLink::Kind::UnsubscribeAck:
       break;
@@ -412,16 +466,17 @@ bool LiftController::publish(const char *suffix, cJSON *data, bool retain) {
   const bool sent = payload && mqtt_.publish(topic, payload, retain);
   cJSON_free(payload);
   cJSON_Delete(data);
-  if (!sent) transportFault_ = true;
+  if (!sent) transportFault_ = "PUBLISH_FAILED";
   return sent;
 }
 
 void LiftController::askForBinding() {
+  lastBindingRequestAt_ = now_;
   cJSON *data = message("BINDING_REQUEST");
   if (!data) return;
   copy(bindingRequestId_, string(data, "msgId"));
   cJSON_AddStringToObject(data, "moduleId", config_.moduleId);
-  lastBindingRequestAt_ = bindingRequestedAt_ = now_;
+  bindingRequestedAt_ = now_;
   publish(kBindingRequestTopic, data);
 }
 
@@ -465,11 +520,12 @@ void LiftController::applyBinding(const cJSON *data) {
     char suffix[80], topic[280];
     robotTopic(suffix, old.id, "up");
     snprintf(topic, sizeof(topic), "%s/%s", base_, suffix);
-    if (mqtt_.unsubscribe(topic) < 0) transportFault_ = true;
+    if (mqtt_.unsubscribe(topic) < 0) transportFault_ = "ROBOT_UNSUBSCRIBE_FAILED";
   }
   memcpy(robots_, updated, sizeof(robots_));
   if (!bindingRevision_) for (uint32_t &since : queuedSince_) since = now_;
   bindingRevision_ = rev;
+  linkPhaseAt_ = now_;
   bindingRequestId_[0] = '\0';
   for (Robot &robot : robots_) {
     if (!robot.id[0] || robot.subId > 0) continue;
@@ -477,18 +533,37 @@ void LiftController::applyBinding(const cJSON *data) {
     robotTopic(suffix, robot.id, "up");
     snprintf(topic, sizeof(topic), "%s/%s", base_, suffix);
     robot.subId = mqtt_.subscribe(topic);
-    if (robot.subId < 0) transportFault_ = true;
+    if (robot.subId < 0) transportFault_ = "ROBOT_SUBSCRIBE_FAILED";
   }
 }
 
+bool LiftController::robotSubscriptionsReady() const {
+  for (const Robot &robot : robots_) if (robot.id[0] && !robot.subscribed) return false;
+  return true;
+}
+
+bool LiftController::brokerAlive() {
+  const uint32_t current = mqtt_.publishedAcks();
+  if (current != publishedAcks_) {
+    publishedAcks_ = current;
+    lastBrokerAckAt_ = now_;
+    if (now_ - onlineAt_ >= kStableSessionMs) retryDelayMs_ = kInitialRetryMs;
+  }
+  const uint32_t since = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
+  return now_ - since < kBrokerAckTimeoutMs;
+}
+
 void LiftController::updateOnline() {
-  if (!connected_ || !bindingRevision_ || online_) return;
-  for (const Robot &robot : robots_) if (robot.id[0] && !robot.subscribed) return;
+  if (!connected_ || !bindingRevision_ || online_ || !robotSubscriptionsReady()) return;
   cJSON *data = message("PRESENCE");
   if (!data) return;
   cJSON_AddBoolToObject(data, "online", true);
+  publishedAcks_ = mqtt_.publishedAcks();
   online_ = publish("presence", data, true);
-  if (online_) log_.println("MQTT online; binding accepted");
+  if (online_) {
+    onlineAt_ = now_;
+    log_.println("MQTT online; binding accepted");
+  }
 }
 
 void LiftController::handleData(const char *topic, const char *payload) {

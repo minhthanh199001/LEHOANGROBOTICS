@@ -254,7 +254,7 @@ function Watch-BoardDiagnostics {
         'moduleId', 'build', 'uptimeMs', 'phase', 'ip', 'gateway', 'utc', 'clockReady',
         'connected', 'bindingSubscribed', 'online', 'bench', 'lastError', 'tcpError',
         'tlsError', 'socketError', 'connack', 'tlsVerifyFlags', 'bindingRevision', 'lastStateMs',
-        'connectionAttempts', 'disconnects'
+        'connectionAttempts', 'disconnects', 'lastDisconnectReason', 'lastBrokerAckMs', 'reconnectDelayMs'
     )
     $sample = 0
     while ($Samples -eq 0 -or $sample -lt $Samples) {
@@ -333,7 +333,7 @@ if ($firmware.Build -ceq $previous.build) {
 }
 Write-Host "Uploading the application to $ModuleId at $BoardIp..."
 $upload = Invoke-BoardHttps @(
-    '--max-time', '180', '--header', 'Content-Type: application/octet-stream',
+    '--max-time', '390', '--header', 'Content-Type: application/octet-stream',
     '--header', 'Expect:', '--data-binary', ('@' + $firmware.Path)
 )
 if ($upload.HttpStatus -eq 409) {
@@ -349,7 +349,7 @@ if ($upload.HttpStatus -eq 409) {
     }
     throw "B24M refused the update (HTTP 409): $reason"
 }
-if ($upload.Exit -notin @(0, 28, 52, 56)) {
+if ($upload.Exit -notin @(0, 28, 52, 55, 56)) {
     $reason = ''
     try {
         $detail = ($upload.Body | ConvertFrom-Json).error

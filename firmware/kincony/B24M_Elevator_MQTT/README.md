@@ -26,6 +26,12 @@ Firmware đang chạy phải có bộ nhận OTA. Nếu bo vẫn chạy bản c�
 
 B24M giữ DO ở trạng thái tắt trong lúc nạp. Hãy tắt **Test DO** và đợi các lượt đã nhận kết thúc trước khi cập nhật. Khi chạy ở chế độ vận hành thang, bo còn kiểm tra phản hồi tại chỗ của cabin. Nếu đường truyền bị ngắt giữa lúc nạp, bo tiếp tục chạy firmware cũ. Nếu địa chỉ DHCP thay đổi, dùng địa chỉ mới khi chạy `-Check`.
 
+## Kết nối qua cầu không dây ở cabin
+
+Cổng Ethernet trên bo có thể vẫn báo link khi cầu không dây phía trên mất kết nối. Firmware theo dõi xác nhận MQTT QoS 1 và khởi tạo phiên mới khi broker ngừng phản hồi, với khoảng chờ tăng dần giữa các lần thử. Khi IP hoặc gateway đổi, bo cập nhật giao diện mặc định và đồng bộ UTC lại. Các điều kiện an toàn của cabin được kiểm tra lại qua luồng kết nối hiện có.
+
+Monitor hiển thị lần xác nhận MQTT gần nhất, lý do mất phiên và thời gian còn lại trước lần thử tiếp theo. Firmware mới cho phép truyền OTA chậm hơn, có giới hạn thời gian chung và giới hạn thời gian không nhận thêm dữ liệu. Lần nạp từ firmware cũ vẫn dùng giới hạn OTA của firmware cũ.
+
 ## Monitor MQTT qua Ethernet
 
 ```powershell

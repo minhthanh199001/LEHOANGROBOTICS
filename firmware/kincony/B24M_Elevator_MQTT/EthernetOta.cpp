@@ -24,7 +24,8 @@ extern "C" bool verifyRollbackLater() { return true; }
 namespace {
 constexpr uint16_t kPort = 8443;
 constexpr uint32_t kBootCheckMs = 120000;
-constexpr uint32_t kTransferMs = 120000;
+constexpr uint32_t kTransferMs = 360000;
+constexpr uint32_t kTransferIdleMs = 30000;
 constexpr uint32_t kMaintenanceWaitMs = 8000;
 constexpr char kAuthPrefix[] = "Bearer ";
 static_assert(sizeof(kOtaToken) == 65, "OTA token must contain 64 hex digits.");
@@ -70,7 +71,7 @@ void EthernetOta::start(esp_netif_t *ethernet) {
   config.httpd.if_name = &interface;
   config.httpd.stack_size = 12288;
   config.httpd.max_open_sockets = 2;
-  config.httpd.recv_wait_timeout = 5;
+  config.httpd.recv_wait_timeout = 8;
   config.httpd.send_wait_timeout = 5;
   config.tls_handshake_timeout_ms = 5000;
   config.port_secure = kPort;
@@ -205,7 +206,8 @@ esp_err_t EthernetOta::getDiagnostics(httpd_req_t *request) {
       "\"uptimeMs\":%lu,\"utc\":%lld,\"clockReady\":%s,\"connected\":%s,\"bindingSubscribed\":%s,"
       "\"online\":%s,\"bench\":%s,\"bindingRevision\":%lu,\"lastStateMs\":%lu,"
       "\"connectionAttempts\":%lu,\"disconnects\":%lu,\"lastError\":%d,\"tcpError\":%d,"
-      "\"tlsError\":%d,\"socketError\":%d,\"connack\":%d,\"tlsVerifyFlags\":%d}",
+      "\"tlsError\":%d,\"socketError\":%d,\"connack\":%d,\"tlsVerifyFlags\":%d,"
+      "\"lastDisconnectReason\":\"%s\",\"lastBrokerAckMs\":%lu,\"reconnectDelayMs\":%lu}",
       ota.moduleId_, build, mqtt.phase, ip.c_str(), gateway.c_str(),
       static_cast<unsigned long>(snapshot.uptimeMs), static_cast<long long>(snapshot.utc),
       snapshot.clockReady ? "true" : "false", mqtt.connected ? "true" : "false",
@@ -213,7 +215,8 @@ esp_err_t EthernetOta::getDiagnostics(httpd_req_t *request) {
       mqtt.bench ? "true" : "false", static_cast<unsigned long>(mqtt.bindingRevision),
       static_cast<unsigned long>(mqtt.lastStateMs), static_cast<unsigned long>(mqtt.connectionAttempts),
       static_cast<unsigned long>(mqtt.disconnects), error.lastError, error.tcpError, error.tlsError,
-      error.socketError, error.connack, error.tlsVerifyFlags);
+      error.socketError, error.connack, error.tlsVerifyFlags, mqtt.lastDisconnectReason,
+      static_cast<unsigned long>(mqtt.lastBrokerAckMs), static_cast<unsigned long>(mqtt.reconnectDelayMs));
   if (length < 0 || static_cast<size_t>(length) >= sizeof(response)) {
     return json(request, "500 Internal Server Error", "{\"error\":\"diagnostics unavailable\"}");
   }
@@ -245,13 +248,15 @@ esp_err_t EthernetOta::upload(httpd_req_t *request) {
   }
 
   const uint32_t started = millis();
-  uint8_t buffer[2048];
+  uint32_t lastProgressAt = started;
+  uint8_t buffer[4096];
   size_t remaining = request->content_len;
   size_t markerOffset = 0;
   bool matchingImage = false;
   bool ok = true;
   while (remaining && millis() - started < kTransferMs) {
     const int length = httpd_req_recv(request, reinterpret_cast<char *>(buffer), min(remaining, sizeof(buffer)));
+    if (length == HTTPD_SOCK_ERR_TIMEOUT && millis() - lastProgressAt < kTransferIdleMs) continue;
     if (length <= 0 || (remaining == request->content_len && buffer[0] != 0xe9)) {
       ok = false;
       break;
@@ -270,6 +275,7 @@ esp_err_t EthernetOta::upload(httpd_req_t *request) {
       break;
     }
     remaining -= length;
+    lastProgressAt = millis();
   }
 
   if (!ok || remaining || !matchingImage) {

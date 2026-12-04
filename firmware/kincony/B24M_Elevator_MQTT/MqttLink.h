@@ -33,6 +33,7 @@ class MqttLink {
 
   ~MqttLink();
   DiagnosticError diagnosticError() const;
+  uint32_t publishedAcks() const { return publishedAcks_.load(std::memory_order_relaxed); }
 
   // Call from one application task. MQTT callbacks post events from their own task.
   bool start(const char* uri, const char* clientId, const char* user, const char* password,
@@ -63,6 +64,7 @@ class MqttLink {
   std::atomic<bool> disconnected_{false};
   std::atomic<int> fault_{0};
   std::atomic<int> lastPubAck_{0};
+  std::atomic<uint32_t> publishedAcks_{0};
   bool terminalReported_ = false;
   mutable std::mutex diagnosticMutex_;
   DiagnosticError diagnosticError_;

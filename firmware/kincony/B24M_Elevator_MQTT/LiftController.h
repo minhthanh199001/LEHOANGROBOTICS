@@ -31,11 +31,14 @@ class LiftController {
   void tick(uint32_t now, bool networkReady, bool clockReady);
   struct Diagnostics {
     const char *phase = "WAITING_NETWORK";
+    const char *lastDisconnectReason = "NONE";
     MqttLink::DiagnosticError error;
     uint32_t bindingRevision = 0;
     uint32_t lastStateMs = 0;
     uint32_t connectionAttempts = 0;
     uint32_t disconnects = 0;
+    uint32_t lastBrokerAckMs = 0;
+    uint32_t reconnectDelayMs = 0;
     bool connected = false;
     bool bindingSubscribed = false;
     bool online = false;
@@ -111,6 +114,7 @@ class LiftController {
   static constexpr size_t kRobotLimit = 8;
   static constexpr uint32_t kPingTimeoutMs = 6000;
   static constexpr uint32_t kStateIntervalMs = 2000;
+  static constexpr uint32_t kInitialRetryMs = 4000;
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2500;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
@@ -131,7 +135,12 @@ class LiftController {
   uint32_t stateSeq_ = 0;
   uint32_t now_ = 0;
   uint32_t reconnectAt_ = 0;
+  uint32_t retryDelayMs_ = kInitialRetryMs;
   uint32_t connectStartedAt_ = 0;
+  uint32_t linkPhaseAt_ = 0;
+  uint32_t onlineAt_ = 0;
+  uint32_t lastBrokerAckAt_ = 0;
+  uint32_t publishedAcks_ = 0;
   uint32_t connectionAttempts_ = 0;
   uint32_t disconnects_ = 0;
   uint32_t lastBindingRequestAt_ = 0;
@@ -147,7 +156,8 @@ class LiftController {
   bool hasClient_ = false;
   bool connected_ = false;
   bool online_ = false;
-  bool transportFault_ = false;
+  const char *transportFault_ = nullptr;
+  const char *lastDisconnectReason_ = "NONE";
   bool persistenceOk_ = false;
   bool settingsOk_ = false;
   int bindingSub_ = -1;
@@ -167,7 +177,10 @@ class LiftController {
 
   bool persist();
   void startLink();
-  void disconnect();
+  void scheduleReconnect();
+  void disconnect(const char *reason);
+  bool robotSubscriptionsReady() const;
+  bool brokerAlive();
   void handleEvent();
   void handleData(const char *topic, const char *payload);
   bool benchEnabled() const;
