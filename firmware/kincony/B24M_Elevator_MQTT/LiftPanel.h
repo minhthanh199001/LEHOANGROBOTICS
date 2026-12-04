@@ -21,6 +21,7 @@ class LiftPanel {
   void tick(uint32_t now, uint32_t onMs, uint32_t offMs);
   void request(uint8_t floor, bool holdDoor);
   void release();
+  bool allOutputsOff() const;
   bool startBenchPulse(uint8_t channel, uint32_t now);
   bool startBenchFloor(uint8_t floor, uint32_t now);
   void renewBenchFloor(uint32_t now);

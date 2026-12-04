@@ -138,6 +138,27 @@ void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   }
 }
 
+bool LiftController::prepareFirmwareUpdate(uint32_t now) {
+  if (!persistenceOk_ || benchArmed() || panel_.benchPulseActive()) return false;
+  for (const Trip &trip : journal_.trips) {
+    if (trip.stage != Stage::Unused && !finished(trip.stage)) return false;
+  }
+  if (config_.outputsEnabled) {
+    const LiftFeedback feedback = panel_.feedback();
+    // The panel reports IN8 as unknown when its feedback sample is stale or faulted.
+    if (feedback.input8 == Input8State::Unknown || !feedback.valid || !feedback.configured ||
+        !feedback.stopped || !feedback.doorClosed || !feedback.thresholdClear || !feedback.cabinClear) {
+      return false;
+    }
+  }
+
+  panel_.release();
+  if (!panel_.allOutputsOff()) return false;
+  now_ = now;
+  if (hasClient_) disconnect();
+  return true;
+}
+
 void LiftController::startLink() {
   newUuid(session_);
   cJSON *will = message("PRESENCE");

@@ -237,6 +237,18 @@ void LiftPanel::release() {
   releaseLocked(millis());
 }
 
+bool LiftPanel::allOutputsOff() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!busReady_ || faultLatched_ || !outputsOff_ || requestedOutput_ || benchOutput_ || activeOutput_) {
+    return false;
+  }
+  uint16_t shared = 0;
+  uint16_t outputs = 0;
+  // The shared expander's low byte is DI17–24; only its high byte commands outputs.
+  return readPorts(kSharedAddress, shared) && (shared & 0xFF00u) == 0xFF00u &&
+         readPorts(kOutputAddress, outputs) && outputs == kAllHigh;
+}
+
 void LiftPanel::releaseLocked(uint32_t now) {
   requestedOutput_ = 0;
   benchOutput_ = 0;

@@ -3,6 +3,7 @@
 #include <HWCDC.h>
 #include <SPI.h>
 
+#include "EthernetOta.h"
 #include "LiftController.h"
 #include "RfidFrameParser.h"
 #include "TimingWeb.h"
@@ -45,6 +46,8 @@ LiftPanel panel(kInputs, kEnablePhysicalOutputs, kEnableBenchTests);
 TimingWeb timingWeb(kTimingWebPassword);
 LiftController controller(liftConfig, panel, usbConsole, &timingWeb);
 RfidFrameParser rfid;
+EthernetOta ethernetOta(kModuleId);
+bool panelStarted = false;
 
 void panelWorker(void *) {
   for (;;) {
@@ -89,9 +92,11 @@ void setup() {
   usbConsole.setTxBufferSize(512);
   usbConsole.begin(115200);
   usbConsole.setTxTimeoutMs(0);
-  if (!panel.begin()) usbConsole.println("ERR panel I2C; requests disabled.");
+  panelStarted = panel.begin();
+  if (!panelStarted) usbConsole.println("ERR panel I2C; requests disabled.");
   if (!timingWeb.begin()) usbConsole.println("ERR timing web or storage.");
   if (xTaskCreate(panelWorker, "lift-panel", 4096, nullptr, 3, nullptr) != pdPASS) {
+    panelStarted = false;
     panel.release();
     usbConsole.println("ERR panel worker; requests disabled.");
   }
@@ -117,7 +122,10 @@ void loop() {
   }
   hadIp = hasIp;
   readRfid();
-  readLocalConsole();
-  controller.tick(millis(), hasIp, time(nullptr) >= 1704067200);
+  ethernetOta.service(ETH.netif(), hasIp, panelStarted && panel.healthy());
+  if (!ethernetOta.suspendController(controller, millis())) {
+    readLocalConsole();
+    controller.tick(millis(), hasIp, time(nullptr) >= 1704067200);
+  }
   delay(1);
 }

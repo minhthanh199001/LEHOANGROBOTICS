@@ -30,6 +30,8 @@ class LiftController {
   void observeFloor(uint64_t number, uint32_t now);
   void tick(uint32_t now, bool networkReady, bool clockReady);
   void locallyClearRecovery();
+  // Use from the controller loop. Suspend tick() and local commands until the update finishes.
+  bool prepareFirmwareUpdate(uint32_t now);
 
  private:
   enum class Stage : uint8_t {

@@ -2,6 +2,30 @@
 
 Firmware dùng Ethernet W5500 và DHCP. Sau khi có địa chỉ IP và giờ UTC, B24M kết nối **MQTT 3.1.1 qua WSS** theo rule v1. ESP32 dùng xác thực TLS, QoS 1, phiên sạch, Last Will và subscription đúng từng topic. Cổng RS485 vẫn hoạt động chỉ nhận ở 115200 8N1. [Pinout B24M](https://www.kincony.com/forum/showthread.php?tid=8358) · [ESP-MQTT](https://docs.espressif.com/projects/esp-mqtt/en/latest/esp32/)
 
+## Cập nhật firmware qua Ethernet
+
+B24M nhận file ứng dụng qua HTTPS cổng 8443. Trình nạp kiểm tra chứng chỉ và mã bo trước khi gửi, rồi xác nhận bản vừa chạy sau khi bo khởi động lại. B24M ghi vào phân vùng ứng dụng dự phòng và giữ cấu hình NVS cùng nhật ký `lift_state`.
+
+Firmware đang chạy phải có bộ nhận OTA. Nếu bo vẫn chạy bản cũ, cần cài bản hỗ trợ OTA trước khi chuyển sang nạp qua mạng.
+
+1. Trên máy Windows có Git for Windows và Arduino IDE cùng core **esp32 4.0.0**, chạy trong thư mục sketch. Dùng đúng mã đã khai báo trong `kModuleId`.
+
+   ```powershell
+   .\Nap-B24M-Ethernet.ps1 -Prepare -ModuleId b24m-01
+   .\Nap-B24M-Ethernet.ps1 -Build -ModuleId b24m-01 -SketchDirectory .
+   ```
+
+   Lệnh `-Build` dùng cấu hình ESP32-S3, flash 16 MB, OPI PSRAM và `partitions.csv` của dự án. Đường dẫn file `B24M_Elevator_MQTT.ino.bin` được in sau khi build. Giữ cấu hình OTA, khóa riêng và file firmware trong thư mục cục bộ của máy nạp tại `%LOCALAPPDATA%\B24M-OTA\b24m-01`. Dùng lại cùng cấu hình OTA cho các lần build sau.
+
+2. Dùng IP Ethernet hiện tại của B24M. Ví dụ sau dùng địa chỉ `192.168.0.32`.
+
+   ```powershell
+   .\Nap-B24M-Ethernet.ps1 -Check -ModuleId b24m-01 -BoardIp 192.168.0.32
+   .\Nap-B24M-Ethernet.ps1 -ModuleId b24m-01 -BoardIp 192.168.0.32 -FirmwareFile "C:\Firmware\B24M_Elevator_MQTT.ino.bin"
+   ```
+
+B24M giữ DO ở trạng thái tắt trong lúc nạp. Hãy tắt **Test DO** và đợi các lượt đã nhận kết thúc trước khi cập nhật. Khi chạy ở chế độ vận hành thang, bo còn kiểm tra phản hồi tại chỗ của cabin. Nếu đường truyền bị ngắt giữa lúc nạp, bo tiếp tục chạy firmware cũ. Nếu địa chỉ DHCP thay đổi, dùng địa chỉ mới khi chạy `-Check`.
+
 ## Cấu hình trước khi nạp
 
 1. Mở `B24M_Elevator_MQTT.ino` bằng Arduino IDE với **esp32 by Espressif Systems 4.0.0**. Chọn **ESP32S3 Dev Module**, **Flash Size → 16MB**, **PSRAM → OPI PSRAM**, **USB Mode → Hardware CDC and JTAG**, **Upload Mode → UART0 / Hardware CDC**. Giữ `partitions.csv` cạnh sketch để journal có phân vùng riêng.
