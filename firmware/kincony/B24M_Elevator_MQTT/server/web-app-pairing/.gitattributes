@@ -25,3 +25,5 @@ b24m-monitor-sync.patch -text
 CAP_NHAT_DONG_BO_MONITOR_B24M.cmd text eol=crlf
 b24m-robot-progress.patch -text
 CAP_NHAT_TIEN_DO_ROBOT_B24M.cmd text eol=crlf
+b24m-manual-floor.patch -text
+CAP_NHAT_GOI_TANG_B24M.cmd text eol=crlf

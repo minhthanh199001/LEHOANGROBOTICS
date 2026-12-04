@@ -6,7 +6,8 @@ param(
     [switch]$DiagnosticsRelease,
     [switch]$RobotMqttRelease,
     [switch]$B24mMonitorRelease,
-    [switch]$RobotProgressRelease
+    [switch]$RobotProgressRelease,
+    [switch]$ManualFloorRelease
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -25,6 +26,8 @@ $sourcePaths = @(
 )
 if ($RobotMqttRelease) {
     $sourcePaths = @('Program.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
+} elseif ($ManualFloorRelease) {
+    $sourcePaths = @('Controllers/FleetApiController.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
 } elseif ($RobotProgressRelease) {
     $sourcePaths = @('Services/MqttBrokerService.cs', 'wwwroot/index.html')
 } elseif ($B24mMonitorRelease) {
@@ -32,7 +35,7 @@ if ($RobotMqttRelease) {
 } elseif ($DiagnosticsRelease) {
     $sourcePaths = @('Controllers/FleetApiController.cs', 'Services/MqttBrokerService.cs', 'wwwroot/index.html')
 }
-$verifyRuntimeBaseline = $DiagnosticsRelease -or $RobotMqttRelease -or $B24mMonitorRelease -or $RobotProgressRelease
+$verifyRuntimeBaseline = $DiagnosticsRelease -or $RobotMqttRelease -or $B24mMonitorRelease -or $RobotProgressRelease -or $ManualFloorRelease
 $files = [ordered]@{}
 foreach ($relative in $sourcePaths) {
     $files["source/$relative"] = [IO.Path]::Combine($project, $relative)
