@@ -63,7 +63,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 1. Cho Lucki kết nối Fleet với đúng ID và chi nhánh. Trong **Thang Máy**, ghép B24M vào cabin và cấp MQTT binding cho Lucki khi robot đang online. Nếu trước đó binding được cấp cho một bản ứng dụng cũ, cấp lại lúc cabin rảnh để gửi cấu hình xuống bản mới.
 2. Gán mã tầng vật lý `1`–`23` với bản đồ và hai điểm **chờ ngoài cửa**, **trong cabin** trên từng tầng. Có thể đặt nhãn hiển thị là **Tầng G** cho mã tầng `1`. Chọn **Đồng bộ Tầng** để gửi thiết lập xuống Lucki.
-3. Lucki dùng MQTT qua WSS để đồng bộ phiên với B24M. Sau khi đến điểm chờ, app gọi thang, chờ xác nhận vào cabin, đổi bản đồ ở tầng đích và chờ xác nhận ra cabin. Chuyến về gọi thang theo chiều ngược lại. **Monitor MQTT** trên Fleet ghi nhận các bản tin của robot và trạng thái B24M.
+3. Lucki khởi tạo MQTT qua WSS và gửi đồng bộ phiên từ lúc mở app khi đã có binding. App duy trì kết nối bằng MQTT keepalive và tự kết nối lại khi bị ngắt. Khi thực hiện chuyến và tới điểm chờ, app gọi thang, chờ xác nhận vào cabin, đổi bản đồ ở tầng đích và chờ xác nhận ra cabin. Chuyến về gọi thang theo chiều ngược lại. **Monitor MQTT** trên Fleet ghi nhận các bản tin của robot và trạng thái B24M.
 
 ---
 

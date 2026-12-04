@@ -58,6 +58,7 @@ public final class ElevatorMqttManager {
     private static final Charset UTF8 = Charset.forName("UTF-8");
     private static final int RETRY_DELAY_MS = 2000;
     private static final int RECONNECT_DELAY_MS = 4000;
+    private static final int BROKER_READY_TIMEOUT_MS = 20000;
     private static final int MAX_PACKET = 4096;
     private static final long HISTORY_MS = 24 * 60 * 60 * 1000L;
     private static final class Holder {
@@ -78,7 +79,7 @@ public final class ElevatorMqttManager {
     private ElevatorEventListener listener;
     private String robotSession, controllerSession;
     private boolean subscribed;
-    private long nextSyncAt, nextPingAt;
+    private long brokerReadyDeadline, nextSyncAt, nextPingAt;
     private ElevatorProtocol.State state;
     private ElevatorProtocol.Trip trip;
     private Request request;
@@ -253,6 +254,7 @@ public final class ElevatorMqttManager {
             Config selected = config;
             MqttAsyncClient opened = new MqttAsyncClient(selected.server.toString(), selected.clientId, new MemoryPersistence());
             client = opened;
+            brokerReadyDeadline = SystemClock.elapsedRealtime() + BROKER_READY_TIMEOUT_MS;
             opened.setCallback(new MqttCallback() {
                 @Override public void connectionLost(Throwable failure) {
                     main.post(() -> disconnected(opened, "Mất kết nối MQTT thang máy."));
@@ -326,6 +328,7 @@ public final class ElevatorMqttManager {
                             return;
                         }
                         subscribed = true;
+                        Log.i(TAG, "MQTT connected; subscribed to elevator topics");
                         robotSession = uuid();
                         nextSyncAt = 0;
                         startSync();
@@ -364,10 +367,15 @@ public final class ElevatorMqttManager {
         loseTrip(reason);
         if (old != null) shutdown.execute(() -> {
             try {
-                if (old.isConnected()) old.disconnectForcibly(0, 0, false);
                 old.close(true);
-            } catch (Exception ignored) {
-                // A superseded transport never supplies state to the current session.
+            } catch (Exception notClosed) {
+                try {
+                    // Paho requires a disconnect when close is called during connect or subscribe.
+                    old.disconnectForcibly(0, 0, false);
+                    old.close(true);
+                } catch (Exception ignored) {
+                    // Callbacks from this client are ignored after it is replaced.
+                }
             }
         });
     }
@@ -452,6 +460,9 @@ public final class ElevatorMqttManager {
 
     private void tick() {
         long now = SystemClock.elapsedRealtime();
+        if (client != null && !subscribed && now >= brokerReadyDeadline) {
+            disconnected(client, "Quá thời gian kết nối và đăng ký MQTT thang máy.");
+        }
         if (subscribed) {
             checkSupervision();
             if (pending != null && now >= pending.nextSend) {
@@ -601,6 +612,7 @@ public final class ElevatorMqttManager {
 
     private void acceptSync(String session, ElevatorProtocol.Trip snapshot) {
         controllerSession = session;
+        Log.i(TAG, "MQTT synchronization acknowledged by B24M");
         if (state != null && !session.equals(state.session)) state = null;
         if (snapshot == null) {
             trip = null;

@@ -94,7 +94,6 @@ public class CloudRobotManager {
         mContext = context.getApplicationContext();
         mPrefs = mContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         AdMediaManager.getInstance().init(mContext);
-        ElevatorMqttManager.getInstance().init(mContext);
 
         // Auto-generate fallback Robot ID if none exists
         if (TextUtils.isEmpty(getRobotId())) {

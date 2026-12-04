@@ -27,6 +27,7 @@ import com.ainirobot.coreservice.client.ApiListener;
 import com.ainirobot.coreservice.client.RobotApi;
 import com.ainirobot.coreservice.client.module.ModuleCallbackApi;
 import com.ainirobot.coreservice.client.speech.SkillApi;
+import com.ainirobot.robotos.cloud.ElevatorMqttManager;
 
 import java.util.Locale;
 
@@ -48,6 +49,11 @@ public class RobotOSApplication extends Application {
         super.onCreate();
         mContext = this;
         mApplication = this;
+        try {
+            ElevatorMqttManager.getInstance().init(this);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not start elevator MQTT");
+        }
         init();
         initTTS();
 
