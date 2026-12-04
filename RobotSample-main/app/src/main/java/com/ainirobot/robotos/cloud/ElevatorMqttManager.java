@@ -141,9 +141,28 @@ public final class ElevatorMqttManager {
         return config != null && subscribed && controllerSession != null;
     }
 
+    public enum TripStartBlocker {
+        NONE, MISSING_BINDING, CONNECTING_TO_BROKER, WAITING_FOR_STATE, BENCH_PROFILE,
+        CONTROLLER_NOT_READY, WAITING_FOR_SYNC, PREVIOUS_REQUEST_PENDING
+    }
+
+    public TripStartBlocker getTripStartBlocker() {
+        if (!isConfigured()) return TripStartBlocker.MISSING_BINDING;
+        if (!subscribed) return TripStartBlocker.CONNECTING_TO_BROKER;
+        if (state == null || !state.isFresh(state.session, System.currentTimeMillis(), SystemClock.elapsedRealtime())) {
+            return TripStartBlocker.WAITING_FOR_STATE;
+        }
+        if (state.benchProfile) return TripStartBlocker.BENCH_PROFILE;
+        if (!oneOf(state.status, "READY", "BUSY")) return TripStartBlocker.CONTROLLER_NOT_READY;
+        if (!isSynced() || !freshState()) return TripStartBlocker.WAITING_FOR_SYNC;
+        if (!requestStorageHealthy || request != null || pending != null) {
+            return TripStartBlocker.PREVIOUS_REQUEST_PENDING;
+        }
+        return TripStartBlocker.NONE;
+    }
+
     public boolean callElevator(String pickupFloor, String destinationFloor) {
-        if (!isSynced() || request != null || pending != null || !freshState() ||
-                !oneOf(state.status, "READY", "BUSY") || !ElevatorProtocol.floor(pickupFloor) ||
+        if (getTripStartBlocker() != TripStartBlocker.NONE || !ElevatorProtocol.floor(pickupFloor) ||
                 !ElevatorProtocol.floor(destinationFloor) || pickupFloor.equals(destinationFloor)) return false;
         Request call = new Request(config.scope, uuid(), pickupFloor, destinationFloor, System.currentTimeMillis());
         if (!saveRequest(call)) return false;
@@ -405,6 +424,9 @@ public final class ElevatorMqttManager {
         if (controllerSession != null && !controllerSession.equals(update.session)) {
             invalidateController("Phiên MQTT của B24M đã đổi.");
         }
+        if (update.benchProfile && (state == null || !state.benchProfile || !update.session.equals(state.session))) {
+            Log.i(TAG, "B24M STATE: bench profile; elevator trips unavailable");
+        }
         state = update;
         if (!isSynced()) {
             if (pending == null) startSync();
@@ -436,7 +458,12 @@ public final class ElevatorMqttManager {
                 if (pending.attempts < 3) {
                     publishPending(pending, now);
                 } else {
-                    invalidateController("B24M chưa xác nhận bản tin MQTT. Đang đối soát lượt.");
+                    if ("SYNC".equals(pending.kind)) {
+                        // A current STATE still explains readiness while the SYNC ACK is missing.
+                        pending = null;
+                    } else {
+                        invalidateController("B24M chưa xác nhận bản tin MQTT. Đang đối soát lượt.");
+                    }
                     nextSyncAt = now + RETRY_DELAY_MS;
                 }
             }

@@ -83,7 +83,7 @@ final class ElevatorProtocol {
     static final class State {
         final String session, floor, door, status;
         final long sentAt, receivedAt, seq;
-        final boolean stopped, doorInputOpen;
+        final boolean stopped, doorInputOpen, benchProfile;
 
         private State(JSONObject data, long receivedAt) {
             session = string(data, "controllerSessionId");
@@ -95,6 +95,9 @@ final class ElevatorProtocol {
             stopped = Boolean.TRUE.equals(data.opt("carStopped"));
             // B24M reports DI8 separately from its protocol door state. Check both when supplied.
             doorInputOpen = !data.has("doorInput8") || Boolean.TRUE.equals(data.opt("doorInput8"));
+            benchProfile = Boolean.TRUE.equals(data.opt("benchDirect")) ||
+                    Boolean.TRUE.equals(data.opt("benchWebControl")) ||
+                    Boolean.TRUE.equals(data.opt("benchMode"));
             this.receivedAt = receivedAt;
         }
 
