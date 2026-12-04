@@ -93,3 +93,9 @@ Tab **Monitor MQTT** hiển thị thông tin các bản tin đã nhận trong ph
 Áp dụng `b24m-floor-select.patch` sau `b24m-mqtt-tabs.patch`. Gói Windows dùng `CAP_NHAT_CHON_MA_TANG_B24M.cmd` và thư mục `remote-updates/b24m-floor-select-20261204` với `Update-B24mStatusWeb.ps1` và `wwwroot/index.html`. Chạy `/check` để xác minh gói, sau đó chạy CMD và tải lại Fleet.
 
 Chọn mã tầng từ danh sách số **1–23**. Nút **Thêm Tầng** chọn sẵn mã kế tiếp còn dùng được. Với tầng đã lưu bằng mã chữ, chọn số tương ứng tín hiệu RFID và DO của cabin rồi lưu. Tên hiển thị, bản đồ và điểm chờ, điểm cabin tiếp tục dùng các cấu hình đã lưu.
+
+### Chọn điểm chờ và điểm trong cabin theo bản đồ
+
+Áp dụng `b24m-floor-points.patch` sau `b24m-floor-select.patch`. Gói Windows gồm `CAP_NHAT_CHON_DIEM_THANG_B24M.cmd` và thư mục `remote-updates/b24m-floor-points-20261204`. Giải nén cả hai cạnh `LeHoangCloudServer.csproj`. Chạy CMD với `/check` để kiểm tra bản đang có. Sau đó chạy CMD và tải lại Fleet. Có thể khôi phục bản trước bằng `/rollback`.
+
+Trong cấu hình từng tầng, chọn bản đồ của robot rồi chọn điểm chờ ngoài cửa và điểm đợi trong cabin. Dùng **Lấy điểm từ robot** khi cần tải lại danh sách cho bản đồ đã chọn. Khi đổi bản đồ, chọn lại hai điểm theo danh sách của bản đồ mới rồi lưu cabin.

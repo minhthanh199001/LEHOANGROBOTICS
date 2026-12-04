@@ -15,3 +15,5 @@ b24m-mqtt-tabs.patch -text
 CAP_NHAT_TAB_MQTT_B24M.cmd text eol=crlf
 b24m-floor-select.patch -text
 CAP_NHAT_CHON_MA_TANG_B24M.cmd text eol=crlf
+b24m-floor-points.patch -text
+CAP_NHAT_CHON_DIEM_THANG_B24M.cmd text eol=crlf

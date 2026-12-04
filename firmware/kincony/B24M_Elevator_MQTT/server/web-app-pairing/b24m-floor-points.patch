@@ -1,0 +1,241 @@
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index f2f443a..859acef 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -3983,6 +3983,7 @@
+ 
+       hubConn.on("OnMapUpdated", (data) => {
+         if (!data) return;
++        refreshElevatorFloorPointsFromRobot(data);
+         mapInfo = data;
+         if (data.mapName && data.mapName.includes('TANG2')) {
+           mapInfo.minX = -5.0;
+@@ -7726,6 +7727,145 @@
+       refreshElevatorFloorMapOptions();
+     }
+ 
++    const elevatorFloorPointStates = new WeakMap();
++
++    function elevatorMapKey(value) {
++      return typeof value === "string" ? value.trim().toLowerCase() : "";
++    }
++
++    function getElevatorMapPointNames(data, mapName) {
++      if (elevatorMapKey(data?.mapName ?? data?.MapName) !== elevatorMapKey(mapName)) return null;
++      const stations = data?.stations ?? data?.Stations;
++      if (!Array.isArray(stations)) return null;
++      const names = new Map();
++      for (const station of stations) {
++        const name = station?.name ?? station?.Name;
++        const key = elevatorMapKey(name);
++        if (key && !names.has(key)) names.set(key, name.trim());
++      }
++      return names;
++    }
++
++    async function fetchElevatorMapPointNames(mapName) {
++      const safeMapName = mapName.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
++      const urls = [
++        "/maps/" + encodeURIComponent(safeMapName) + ".json",
++        "/api/fleet/map-info?mapName=" + encodeURIComponent(mapName)
++      ];
++      for (const url of urls) {
++        try {
++          const response = await fetch(url, { cache: "no-store" });
++          if (!response.ok) continue;
++          const names = getElevatorMapPointNames(await response.json(), mapName);
++          if (names !== null && (!url.startsWith("/api/") || names.size > 0)) return names;
++        } catch {
++          // A missing or unreadable map snapshot can be reloaded from the robot.
++        }
++      }
++      return null;
++    }
++
++    function renderElevatorFloorPoints(row, state) {
++      const selects = [row.querySelector(".ef-out"), row.querySelector(".ef-in")];
++      for (const [index, select] of selects.entries()) {
++        const saved = state.values[index];
++        const exact = state.names?.get(elevatorMapKey(saved));
++        select.replaceChildren(new Option("Chọn điểm", "", true, true));
++        if (saved && !exact) {
++          const hint = state.names === null ? " (đã lưu)" : " (thiếu trên bản đồ)";
++          const option = new Option(saved + hint, saved, true, true);
++          option.disabled = state.names !== null;
++          select.appendChild(option);
++        }
++        for (const name of state.names?.values() || []) select.add(new Option(name, name));
++        if (exact) select.value = exact;
++        select.disabled = !state.names?.size || state.loading;
++      }
++      row.querySelector(".ef-points-status").textContent = state.loading ? "Đang tải điểm trên bản đồ…"
++        : state.names?.size ? "" : state.mapName ? "Chưa có danh sách điểm của bản đồ này." : "";
++      row.querySelector(".ef-points-sync").disabled = !state.mapName || state.loading || state.syncing;
++    }
++
++    async function loadElevatorFloorPoints(row, values = ["", ""]) {
++      const mapName = row.querySelector(".ef-map").value;
++      const state = { mapName, values, names: null, loading: Boolean(mapName), syncing: false };
++      elevatorFloorPointStates.set(row, state);
++      renderElevatorFloorPoints(row, state);
++      if (!mapName) return;
++      const names = await fetchElevatorMapPointNames(mapName);
++      if (!row.isConnected || elevatorFloorPointStates.get(row) !== state) return;
++      state.names = names;
++      state.loading = false;
++      renderElevatorFloorPoints(row, state);
++    }
++
++    function readElevatorFloorPoints(row) {
++      return [row.querySelector(".ef-out").value, row.querySelector(".ef-in").value].map(name => name.trim());
++    }
++
++    async function syncElevatorFloorPoints(row) {
++      const state = elevatorFloorPointStates.get(row);
++      if (!state?.mapName || state.loading || state.syncing) return;
++      const mapKey = elevatorMapKey(state.mapName);
++      const checkedIds = new Set(Array.from(document.querySelectorAll("#elevRobotChecks .elev-bot-chk:checked"), box => box.value));
++      const storeId = document.getElementById("selElevStore")?.value || "";
++      const robots = (fleetData?.robots || []).filter(bot =>
++        (!storeId || bot.siteId === storeId)
++        && (!checkedIds.size || checkedIds.has(bot.id))
++        && (bot.status || "").toLowerCase() === "online"
++        && [...(bot.availableMaps || []), bot.assignedMap].some(name => elevatorMapKey(name) === mapKey));
++      if (robots.length !== 1) {
++        showToast("Chọn một robot đang online và có bản đồ này để lấy điểm.");
++        return;
++      }
++      state.values = readElevatorFloorPoints(row);
++      state.syncing = true;
++      renderElevatorFloorPoints(row, state);
++      const status = row.querySelector(".ef-points-status");
++      status.textContent = "Đang chờ robot gửi điểm…";
++      try {
++        const response = await fetch("/api/fleet/command", {
++          method: "POST",
++          headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({
++            commandType: "GET_ELEVATOR_MAP",
++            targetRobotId: robots[0].id,
++            parameter: state.mapName,
++            issuer: "WebDashboard"
++          })
++        });
++        const result = response.ok ? await response.json() : null;
++        if (!result?.deliveredViaWs) throw new Error("Robot chưa nhận được yêu cầu lấy điểm.");
++        setTimeout(() => {
++          if (!row.isConnected || elevatorFloorPointStates.get(row) !== state || !state.syncing) return;
++          state.syncing = false;
++          renderElevatorFloorPoints(row, state);
++          status.textContent = "Chưa nhận được bản đồ từ robot. Bấm lấy điểm để thử lại.";
++        }, 15000);
++      } catch {
++        if (!row.isConnected || elevatorFloorPointStates.get(row) !== state) return;
++        state.syncing = false;
++        renderElevatorFloorPoints(row, state);
++        status.textContent = "Robot chưa nhận được yêu cầu lấy điểm.";
++      }
++    }
++
++    function refreshElevatorFloorPointsFromRobot(data) {
++      const mapKey = elevatorMapKey(data?.mapName ?? data?.MapName);
++      if (!mapKey) return;
++      for (const row of document.querySelectorAll("#elevFloorRows .elev-floor-row")) {
++        const state = elevatorFloorPointStates.get(row);
++        if (state?.syncing && elevatorMapKey(state.mapName) === mapKey) {
++          const names = getElevatorMapPointNames(data, state.mapName);
++          if (!names?.size) continue;
++          state.values = readElevatorFloorPoints(row);
++          state.names = names;
++          state.syncing = false;
++          renderElevatorFloorPoints(row, state);
++        }
++      }
++    }
++
+     const elevatorFloorCodes = Array.from({ length: 23 }, (_, index) => String(index + 1));
+ 
+     function refreshElevatorFloorCodeOptions(box) {
+@@ -7755,8 +7895,8 @@
+       }
+       const floorLabel = m?.floorLabel || "Tầng " + (m?.floorId || floorId);
+       const mapName = m?.mapName || "";
+-      const outsidePt = m?.outsideWaitingPoint || "ChoThangMay";
+-      const insidePt = m?.insideCabinPoint || "TrongThangMay";
++      const outsidePt = m?.outsideWaitingPoint || "";
++      const insidePt = m?.insideCabinPoint || "";
+ 
+       const row = document.createElement("div");
+       row.className = "elev-floor-row";
+@@ -7771,16 +7911,24 @@
+           <button type="button" class="btn-tool ef-remove" style="padding:2px; color:#dc2626;" title="Xóa tầng">✕</button>
+         </div>
+         <select class="form-control ef-map" style="font-size:12px; padding:4px 6px;">${buildElevatorMapOptionsHtml(mapName)}</select>
+-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
+-          <input class="form-control ef-out" placeholder="ChoThangMay" title="Điểm chờ ngoài cửa" style="font-size:11px; padding:3px 6px;">
+-          <input class="form-control ef-in" placeholder="TrongThangMay" title="Điểm trong cabin" style="font-size:11px; padding:3px 6px;">
++        <div style="display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:5px;">
++          <label style="font-size:11.5px; margin:0; min-width:0;">Điểm chờ thang
++            <select class="form-control ef-out" style="width:100%; font-size:11.5px; padding:3px 6px;"></select>
++          </label>
++          <label style="font-size:11.5px; margin:0; min-width:0;">Điểm đợi trong thang
++            <select class="form-control ef-in" style="width:100%; font-size:11.5px; padding:3px 6px;"></select>
++          </label>
++        </div>
++        <div style="display:flex; align-items:center; flex-wrap:wrap; gap:5px;">
++          <button type="button" class="btn-tool ef-points-sync" style="font-size:11px; padding:2px 6px;">Lấy điểm từ robot</button>
++          <span class="ef-points-status" role="status" style="font-size:11px; color:#475569;"></span>
+         </div>
+       `;
+       const codeSelect = row.querySelector(".ef-id");
+       codeSelect.value = floorId;
+       row.querySelector(".ef-label").value = floorLabel;
+-      row.querySelector(".ef-out").value = outsidePt;
+-      row.querySelector(".ef-in").value = insidePt;
++      row.querySelector(".ef-map").addEventListener("change", () => loadElevatorFloorPoints(row));
++      row.querySelector(".ef-points-sync").addEventListener("click", () => syncElevatorFloorPoints(row));
+       codeSelect.addEventListener("change", () => refreshElevatorFloorCodeOptions(box));
+       row.querySelector(".ef-remove").addEventListener("click", () => {
+         row.remove();
+@@ -7788,6 +7936,7 @@
+       });
+       box.appendChild(row);
+       refreshElevatorFloorCodeOptions(box);
++      loadElevatorFloorPoints(row, [outsidePt, insidePt]);
+     }
+ 
+     function ensureDefaultElevatorFloorRows() {
+@@ -9070,13 +9219,26 @@
+         }
+         assigned.add(code);
+       }
+-      const floorMappings = floorRows.map(row => ({
+-        floorId: row.querySelector(".ef-id")?.value?.trim() || "",
+-        floorLabel: row.querySelector(".ef-label")?.value?.trim() || "",
+-        mapName: row.querySelector(".ef-map")?.value?.trim() || "",
+-        outsideWaitingPoint: row.querySelector(".ef-out")?.value?.trim() || "ChoThangMay",
+-        insideCabinPoint: row.querySelector(".ef-in")?.value?.trim() || "TrongThangMay"
+-      }));
++      const floorMappings = [];
++      for (const row of floorRows) {
++        const floorId = row.querySelector(".ef-id").value.trim();
++        const floorLabel = row.querySelector(".ef-label").value.trim();
++        const mapName = row.querySelector(".ef-map").value.trim();
++        const [outsideWaitingPoint, insideCabinPoint] = readElevatorFloorPoints(row);
++        const state = elevatorFloorPointStates.get(row);
++        if (mapName && (state?.loading || state?.syncing)) {
++          showToast("Đợi tải danh sách điểm của tầng " + floorId + " rồi lưu lại.");
++          return;
++        }
++        if (mapName && (!outsideWaitingPoint || !insideCabinPoint ||
++            elevatorMapKey(outsideWaitingPoint) === elevatorMapKey(insideCabinPoint) ||
++            (state?.names && (!state.names.has(elevatorMapKey(outsideWaitingPoint)) ||
++              !state.names.has(elevatorMapKey(insideCabinPoint)))))) {
++          showToast("Chọn hai điểm khác nhau của bản đồ tầng " + floorId + " trước khi lưu.");
++          return;
++        }
++        floorMappings.push({ floorId, floorLabel, mapName, outsideWaitingPoint, insideCabinPoint });
++      }
+       const floors = floorMappings.map(m => m.floorId);
+       const checkedBotIds = Array.from(document.querySelectorAll("#elevRobotChecks input.elev-bot-chk:checked")).map(c => c.value);
+ 
