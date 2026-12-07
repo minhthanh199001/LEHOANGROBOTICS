@@ -1,0 +1,39 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 599b4b7..563e399 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -1492,9 +1492,9 @@ public class MqttBrokerService
+ 
+         if (request.Floor != null && !cabin.Floors.Contains(request.Floor, StringComparer.Ordinal))
+             return "MANUAL_FLOOR_NOT_MAPPED";
+-        bool ready = request.Type == ManualFloorType && status.ManualFloorReady is bool manualReady
+-            ? manualReady : status.ControllerStatus == "READY";
+-        if (!ready || status.ManualFloorResult == "RUNNING")
++        bool ready = status.ManualFloorReady ?? (status.ControllerStatus == "READY");
++        if (!ready || status.ManualFloorResult == "RUNNING" ||
++            (request.Type == ManualFloorTimingType && status.ControllerStatus is not ("READY" or "NOT_READY")))
+             return "MANUAL_FLOOR_NOT_READY";
+         return null;
+     }
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index e307e2a..9bc7249 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8349,7 +8349,7 @@
+             <p class="b24m-call-request" role="status" hidden style="margin:6px 0 0;"></p>
+           </section>
+           <section class="b24m-call-timing" hidden style="border-top:1px solid #e2e8f0; margin-top:10px; padding-top:8px;">
+-            <p style="margin:0 0 4px; font-weight:700;">Chu kỳ chọn tầng Auto</p>
++            <p style="margin:0 0 4px; font-weight:700;">Chu kỳ chọn tầng thủ công và Auto</p>
+             <p class="b24m-call-timing-current" style="margin:0 0 6px;"></p>
+             <form class="b24m-call-timing-form" hidden novalidate>
+               <div style="display:flex; align-items:end; gap:8px; flex-wrap:wrap;">
+@@ -8846,7 +8846,7 @@
+         state, pending, enabled, permitted, running, capable, timingCapable,
+         canStart: available && idle && manualReady,
+         canCancel: available && running && !pending && b24mCommandIdPattern.test(state.manualFloorCommandId),
+-        canSaveTiming: timingCapable && idle && controllerReady
++        canSaveTiming: timingCapable && idle && manualReady && (controllerReady || state?.controllerStatus === "NOT_READY")
+       };
+     }
+ 
