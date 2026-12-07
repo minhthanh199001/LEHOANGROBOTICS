@@ -18,7 +18,6 @@ constexpr uint32_t kOffRetryMs = 250;
 constexpr uint32_t kRequestLeaseMs = 1000;
 constexpr uint32_t kBenchStartTimeoutMs = 150;
 constexpr uint32_t kBenchPulseMs = 1000;
-constexpr uint32_t kManualFloorPulseMs = 350;
 
 bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t interval) {
   // A caller can sample the clock just before another task updates a timestamp.
@@ -255,9 +254,9 @@ bool LiftPanel::manualFloorButtonReady() const {
   return manualFloorButtonReadyLocked();
 }
 
-bool LiftPanel::pressManualFloorButton(uint8_t floor) {
+bool LiftPanel::pressManualFloorButton(uint8_t floor, uint32_t onMs) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (!floor || floor >= kDoorOutput || !manualFloorButtonReadyLocked()) return false;
+  if (!floor || floor >= kDoorOutput || !onMs || !manualFloorButtonReadyLocked()) return false;
   const uint32_t now = millis();
   if (!writeOutputOn(floor)) {
     latchFault(now);
@@ -266,7 +265,7 @@ bool LiftPanel::pressManualFloorButton(uint8_t floor) {
   outputsOff_ = false;
   activeOutput_ = floor;
   pulseStartedAt_ = now;
-  pulseDuration_ = kManualFloorPulseMs;
+  pulseDuration_ = onMs;
   return true;
 }
 

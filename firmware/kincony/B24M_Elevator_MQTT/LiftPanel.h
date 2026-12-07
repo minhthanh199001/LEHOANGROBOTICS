@@ -41,7 +41,7 @@ class LiftPanel {
   bool allOutputsOff() const;
   bool manualFloorButtonsEnabled() const { return enableManualFloorButtons_; }
   bool manualFloorButtonReady() const;
-  bool pressManualFloorButton(uint8_t floor);
+  bool pressManualFloorButton(uint8_t floor, uint32_t onMs);
   bool startBenchPulse(uint8_t channel, uint32_t now);
   bool startBenchFloor(uint8_t floor, uint32_t now);
   void renewBenchFloor(uint32_t now);

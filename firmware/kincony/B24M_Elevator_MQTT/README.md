@@ -66,7 +66,7 @@ DI8 gửi trạng thái cảm biến cửa lên Fleet qua `doorInput8`. Khai bá
 
 ## Gọi tầng từ Fleet
 
-Với DO1–DO23 nối vào các tiếp điểm nút chọn tầng của tủ thang, cấu hình `kEnableManualFloorButtons = true` cung cấp thao tác gọi tầng tay qua Fleet. Mỗi lệnh hợp lệ nhấn một nút trong 350 ms, sau đó trả `PRESSED` khi đã nhả ngõ ra. Tủ thang tiếp nhận lệnh như thao tác nhấn nút trong cabin. Chế độ này dùng DI8 để báo cửa và RFID để báo vị trí, giữ DO24 tắt và giữ trạng thái `NOT_READY` cho chu trình robot. Fleet dùng trường `manualFloorReady` để hiển thị khả năng gọi tầng tay.
+Với DO1–DO23 nối vào các tiếp điểm nút chọn tầng của tủ thang, cấu hình `kEnableManualFloorButtons = true` cung cấp thao tác gọi tầng tay qua Fleet. Mỗi lệnh hợp lệ nhấn nút tầng theo thời gian ON/OFF đã lưu trên Fleet. B24M hoàn thành xung đang bật rồi trả `PRESSED` khi RFID xác nhận mã tầng đích. Chu kỳ cũng kết thúc khi hủy lệnh, hết thời hạn gọi hoặc mất kết nối. Tủ thang tiếp nhận lệnh như thao tác nhấn nút trong cabin. Chế độ này dùng DI8 để báo cửa và RFID để báo vị trí, giữ DO24 tắt và giữ trạng thái `NOT_READY` cho chu trình robot. Fleet dùng trường `manualFloorReady` để hiển thị khả năng gọi tầng tay.
 
 Trong trang **Thang Máy** của cabin đã ghép B24M, bấm nút tầng đã cấu hình trong mục **Gọi tầng**. B24M dùng mã tầng của cabin để chọn DO tương ứng. Khi cấu hình điều khiển tự động có đủ phản hồi từ tủ thang, thao tác gọi tầng qua Fleet dùng chu kỳ xung ON/OFF đã lưu. B24M nhả DO khi RFID xác nhận tới tầng và cabin đã dừng, khi người dùng bấm dừng yêu cầu, hoặc khi chu trình hết thời gian hay gặp lỗi. Fleet hiển thị kết quả B24M gửi về.
 

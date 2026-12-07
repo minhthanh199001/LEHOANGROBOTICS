@@ -517,7 +517,7 @@ void LiftController::handleManualFloor(const cJSON *data) {
   const LiftFeedback feedback = panel_.feedback();
   if (!manualFloorTarget_ || !manualFloorReady(feedback)) return;
   if (panel_.manualFloorButtonsEnabled()) {
-    if (panel_.pressManualFloorButton(manualFloorTarget_)) {
+    if (panel_.pressManualFloorButton(manualFloorTarget_, timing_->onMs())) {
       manualFloorStartedAt_ = now_;
       manualFloorResult_ = ManualFloorResult::Running;
     }
@@ -538,7 +538,9 @@ bool LiftController::manualFloorRunning() const {
 bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
   const uint32_t ackAt = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
   if (now_ - ackAt >= kManualFloorLeaseMs) return false;
-  if (panel_.manualFloorButtonsEnabled()) return persistenceOk_ && !transportFault_ && panel_.healthy();
+  if (panel_.manualFloorButtonsEnabled()) {
+    return timing_ && persistenceOk_ && !transportFault_ && panel_.healthy();
+  }
   return ready() &&
          feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
 }
@@ -557,8 +559,16 @@ void LiftController::serviceManualFloor() {
     return;
   }
   if (panel_.manualFloorButtonsEnabled()) {
-    if (!panel_.outputActive(manualFloorTarget_)) {
+    if (now_ - manualFloorStartedAt_ >= config_.arrivalTimeoutMs) {
+      stopManualFloor(ManualFloorResult::Timeout);
+      return;
+    }
+    if (panel_.outputActive(manualFloorTarget_)) return;
+    if (floorStable_ && rfidConfirmsFloor(manualFloorTarget_)) {
       stopManualFloor(panel_.allOutputsOff() ? ManualFloorResult::Pressed : ManualFloorResult::Aborted);
+    } else if (panel_.manualFloorButtonReady() &&
+               (!panel_.allOutputsOff() || !panel_.pressManualFloorButton(manualFloorTarget_, timing_->onMs()))) {
+      stopManualFloor(ManualFloorResult::Aborted);
     }
     return;
   }
