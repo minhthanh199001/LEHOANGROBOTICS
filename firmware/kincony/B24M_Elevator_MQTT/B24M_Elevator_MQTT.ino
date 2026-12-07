@@ -23,8 +23,11 @@ constexpr char kTimingWebPassword[] = "";
 // Order: stopped, door open, door closed, threshold clear, cabin clear, permit.
 constexpr LiftInputs kInputs{0, 0, 0, 0, 0, 0};
 constexpr bool kEnablePhysicalOutputs = false;
+constexpr bool kEnableManualFloorButtons = false;
 static_assert(!kEnablePhysicalOutputs || hasCompleteLiftInputMap(kInputs),
               "Assign six distinct DI channels (1-24, excluding DI8) before enabling elevator outputs.");
+static_assert(!(kEnablePhysicalOutputs && kEnableManualFloorButtons),
+              "Select either automatic elevator control or manual floor buttons.");
 constexpr uint32_t kArrivalTimeoutMs = 120000;
 constexpr uint32_t kBoardingTimeoutMs = 30000;
 
@@ -40,7 +43,7 @@ HWCDC usbConsole;
 
 const LiftConfig liftConfig{kModuleId, kStoreId, kElevatorId, kBrokerUri, kBrokerUser, kBrokerPassword,
                             kBrokerCaPem, kEnablePhysicalOutputs, kArrivalTimeoutMs, kBoardingTimeoutMs};
-LiftPanel panel(kInputs, kEnablePhysicalOutputs);
+LiftPanel panel(kInputs, kEnablePhysicalOutputs, false, kEnableManualFloorButtons);
 TimingWeb timingWeb(kTimingWebPassword);
 LiftController controller(liftConfig, panel, usbConsole, &timingWeb);
 RfidFrameParser rfid;
@@ -105,7 +108,8 @@ void setup() {
 
   SPI.begin(1, 41, 2);
   if (!ETH.begin(ETH_PHY_W5500, 1, 42, 43, 44, SPI)) usbConsole.println("ERR Ethernet W5500.");
-  if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
+  if (kEnableManualFloorButtons) usbConsole.println("Manual cabin floor buttons enabled (DO1-DO23).");
+  else if (!kEnablePhysicalOutputs) usbConsole.println("Telemetry mode; physical requests disabled.");
 }
 
 void loop() {

@@ -516,6 +516,13 @@ void LiftController::handleManualFloor(const cJSON *data) {
 
   const LiftFeedback feedback = panel_.feedback();
   if (!manualFloorTarget_ || !manualFloorReady(feedback)) return;
+  if (panel_.manualFloorButtonsEnabled()) {
+    if (panel_.pressManualFloorButton(manualFloorTarget_)) {
+      manualFloorStartedAt_ = now_;
+      manualFloorResult_ = ManualFloorResult::Running;
+    }
+    return;
+  }
   if (feedback.stopped && rfidConfirmsFloor(manualFloorTarget_)) {
     manualFloorResult_ = ManualFloorResult::Arrived;
   } else if (feedback.doorClosed) {
@@ -530,7 +537,9 @@ bool LiftController::manualFloorRunning() const {
 
 bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
   const uint32_t ackAt = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
-  return ready() && now_ - ackAt < kManualFloorLeaseMs &&
+  if (now_ - ackAt >= kManualFloorLeaseMs) return false;
+  if (panel_.manualFloorButtonsEnabled()) return persistenceOk_ && !transportFault_ && panel_.healthy();
+  return ready() &&
          feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
 }
 
@@ -545,6 +554,12 @@ void LiftController::serviceManualFloor() {
   const LiftFeedback feedback = panel_.feedback();
   if (!manualFloorReady(feedback) || hasUnfinishedTrip()) {
     stopManualFloor(ManualFloorResult::Aborted);
+    return;
+  }
+  if (panel_.manualFloorButtonsEnabled()) {
+    if (!panel_.outputActive(manualFloorTarget_)) {
+      stopManualFloor(panel_.allOutputsOff() ? ManualFloorResult::Pressed : ManualFloorResult::Aborted);
+    }
     return;
   }
   const bool inTargetZone = rfidConfirmsFloor(manualFloorTarget_);
@@ -1167,10 +1182,14 @@ void LiftController::reportState() {
   if (recovery) status = 4;
   else if (fault) status = 3;
   else if (ready()) status = trip || manualFloorRunning() ? 2 : 1;
+  const bool canCallFloor = manualFloorSubscribed_ && !manualFloorRunning() && !hasUnfinishedTrip() &&
+                            manualFloorReady(feedback) &&
+                            (!panel_.manualFloorButtonsEnabled() || panel_.manualFloorButtonReady());
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
                              (static_cast<uint8_t>(input8) << 12) |
                              (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
-                             (benchSubscribed_ << 18) | ((doorOutputKnown ? (doorOutputOn ? 2 : 1) : 0) << 19);
+                             (benchSubscribed_ << 18) | ((doorOutputKnown ? (doorOutputOn ? 2 : 1) : 0) << 19) |
+                             (static_cast<uint32_t>(canCallFloor) << 21);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
       now_ - lastStateAt_ < kStateIntervalMs) return;
 
@@ -1212,9 +1231,10 @@ void LiftController::reportState() {
     putOptional(data, "benchResult", benchResults[static_cast<uint8_t>(benchResult_)]);
   } else {
     static const char *const manualResults[] = {
-        nullptr, "RUNNING", "ARRIVED", "REJECTED", "CANCELED", "TIMEOUT", "ABORTED", "TIMING_SAVED"
+        nullptr, "RUNNING", "ARRIVED", "REJECTED", "CANCELED", "TIMEOUT", "ABORTED", "TIMING_SAVED", "PRESSED"
     };
     cJSON_AddBoolToObject(data, "manualFloorControl", manualFloorSubscribed_);
+    cJSON_AddBoolToObject(data, "manualFloorReady", canCallFloor);
     putOptional(data, "manualFloorCommandId", manualFloorCommandId_);
     putFloor(data, "manualFloorTarget", manualFloorTarget_);
     putOptional(data, "manualFloorResult", manualResults[static_cast<uint8_t>(manualFloorResult_)]);

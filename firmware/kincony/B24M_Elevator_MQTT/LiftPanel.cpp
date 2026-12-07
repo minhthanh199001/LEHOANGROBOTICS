@@ -18,6 +18,7 @@ constexpr uint32_t kOffRetryMs = 250;
 constexpr uint32_t kRequestLeaseMs = 1000;
 constexpr uint32_t kBenchStartTimeoutMs = 150;
 constexpr uint32_t kBenchPulseMs = 1000;
+constexpr uint32_t kManualFloorPulseMs = 350;
 
 bool elapsedAtLeast(uint32_t now, uint32_t since, uint32_t interval) {
   // A caller can sample the clock just before another task updates a timestamp.
@@ -53,10 +54,12 @@ bool writeOutputOn(uint8_t output) {
 }
 }  // namespace
 
-LiftPanel::LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests)
+LiftPanel::LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests,
+                     bool enableManualFloorButtons)
     : pins_(pins),
       enablePhysicalOutputs_(enablePhysicalOutputs && !enableBenchTests),
-      enableBenchTests_(enableBenchTests && !enablePhysicalOutputs) {
+      enableBenchTests_(enableBenchTests && !enablePhysicalOutputs),
+      enableManualFloorButtons_(enableManualFloorButtons && !enablePhysicalOutputs && !enableBenchTests) {
   feedback_.configured = hasCompleteLiftInputMap(pins_);
 }
 
@@ -163,9 +166,10 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
 
   const bool benchOneShot = enableBenchTests_ && !benchRepeat_;
   const bool timingValid = onMs != 0 && offMs != 0;
-  const uint8_t desiredOutput = enableBenchTests_ ? benchOutput_ : requestedOutput_;
+  const uint8_t requested = enableBenchTests_ ? benchOutput_ : requestedOutput_;
+  const uint8_t desiredOutput = enableManualFloorButtons_ ? activeOutput_ : requested;
   const bool timedOutput = benchOneShot || activeOutput_ != kDoorOutput;
-  const bool pulseFinished = timedOutput && ((!benchOneShot && !timingValid) ||
+  const bool pulseFinished = timedOutput && ((!benchOneShot && !enableManualFloorButtons_ && !timingValid) ||
                                              elapsedAtLeast(now, pulseStartedAt_, pulseDuration_));
   if (activeOutput_ && (activeOutput_ != desiredOutput || pulseFinished)) {
     if (benchOneShot) benchOutput_ = 0;
@@ -183,6 +187,8 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
   }
 
   if (waitingOff_ && elapsedAtLeast(now, offStartedAt_, offMs)) waitingOff_ = false;
+  // Native button presses start only through pressManualFloorButton().
+  if (enableManualFloorButtons_) return;
   if (enableBenchTests_) {
     if (!benchOutput_) return;
     if (benchOneShot && !activeOutput_ && elapsedAtLeast(now, benchRequestedAt_, kBenchStartTimeoutMs)) {
@@ -208,7 +214,7 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
 
 void LiftPanel::request(uint8_t floor, bool holdDoor, FloorRequest source) {
   const std::lock_guard<std::mutex> lock(mutex_);
-  if (faultLatched_ || enableBenchTests_) return;
+  if (faultLatched_ || enableBenchTests_ || enableManualFloorButtons_) return;
   const uint32_t now = millis();
   if ((!floor && !holdDoor) || floor >= kDoorOutput || (holdDoor && (floor || source == FloorRequest::Manual))) {
     releaseLocked(now);
@@ -238,6 +244,30 @@ bool LiftPanel::allOutputsOff() const {
   // The shared expander's low byte is DI17–24; only its high byte commands outputs.
   return readPorts(kSharedAddress, shared) && (shared & 0xFF00u) == 0xFF00u &&
          readPorts(kOutputAddress, outputs) && outputs == kAllHigh;
+}
+
+bool LiftPanel::manualFloorButtonReadyLocked() const {
+  return enableManualFloorButtons_ && hasFreshInputsLocked() && outputsOff_ && !activeOutput_ && !waitingOff_;
+}
+
+bool LiftPanel::manualFloorButtonReady() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return manualFloorButtonReadyLocked();
+}
+
+bool LiftPanel::pressManualFloorButton(uint8_t floor) {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  if (!floor || floor >= kDoorOutput || !manualFloorButtonReadyLocked()) return false;
+  const uint32_t now = millis();
+  if (!writeOutputOn(floor)) {
+    latchFault(now);
+    return false;
+  }
+  outputsOff_ = false;
+  activeOutput_ = floor;
+  pulseStartedAt_ = now;
+  pulseDuration_ = kManualFloorPulseMs;
+  return true;
 }
 
 void LiftPanel::releaseLocked(uint32_t now) {

@@ -120,7 +120,9 @@ class LiftController {
   static constexpr uint32_t kRfidStableMs = 2000;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
   enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled, TimingSaved };
-  enum class ManualFloorResult : uint8_t { None, Running, Arrived, Rejected, Canceled, Timeout, Aborted, TimingSaved };
+  enum class ManualFloorResult : uint8_t {
+    None, Running, Arrived, Rejected, Canceled, Timeout, Aborted, TimingSaved, Pressed
+  };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;

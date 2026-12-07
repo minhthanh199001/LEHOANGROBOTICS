@@ -32,12 +32,16 @@ class LiftPanel {
  public:
   enum class FloorRequest : uint8_t { RobotTrip, Manual };
 
-  LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests = false);
+  LiftPanel(LiftInputs pins, bool enablePhysicalOutputs, bool enableBenchTests = false,
+            bool enableManualFloorButtons = false);
   bool begin();
   void tick(uint32_t now, uint32_t onMs, uint32_t offMs);
   void request(uint8_t floor, bool holdDoor, FloorRequest source = FloorRequest::RobotTrip);
   void release();
   bool allOutputsOff() const;
+  bool manualFloorButtonsEnabled() const { return enableManualFloorButtons_; }
+  bool manualFloorButtonReady() const;
+  bool pressManualFloorButton(uint8_t floor);
   bool startBenchPulse(uint8_t channel, uint32_t now);
   bool startBenchFloor(uint8_t floor, uint32_t now);
   void renewBenchFloor(uint32_t now);
@@ -53,6 +57,7 @@ class LiftPanel {
  private:
   bool sampleFeedback();
   bool hasFreshInputsLocked() const;
+  bool manualFloorButtonReadyLocked() const;
   void releaseLocked(uint32_t now);
   bool writeAllOff(uint32_t now);
   void endPulse(uint32_t now);
@@ -63,6 +68,7 @@ class LiftPanel {
   const LiftInputs pins_;
   const bool enablePhysicalOutputs_;
   const bool enableBenchTests_;
+  const bool enableManualFloorButtons_;
   mutable std::mutex mutex_;
   LiftFeedback feedback_{};
   Input8State input8_ = Input8State::Unknown;
