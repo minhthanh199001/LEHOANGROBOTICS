@@ -1153,7 +1153,12 @@ void LiftController::reportState() {
   const Input8State input8 = panel_.input8();
   bool doorOutputOn = false;
   const bool doorOutputKnown = panel_.readDoorOutput(doorOutputOn);
-  const uint8_t door = feedbackKnown && feedback.doorOpen ? 1 : feedbackKnown && feedback.doorClosed ? 2 : 0;
+  uint8_t door = 0;
+  if (feedbackKnown) {
+    door = feedback.doorOpen ? 1 : feedback.doorClosed ? 2 : 0;
+  } else if (!config_.outputsEnabled && !feedback.configured) {
+    door = input8 == Input8State::On ? 1 : input8 == Input8State::Off ? 2 : 0;
+  }
   const uint8_t stopped = feedbackKnown ? (feedback.stopped ? 1 : 2) : 0;
   const Trip *trip = activeTrip();
   const bool recovery = trip && trip->stage == Stage::Recovery;
