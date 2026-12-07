@@ -1,0 +1,245 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index e89e331..2a3af52 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -86,11 +86,16 @@ public class MqttBrokerService
+         string? RobotStatus = null, string? Phase = null, string? Stage = null, string? Result = null, string? Code = null,
+         string? CurrentFloor = null, bool? DoorInput8 = null, bool? DoorOutput24 = null);
+     private sealed record B24mMonitorRobot(string RobotId, string? PickupFloor, string? RequestedFloor, string? RobotStatus,
+-        string? AcceptedFloor, string? ActiveFloor, string? Phase, string? Stage, DateTimeOffset UpdatedAt);
++        string? AcceptedFloor, string? ActiveFloor, string? Phase, string? Stage, DateTimeOffset UpdatedAt,
++        string? CallResult = null, string? CallRejectCode = null, DateTimeOffset? CallAt = null,
++        DateTimeOffset? RobotStatusAt = null);
++    private sealed record B24mMonitorCall(string MessageId, string RequestId, string RobotSessionId,
++        string PickupFloor, string DestinationFloor);
++    private sealed record B24mMonitorEnvelope(string MessageId, string RobotSessionId, string? RequestId, string? ReplyTo);
+     private sealed record B24mRobotSync(DateTimeOffset Timestamp, DateTimeOffset ReceivedAt,
+         string? PickupFloor, string? DestinationFloor);
+     private sealed record B24mRobotLink(string RobotId, DateTimeOffset LastSyncAt,
+-        string? WaitingPickupFloor, string? WaitingDestinationFloor);
++        string? WaitingPickupFloor, string? WaitingDestinationFloor, DateTimeOffset? WaitingAt);
+     private sealed record B24mMqttMonitor(bool Online, string? CurrentFloor, bool? DoorInput8, bool? DoorOutput24,
+         DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events, B24mRobotLink[] RobotLinks,
+         RobotMissionProgress[] RobotMissions);
+@@ -109,6 +114,7 @@ public class MqttBrokerService
+         public B24mMonitorRobot View = view;
+         public DateTimeOffset LastUpAt;
+         public DateTimeOffset LastDownAt;
++        public B24mMonitorCall? Call;
+         public string? TripId;
+         public uint TripRev;
+     }
+@@ -440,7 +446,7 @@ public class MqttBrokerService
+             if (session.IsB24m && subKind == "state" && !UpdateB24mStatus(segment, session))
+                 args.ProcessPublish = false;
+             else if ((subKind == "up" && session.Role == "robot") || (subKind == "down" && session.IsB24m))
+-                ObserveB24mRobotTraffic(segment, session, storeId, elevatorId, subKind, robotId,
++                ObserveB24mRobotTraffic(segment, session, topic, storeId, elevatorId, subKind, robotId,
+                     args.ApplicationMessage.QualityOfServiceLevel == MqttQualityOfServiceLevel.AtLeastOnce);
+         };
+ 
+@@ -1047,7 +1053,7 @@ public class MqttBrokerService
+         session.RobotSync.AddOrUpdate(cabin, update, (_, previous) => ts > previous.Timestamp ? update : previous);
+     }
+ 
+-    private void ObserveB24mRobotTraffic(ArraySegment<byte> payload, MqttClientSessionInfo sender,
++    private void ObserveB24mRobotTraffic(ArraySegment<byte> payload, MqttClientSessionInfo sender, string topic,
+         string storeId, string elevatorId, string direction, string robotId, bool qos1)
+     {
+         if (payload.Array == null || payload.Count is < 1 or > 2047) return;
+@@ -1060,7 +1066,8 @@ public class MqttBrokerService
+                 return;
+             var now = DateTimeOffset.UtcNow;
+             var id = ReadString(root, "msgId");
+-            if (id == null || !IsCanonicalUuid(id) || !IsCanonicalUuid(ReadString(root, "robotSessionId")) ||
++            var robotSessionId = ReadString(root, "robotSessionId");
++            if (id == null || !IsCanonicalUuid(id) || !IsCanonicalUuid(robotSessionId) ||
+                 !DateTimeOffset.TryParseExact(ReadString(root, "ts"), s_utcFormats, CultureInfo.InvariantCulture,
+                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var ts) || !IsFresh(ts, now, 10))
+                 return;
+@@ -1088,7 +1095,17 @@ public class MqttBrokerService
+                     !_sessions.TryGetValue(session.ClientId, out var current) || !ReferenceEquals(current, session) ||
+                     !RememberB24mMonitorEvent(session, id, entry))
+                     return;
+-                UpdateB24mMonitorRobot(session, robotId, entry, tripId, tripRev);
++                // UI correlation is stricter than the historical observer. This check does not affect delivery.
++                bool canonical = qos1 && storeId == cabin.StoreId && elevatorId == cabin.ElevatorId &&
++                    s_mqttId.IsMatch(robotId) &&
++                    topic == $"lh/elevator/v1/stores/{storeId}/elevators/{elevatorId}/robots/{robotId}/{direction}";
++                bool authenticated = direction == "down" || (sender.RobotId == robotId &&
++                    _sessions.TryGetValue(sender.ClientId, out var robotSender) && ReferenceEquals(robotSender, sender));
++                B24mMonitorEnvelope? envelope = canonical && authenticated
++                    ? new B24mMonitorEnvelope(id, robotSessionId!,
++                        ReadString(tripId != null ? root.GetProperty("trip") : root, "requestId"), ReadString(root, "replyTo"))
++                    : null;
++                UpdateB24mMonitorRobot(session, robotId, entry, tripId, tripRev, envelope);
+             }
+         }
+         catch (JsonException)
+@@ -1098,7 +1115,7 @@ public class MqttBrokerService
+     }
+ 
+     private static void UpdateB24mMonitorRobot(MqttClientSessionInfo session, string robotId,
+-        B24mMonitorEvent entry, string? tripId, uint tripRev)
++        B24mMonitorEvent entry, string? tripId, uint tripRev, B24mMonitorEnvelope? envelope)
+     {
+         var ts = entry.Ts;
+         if (!session.MonitorRobots.TryGetValue(robotId, out var progress))
+@@ -1108,26 +1125,64 @@ public class MqttBrokerService
+             progress = new B24mMonitorProgress(new B24mMonitorRobot(robotId, null, null, null, null, null, null, null, ts));
+             session.MonitorRobots[robotId] = progress;
+         }
++
+         var view = progress.View;
+         var updated = ts > view.UpdatedAt ? ts : view.UpdatedAt;
+-        if (entry.Direction == "up" && ts >= progress.LastUpAt)
++        if (entry.Direction == "up")
+         {
++            if (ts < progress.LastUpAt) return;
++            if (entry.Type == "CALL")
++            {
++                if (envelope?.RequestId == null || progress.Call?.MessageId == envelope.MessageId) return;
++                progress.Call = new B24mMonitorCall(envelope.MessageId, envelope.RequestId, envelope.RobotSessionId,
++                    entry.PickupFloor!, entry.RequestedFloor!);
++                progress.TripId = null;
++                progress.TripRev = 0;
++                progress.LastDownAt = default;
++                view = view with { CallAt = ts, CallResult = null, CallRejectCode = null,
++                    AcceptedFloor = null, ActiveFloor = null, Phase = null, Stage = null };
++                updated = ts;
++            }
++            else if (progress.Call is { } activeCall && envelope?.RequestId != activeCall.RequestId)
++            {
++                return;
++            }
++
+             progress.LastUpAt = ts;
+             progress.View = view with { PickupFloor = entry.PickupFloor ?? view.PickupFloor,
+                 RequestedFloor = entry.RequestedFloor ?? view.RequestedFloor, RobotStatus = entry.RobotStatus,
+-                UpdatedAt = updated };
++                RobotStatusAt = ts, UpdatedAt = updated };
++            return;
+         }
+-        else if (tripId != null && entry.Result != "REJECTED" &&
+-            (tripId == progress.TripId ? tripRev > progress.TripRev : ts >= progress.LastDownAt))
++
++        if (progress.Call is { } call)
+         {
+-            progress.TripId = tripId;
+-            progress.TripRev = tripRev;
+-            progress.LastDownAt = ts > progress.LastDownAt ? ts : progress.LastDownAt;
+-            bool executing = entry.Stage is "CALLING" or "ARRIVED" or "DOOR_OPENED" or "ENTERING" or
+-                "ENTERED" or "EXITING" or "EXITED";
+-            progress.View = view with { AcceptedFloor = entry.RequestedFloor, ActiveFloor = executing ? entry.TargetFloor : null,
+-                Phase = entry.Phase, Stage = entry.Stage, UpdatedAt = updated };
++            bool matchingTrip = tripId != null && envelope?.RequestId == call.RequestId &&
++                entry.PickupFloor == call.PickupFloor && entry.RequestedFloor == call.DestinationFloor;
++            bool matchingReply = entry.Type == "ACK" && envelope is { } response &&
++                response.ReplyTo == call.MessageId && response.RobotSessionId == call.RobotSessionId;
++            if (view.CallResult == null && matchingReply && entry.Result == "REJECTED")
++            {
++                progress.View = view with { CallResult = entry.Result, CallRejectCode = entry.Code,
++                    AcceptedFloor = null, ActiveFloor = null, Phase = null, Stage = null, UpdatedAt = updated };
++                return;
++            }
++            if (view.CallResult == "REJECTED" || !matchingTrip ||
++                (entry.Type == "ACK" && !matchingReply && progress.TripId != tripId)) return;
++            if (view.CallResult == null && matchingReply && entry.Result == "OK")
++                progress.View = view = view with { CallResult = entry.Result, UpdatedAt = updated };
+         }
++
++        if (tripId == null || entry.Result == "REJECTED" ||
++            (tripId == progress.TripId ? tripRev <= progress.TripRev : ts < progress.LastDownAt)) return;
++
++        progress.TripId = tripId;
++        progress.TripRev = tripRev;
++        progress.LastDownAt = ts > progress.LastDownAt ? ts : progress.LastDownAt;
++        bool executing = entry.Stage is "CALLING" or "ARRIVED" or "DOOR_OPENED" or "ENTERING" or
++            "ENTERED" or "EXITING" or "EXITED";
++        progress.View = view with { AcceptedFloor = entry.RequestedFloor, ActiveFloor = executing ? entry.TargetFloor : null,
++            Phase = entry.Phase, Stage = entry.Stage, UpdatedAt = updated };
+     }
+ 
+     public object? GetB24mMqttMonitor(string storeId, string elevatorId)
+@@ -1172,7 +1227,7 @@ public class MqttBrokerService
+             var sync = item.Value;
+             bool fresh = IsFresh(sync.Timestamp, now, 12);
+             return new B24mRobotLink(item.Key, sync.ReceivedAt, fresh ? sync.PickupFloor : null,
+-                fresh ? sync.DestinationFloor : null);
++                fresh ? sync.DestinationFloor : null, fresh && sync.PickupFloor != null ? sync.Timestamp : null);
+         }).ToArray();
+     }
+ 
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 1b87ce3..c98ae22 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8596,6 +8596,22 @@
+       return value === "QUEUED" ? "Đợi lượt kế tiếp" : b24mMonitorValue(value, "");
+     }
+ 
++    const b24mCallRejectReasons = new Map([
++      ["NOT_READY", "B24M chưa sẵn sàng"],
++      ["NOT_SYNCED", "Chưa đồng bộ phiên với B24M"],
++      ["NOT_BOUND", "Robot chưa được ghép với cabin"],
++      ["INVALID_FLOOR", "Mã tầng không hợp lệ"],
++      ["ROBOT_BUSY", "Robot đang có lượt khác"],
++      ["EXPIRED", "Lệnh gọi đã hết hạn"],
++      ["UNSAFE", "Chưa đủ điều kiện để thực hiện"]
++    ]);
++
++    function b24mMonitorCallReason(code) {
++      if (!code) return "-";
++      const reason = b24mCallRejectReasons.get(code);
++      return reason ? reason + " (" + code + ")" : code;
++    }
++
+     function b24mMonitorRow(title, details, stamp) {
+       const row = document.createElement("div");
+       row.style.cssText = "border-top:1px solid #e2e8f0;padding:5px 0;overflow-wrap:anywhere";
+@@ -8691,12 +8707,25 @@
+       const rows = (bindings.length ? bindings : [null]).map(binding => {
+         const robot = observed.get(binding?.robotId);
+         const link = robotLinks.get(binding?.robotId);
+-        const mission = robotMissions.get(binding?.robotId);
++        const latestMission = robotMissions.get(binding?.robotId);
+         const activeTrip = robot?.stage && !["COMPLETED", "SKIPPED", "FAILED"].includes(robot.stage);
+-        const waitingAtLobby = !activeTrip && link?.waitingPickupFloor && link?.waitingDestinationFloor;
++        const waitingAt = Date.parse(link?.waitingAt);
++        const callAt = Date.parse(robot?.callAt);
++        const robotStatusAt = Date.parse(robot?.robotStatusAt ?? robot?.callAt);
++        const missionAt = Date.parse(latestMission?.timestamp);
++        const waitingAtLobby = link?.waitingPickupFloor && link?.waitingDestinationFloor &&
++          (Number.isFinite(waitingAt) && Number.isFinite(callAt) ? waitingAt > callAt : !activeTrip);
+         const controller = waitingAtLobby ? null : robot;
++        const callRejected = controller?.callResult === "REJECTED";
++        const callReply = callRejected ? "Đã từ chối" : controller?.callResult === "OK" ? "Đã chấp nhận" : "-";
++        const missionStopped = latestMission?.phase === "STOPPED" && Number.isFinite(missionAt) &&
++          !(robotStatusAt > missionAt) && !(waitingAtLobby && waitingAt > missionAt);
++        const mission = latestMission?.phase === "STOPPED" && !missionStopped ? null : latestMission;
++        const robotStatus = missionStopped ? "Đã dừng" : waitingAtLobby ? "Đang đợi thang"
++          : b24mMonitorRobotStatus(robot?.robotStatus, "-");
+         const useMissionFloors = mission &&
+-          !(activeTrip && Date.parse(robot.updatedAt) >= Date.parse(mission.timestamp));
++          !(waitingAtLobby && waitingAt > missionAt) && !(callAt > missionAt) &&
++          !(activeTrip && Date.parse(robot.updatedAt) >= missionAt);
+         const pickupFloor = useMissionFloors ? mission.pickupFloor : waitingAtLobby ? link.waitingPickupFloor : robot?.pickupFloor;
+         const destinationFloor = useMissionFloors ? mission.destinationFloor : waitingAtLobby ? link.waitingDestinationFloor : robot?.requestedFloor;
+         const summary = document.createElement("section");
+@@ -8712,11 +8741,13 @@
+           b24mMonitorFieldGroup("Robot → B24M", [
+             ["Tầng đón", floor(pickupFloor)],
+             ["Tầng đích yêu cầu", floor(destinationFloor)],
+-            ["Trạng thái robot", waitingAtLobby ? "Đang đợi thang" : b24mMonitorRobotStatus(robot?.robotStatus, "-")]
++            ["Trạng thái robot", robotStatus]
+           ]),
+           b24mMonitorFieldGroup("B24M → Robot", [
+-            ["Tầng đích đã nhận", floor(controller?.acceptedFloor)],
+-            ["Tầng đang thực thi", floor(controller?.activeFloor)],
++            ["Phản hồi lệnh gọi", callReply],
++            ["Lý do từ chối", b24mMonitorCallReason(callRejected ? controller.callRejectCode : null)],
++            ["Tầng đích đã nhận", floor(callRejected ? null : controller?.acceptedFloor)],
++            ["Tầng đang thực thi", floor(callRejected ? null : controller?.activeFloor)],
+             ["Pha", b24mMonitorValue(controller?.phase, "-")],
+             ["Trạng thái lượt", b24mMonitorStage(controller?.stage) || "-"]
+           ]),

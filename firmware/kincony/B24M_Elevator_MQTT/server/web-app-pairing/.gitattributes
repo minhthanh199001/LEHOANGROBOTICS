@@ -30,3 +30,5 @@ CAP_NHAT_GOI_TANG_B24M.cmd text eol=crlf
 b24m-di8-display.patch -text
 CAP_NHAT_HIEN_THI_DI8_B24M.cmd text eol=crlf
 b24m-di8-door-state.patch -text
+b24m-call-reply.patch -text
+CAP_NHAT_PHAN_HOI_GOI_THANG_B24M.cmd text eol=crlf
