@@ -517,10 +517,7 @@ void LiftController::handleManualFloor(const cJSON *data) {
   const LiftFeedback feedback = panel_.feedback();
   if (!manualFloorTarget_ || !manualFloorReady(feedback)) return;
   if (panel_.manualFloorButtonsEnabled()) {
-    if (panel_.pressManualFloorButton(manualFloorTarget_, timing_->onMs())) {
-      manualFloorStartedAt_ = now_;
-      manualFloorResult_ = ManualFloorResult::Running;
-    }
+    startNativeFloorCall(commandId, manualFloorTarget_);
     return;
   }
   if (feedback.stopped && rfidConfirmsFloor(manualFloorTarget_)) {
@@ -529,6 +526,15 @@ void LiftController::handleManualFloor(const cJSON *data) {
     manualFloorStartedAt_ = now_;
     manualFloorResult_ = ManualFloorResult::Running;
   }
+}
+
+void LiftController::startNativeFloorCall(const char *commandId, uint8_t floor) {
+  copy(manualFloorCommandId_, commandId);
+  manualFloorTarget_ = floor;
+  manualFloorStartedAt_ = now_;
+  manualFloorResult_ = panel_.pressManualFloorButton(floor, timing_->onMs())
+                           ? ManualFloorResult::Running : ManualFloorResult::Rejected;
+  lastStateSignature_ = UINT32_MAX;
 }
 
 bool LiftController::manualFloorRunning() const {
@@ -662,6 +668,15 @@ void LiftController::applyBinding(const cJSON *data) {
     bool kept = false;
     for (size_t i = 0; i < count; ++i) kept |= same(old.id, updated[i].id);
     if (kept) continue;
+    if (manualFloorRunning()) {
+      for (const AckRecord &record : journal_.acks) {
+        if (record.result == Result::PickupOnly && same(record.robotId, old.id) &&
+            same(record.msgId, manualFloorCommandId_)) {
+          stopManualFloor(ManualFloorResult::Aborted);
+          break;
+        }
+      }
+    }
     for (Trip &trip : journal_.trips) {
       if (trip.stage == Stage::Unused || finished(trip.stage) || !same(trip.robotId, old.id)) continue;
       if (trip.stage == Stage::Queued) changeStage(trip, Stage::Skipped, Reason::BindingRevoked);
@@ -806,6 +821,8 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
 
   const char *requestId = string(data, "requestId");
   Trip *trip = nullptr;
+  Trip pickupRequest{};
+  bool startPickup = false;
   bool changed = false;
   Result result = Result::BadPayload;
   if (sync) {
@@ -857,13 +874,29 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
     const uint8_t pickup = floorNumber(data, "pickupFloor");
     const uint8_t destination = floorNumber(data, "destinationFloor");
     Trip *previous = findTrip(robot.id, requestId);
+    const AckRecord *previousPickup = findPickupRequest(robot.id, requestId, utc);
     if (!pickup || !destination || pickup == destination) {
       result = Result::InvalidFloor;
     } else if (previous) {
       result = (previous->pickup == pickup && previous->destination == destination) ? Result::Ok : Result::IdConflict;
       if (result == Result::Ok) trip = previous;
+    } else if (previousPickup) {
+      pickupRequest = previousPickup->snapshot;
+      result = pickupRequest.pickup == pickup && pickupRequest.destination == destination
+                   ? Result::PickupOnly : Result::IdConflict;
     } else if (manualFloorRunning()) {
       result = Result::RobotBusy;
+    } else if (panel_.manualFloorButtonsEnabled()) {
+      if (hasUnfinishedTrip() || !manualFloorReady(panel_.feedback()) ||
+          !panel_.manualFloorButtonReady() || !panel_.allOutputsOff()) {
+        result = Result::NotReady;
+      } else {
+        copy(pickupRequest.requestId, requestId);
+        pickupRequest.pickup = pickup;
+        pickupRequest.destination = destination;
+        result = Result::PickupOnly;
+        startPickup = true;
+      }
     } else if (!ready()) {
       result = Result::NotReady;
     } else {
@@ -901,10 +934,25 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
       if (result == Result::Ok) trip = matched;
     }
   }
-  durableAck(*newRecord, reply, msgId, digest, result, trip, changed);
+  // Pickup-only requests have a journal entry for deduplication, but no trip or boarding grant.
+  const Trip *snapshot = result == Result::PickupOnly ? &pickupRequest : trip;
+  if (durableAck(*newRecord, reply, msgId, digest, result, snapshot, changed) && startPickup) {
+    startNativeFloorCall(msgId, pickupRequest.pickup);
+  }
 }
 
-void LiftController::durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
+const LiftController::AckRecord *LiftController::findPickupRequest(const char *robotId, const char *requestId,
+                                                                   int64_t utc) const {
+  for (const AckRecord &record : journal_.acks) {
+    if (record.msgId[0] && record.result == Result::PickupOnly && utc - record.acceptedAt < kHistoryMs &&
+        same(record.robotId, robotId) && same(record.snapshot.requestId, requestId)) {
+      return &record;
+    }
+  }
+  return nullptr;
+}
+
+bool LiftController::durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
                                 Result result, const Trip *trip, bool changed) {
   record = {};
   copy(record.msgId, msgId);
@@ -916,11 +964,13 @@ void LiftController::durableAck(AckRecord &record, const Robot &robot, const cha
   record.acceptedAt = utcMs();
   if (trip) record.snapshot = *trip;
   if (persist()) {
-    sendAck(robot, msgId, result, trip, &record);
-    if (changed && trip) reportTrip(*trip);
-  } else {
-    sendAck(robot, msgId, Result::NotReady);
+    const Trip *active = trip && trip->stage != Stage::Unused ? trip : nullptr;
+    sendAck(robot, msgId, result, active, &record);
+    if (changed && active) reportTrip(*active);
+    return true;
   }
+  sendAck(robot, msgId, Result::NotReady);
+  return false;
 }
 
 LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &trip, const Robot &robot, bool &changed) {
@@ -974,7 +1024,7 @@ LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &tri
 void LiftController::sendAck(const Robot &robot, const char *replyTo, Result result, const Trip *trip, const AckRecord *saved) {
   static const char *const codes[] = {
     nullptr, "BAD_PAYLOAD", "UNSUPPORTED_VERSION", "EXPIRED", "NOT_BOUND", "NOT_SYNCED", "INVALID_FLOOR", "NOT_READY",
-    "ROBOT_BUSY", "UNKNOWN_TRIP", "OUT_OF_ORDER", "GRANT_EXPIRED", "UNSAFE", "ID_CONFLICT"
+    "ROBOT_BUSY", "UNKNOWN_TRIP", "OUT_OF_ORDER", "GRANT_EXPIRED", "UNSAFE", "ID_CONFLICT", "PICKUP_ONLY"
   };
   cJSON *data = message("ACK", robot.id, robot.session);
   if (!data) return;

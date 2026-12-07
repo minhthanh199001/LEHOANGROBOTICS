@@ -59,7 +59,7 @@ class LiftController {
   };
   enum class Result : uint8_t {
     Ok, BadPayload, UnsupportedVersion, Expired, NotBound, NotSynced, InvalidFloor, NotReady,
-    RobotBusy, UnknownTrip, OutOfOrder, GrantExpired, Unsafe, IdConflict
+    RobotBusy, UnknownTrip, OutOfOrder, GrantExpired, Unsafe, IdConflict, PickupOnly
   };
 
   struct Trip {
@@ -205,6 +205,7 @@ class LiftController {
   void handleBenchPulse(const cJSON *data);
   void subscribeManualFloor();
   void handleManualFloor(const cJSON *data);
+  void startNativeFloorCall(const char *commandId, uint8_t floor);
   void serviceManualFloor();
   void stopManualFloor(ManualFloorResult result);
   bool manualFloorRunning() const;
@@ -220,8 +221,9 @@ class LiftController {
   void sendAck(const Robot &robot, const char *replyTo, Result result, const Trip *trip = nullptr,
                const AckRecord *saved = nullptr);
   void handleRobot(Robot &robot, const cJSON *data, const char *payload);
-  void durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
+  bool durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
                   Result result, const Trip *trip, bool changed);
+  const AckRecord *findPickupRequest(const char *robotId, const char *requestId, int64_t utc) const;
   Result handleStatus(const cJSON *data, Trip &trip, const Robot &robot, bool &changed);
   void serviceTrips();
   void setStage(Trip &trip, Stage stage, Reason reason = Reason::None);

@@ -72,6 +72,8 @@ Trong trang **Thang Máy** của cabin đã ghép B24M, bấm nút tầng đã c
 
 ## Chu trình đón và trả
 
+Trong cấu hình chỉ gọi nút tầng, B24M dùng mã tầng đón của bản tin `CALL` mới với trạng thái `WAITING` từ robot đã ghép. Lucki gửi bản tin này sau khi xác nhận vị trí tại điểm chờ. B24M bắt đầu chu kỳ gọi tầng đón và trả `PICKUP_ONLY` cho cùng mã lệnh. Mã này cho biết đã ghi nhận yêu cầu nhấn nút tầng đón. Lượt qua cửa và tầng trả chỉ thực hiện trong chế độ điều khiển tự động. Bản tin trùng cùng yêu cầu giữ nguyên kết quả và không bắt đầu thêm chu kỳ.
+
 - `SYNC` xác lập phiên robot. `CALL` khai báo tầng đón và tầng trả ngay từ đầu theo rule, với tầng dưới dạng chuỗi `"1"`–`"23"`. `PING` mới là điều kiện cấp lượt FIFO. Mỗi cabin phục vụ một lượt tại một thời điểm.
 - Chỉ cần lắp thẻ RFID ở các tầng phục vụ robot. Mã DEC của mỗi thẻ trùng với mã tầng đã lưu trên Fleet. Khi cabin đi giữa tầng hoặc dừng ở tầng không có thẻ, B24M tiếp tục chờ tầng đích trong thời hạn gọi. Xung chọn tầng tuân theo chu kỳ đã cài và điều kiện cho phép của tủ thang.
 - B24M ngừng phát xung DO chọn tầng khi RFID xác nhận đúng tầng. Sau khi RFID phản hồi cùng mã tầng đích trong hơn 2 giây và tủ thang xác nhận cabin đã dừng, B24M yêu cầu giữ cửa qua DO24. Khoảng OFF đã cài áp dụng cho xung chọn tầng. B24M chờ cửa mở hoàn toàn và vùng ngưỡng trống để cấp `grantId`. Sau `ENTERING` và `ENTERED` đúng lượt, B24M nhả DO24 và yêu cầu tầng trả khi xác nhận robot đã vào cabin và ngưỡng thông thoáng. Ở tầng trả, B24M xử lý `EXITING` và `EXITED` rồi nhả DO24, xóa kênh đang yêu cầu về 0 và kết thúc khi vùng cửa và cabin đã trống.
