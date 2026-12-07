@@ -1,0 +1,57 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 563e399..f7cb9fc 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -875,11 +875,13 @@ public class MqttBrokerService
+         string? code = ReadString(root, "code");
+         if (type == "ACK" && (result is not ("OK" or "REJECTED") || !IsCanonicalUuid(ReadString(root, "replyTo"))))
+             return null;
++        bool hasTripField = root.TryGetProperty("trip", out var trip);
+         if (result != "REJECTED" || code is not ("BAD_PAYLOAD" or "UNSUPPORTED_VERSION" or "EXPIRED" or "NOT_BOUND" or
+             "NOT_SYNCED" or "INVALID_FLOOR" or "NOT_READY" or "ROBOT_BUSY" or "UNKNOWN_TRIP" or "OUT_OF_ORDER" or
+-            "GRANT_EXPIRED" or "UNSAFE" or "ID_CONFLICT"))
++            "GRANT_EXPIRED" or "UNSAFE" or "ID_CONFLICT" or "PICKUP_ONLY") ||
++            (code == "PICKUP_ONLY" && trip.ValueKind != JsonValueKind.Null))
+             code = null;
+-        if (!root.TryGetProperty("trip", out var trip) || trip.ValueKind != JsonValueKind.Object)
++        if (!hasTripField || trip.ValueKind != JsonValueKind.Object)
+             return type == "ACK" && trip.ValueKind == JsonValueKind.Null
+                 ? new B24mMonitorEvent(direction, robotId, type, ts, Result: result, Code: code) : null;
+ 
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 9bc7249..238c2ba 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8596,7 +8596,9 @@
+       return value === "QUEUED" ? "Đợi lượt kế tiếp" : b24mMonitorValue(value, "");
+     }
+ 
++    const b24mPickupOnlyReply = "Đã nhận yêu cầu gọi tầng đón";
+     const b24mCallRejectReasons = new Map([
++      ["PICKUP_ONLY", "Chế độ chỉ gọi tầng đón"],
+       ["NOT_READY", "B24M chưa sẵn sàng"],
+       ["NOT_SYNCED", "Chưa đồng bộ phiên với B24M"],
+       ["NOT_BOUND", "Robot chưa được ghép với cabin"],
+@@ -8650,7 +8652,10 @@
+         if (event.robotStatus) details.push(b24mMonitorRobotStatus(event.robotStatus));
+         const stage = b24mMonitorStage(event.stage || event.phase);
+         if (stage) details.push(stage);
+-        if (event.result) details.push("Kết quả: " + b24mMonitorValue(event.result));
++        const pickupOnly = event.direction === "down" && event.type === "ACK" &&
++          event.result === "REJECTED" && event.code === "PICKUP_ONLY";
++        if (pickupOnly) details.push(b24mPickupOnlyReply);
++        if (event.result) details.push((pickupOnly ? "Lượt liên tầng · " : "Kết quả: ") + b24mMonitorValue(event.result));
+         if (event.code) details.push("Mã: " + b24mMonitorValue(event.code));
+         if (event.direction === "state" || event.type === "STATE") {
+           details.push("Tầng: " + floor(event.currentFloor),
+@@ -8717,7 +8722,9 @@
+           (Number.isFinite(waitingAt) && Number.isFinite(callAt) ? waitingAt > callAt : !activeTrip);
+         const controller = waitingAtLobby ? null : robot;
+         const callRejected = controller?.callResult === "REJECTED";
+-        const callReply = callRejected ? "Đã từ chối" : controller?.callResult === "OK" ? "Đã chấp nhận" : "-";
++        const pickupOnly = callRejected && controller.callRejectCode === "PICKUP_ONLY";
++        const callReply = pickupOnly ? b24mPickupOnlyReply
++          : callRejected ? "Đã từ chối" : controller?.callResult === "OK" ? "Đã chấp nhận" : "-";
+         const missionStopped = latestMission?.phase === "STOPPED" && Number.isFinite(missionAt) &&
+           !(robotStatusAt > missionAt) && !(waitingAtLobby && waitingAt > missionAt);
+         const mission = latestMission?.phase === "STOPPED" && !missionStopped ? null : latestMission;
