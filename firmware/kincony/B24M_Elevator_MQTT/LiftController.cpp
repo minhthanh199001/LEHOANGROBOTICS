@@ -116,6 +116,11 @@ void LiftController::observeFloor(uint64_t number, uint32_t now) {
 
 void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   now_ = now;
+  // Discard stale position data before millis() can make an old sample appear fresh again.
+  if (floor_ && now - lastFloorAt_ > kFloorFreshMs) {
+    floor_ = 0;
+    floorConfirmed_ = false;
+  }
   if (!networkReady || !clockReady || transportFault_) {
     if (hasClient_) disconnect(!networkReady ? "NETWORK_LOST" : !clockReady ? "CLOCK_INVALID" : transportFault_);
     return;
@@ -503,7 +508,7 @@ void LiftController::handleManualFloor(const cJSON *data) {
 
   const LiftFeedback feedback = panel_.feedback();
   if (!manualFloorTarget_ || !manualFloorReady(feedback)) return;
-  if (floorConfirmed_ && currentFloor(feedback) == manualFloorTarget_) {
+  if (feedback.stopped && rfidConfirmsFloor(manualFloorTarget_)) {
     manualFloorResult_ = ManualFloorResult::Arrived;
   } else if (feedback.doorClosed) {
     manualFloorStartedAt_ = now_;
@@ -1135,7 +1140,7 @@ void LiftController::locallyClearRecovery() {
 
 void LiftController::reportState() {
   const LiftFeedback feedback = panel_.feedback();
-  const uint8_t reportedFloor = currentFloor(feedback);
+  const uint8_t reportedFloor = floor_;
   const bool feedbackKnown = feedback.valid && feedback.configured;
   const Input8State input8 = panel_.input8();
   bool doorOutputOn = false;
@@ -1252,11 +1257,6 @@ bool LiftController::arrival(const Trip &trip, const LiftFeedback &feedback) con
 
 bool LiftController::rfidConfirmsFloor(uint8_t floor) const {
   return floorConfirmed_ && floor_ == floor && now_ - lastFloorAt_ <= kFloorFreshMs;
-}
-
-uint8_t LiftController::currentFloor(const LiftFeedback &feedback) const {
-  if ((feedback.valid && feedback.configured && !feedback.stopped) || now_ - lastFloorAt_ > kFloorFreshMs) return 0;
-  return floor_;
 }
 
 bool LiftController::finished(Stage stage) {
