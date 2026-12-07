@@ -228,6 +228,7 @@ class LiftController {
   bool linked(const Robot *robot) const;
   bool ready() const;
   bool arrival(const Trip &trip, const LiftFeedback &feedback) const;
+  bool rfidConfirmsFloor(uint8_t floor) const;
   uint8_t currentFloor(const LiftFeedback &feedback) const;
   static bool finished(Stage stage);
   static uint8_t target(const Trip &trip);

@@ -114,9 +114,11 @@ bool LiftPanel::writeAllOff(uint32_t now) {
 
 void LiftPanel::endPulse(uint32_t now) {
   if (activeOutput_) {
+    if (activeOutput_ != kDoorOutput) {
+      waitingOff_ = true;
+      offStartedAt_ = now;
+    }
     activeOutput_ = 0;
-    waitingOff_ = true;
-    offStartedAt_ = now;
   }
   if (!writeAllOff(now)) {
     faultLatched_ = true;
@@ -191,7 +193,7 @@ void LiftPanel::tick(uint32_t now, uint32_t onMs, uint32_t offMs) {
     if (activeOutput_) endPulse(now);
     return;
   }
-  const bool waitingToStart = !benchOneShot && (waitingOff_ || (desiredOutput != kDoorOutput && !timingValid));
+  const bool waitingToStart = !benchOneShot && desiredOutput != kDoorOutput && (waitingOff_ || !timingValid);
   if (activeOutput_ || waitingToStart) return;
 
   if (!writeOutputOn(desiredOutput)) {

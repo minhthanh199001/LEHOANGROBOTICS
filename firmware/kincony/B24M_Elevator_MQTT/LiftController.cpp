@@ -376,7 +376,7 @@ void LiftController::serviceBench() {
 
 bool LiftController::benchAtTarget() const {
   // The bench has no cabin-stopped contact; use the same fresh RFID confirmation.
-  return floorConfirmed_ && floor_ == benchChannel_ && now_ - lastFloorAt_ <= kFloorFreshMs;
+  return rfidConfirmsFloor(benchChannel_);
 }
 
 void LiftController::handleBenchPulse(const cJSON *data) {
@@ -534,7 +534,7 @@ void LiftController::serviceManualFloor() {
     stopManualFloor(ManualFloorResult::Aborted);
     return;
   }
-  const bool inTargetZone = floorConfirmed_ && floor_ == manualFloorTarget_ && now_ - lastFloorAt_ <= kFloorFreshMs;
+  const bool inTargetZone = rfidConfirmsFloor(manualFloorTarget_);
   if (inTargetZone && feedback.stopped) {
     stopManualFloor(ManualFloorResult::Arrived);
   } else if (now_ - manualFloorStartedAt_ >= config_.arrivalTimeoutMs) {
@@ -1035,7 +1035,7 @@ void LiftController::serviceTrips() {
       changeStage(*trip, Stage::Arrived);
     } else if (now_ - stageStartedAt_ >= config_.arrivalTimeoutMs) {
       abortActive(trip->dropoff ? Reason::ControllerFault : Reason::PickupTimeout);
-    } else if (currentFloor(feedback) == target(*trip)) {
+    } else if (rfidConfirmsFloor(target(*trip))) {
       // In the target zone, wait for an independent stopped confirmation.
       panel_.release();
     } else {
@@ -1247,7 +1247,11 @@ bool LiftController::ready() const {
 
 bool LiftController::arrival(const Trip &trip, const LiftFeedback &feedback) const {
   return feedback.valid && feedback.configured && feedback.permit && feedback.stopped &&
-         floorConfirmed_ && currentFloor(feedback) == target(trip);
+         rfidConfirmsFloor(target(trip));
+}
+
+bool LiftController::rfidConfirmsFloor(uint8_t floor) const {
+  return floorConfirmed_ && floor_ == floor && now_ - lastFloorAt_ <= kFloorFreshMs;
 }
 
 uint8_t LiftController::currentFloor(const LiftFeedback &feedback) const {
