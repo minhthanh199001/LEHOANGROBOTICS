@@ -117,6 +117,7 @@ class LiftController {
   static constexpr uint32_t kInitialRetryMs = 4000;
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2500;
+  static constexpr uint32_t kRfidStableMs = 2000;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
   enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled, TimingSaved };
   enum class ManualFloorResult : uint8_t { None, Running, Arrived, Rejected, Canceled, Timeout, Aborted, TimingSaved };
@@ -149,11 +150,13 @@ class LiftController {
   uint32_t lastStateAt_ = 0;
   uint32_t stageStartedAt_ = 0;
   uint32_t lastFloorAt_ = 0;
+  uint32_t floorSeenSince_ = 0;
   uint32_t lastStateSignature_ = UINT32_MAX;
   uint64_t lastRfidDec_ = kNoRfid;
   uint64_t reportedRfidDec_ = kNoRfid;
   uint8_t floor_ = 0;
   bool floorConfirmed_ = false;
+  bool floorStable_ = false;
   bool hasClient_ = false;
   bool connected_ = false;
   bool online_ = false;

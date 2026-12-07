@@ -107,9 +107,16 @@ void LiftController::observeFloor(uint64_t number, uint32_t now) {
   if (number < 1 || number > 23) {
     floor_ = 0;
     floorConfirmed_ = false;
+    floorStable_ = false;
     return;
   }
   floorConfirmed_ = floor_ == number && now - lastFloorAt_ <= kFloorFreshMs;
+  if (!floorConfirmed_) {
+    floorSeenSince_ = now;
+    floorStable_ = false;
+  } else if (now - floorSeenSince_ > kRfidStableMs) {
+    floorStable_ = true;
+  }
   floor_ = number;
   lastFloorAt_ = now;
 }
@@ -120,6 +127,7 @@ void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   if (floor_ && now - lastFloorAt_ > kFloorFreshMs) {
     floor_ = 0;
     floorConfirmed_ = false;
+    floorStable_ = false;
   }
   if (!networkReady || !clockReady || transportFault_) {
     if (hasClient_) disconnect(!networkReady ? "NETWORK_LOST" : !clockReady ? "CLOCK_INVALID" : transportFault_);
@@ -1252,7 +1260,7 @@ bool LiftController::ready() const {
 
 bool LiftController::arrival(const Trip &trip, const LiftFeedback &feedback) const {
   return feedback.valid && feedback.configured && feedback.permit && feedback.stopped &&
-         rfidConfirmsFloor(target(trip));
+         floorStable_ && rfidConfirmsFloor(target(trip));
 }
 
 bool LiftController::rfidConfirmsFloor(uint8_t floor) const {
