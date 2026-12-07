@@ -1,0 +1,108 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index 2a3af52..599b4b7 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -78,8 +78,8 @@ public class MqttBrokerService
+         string ControllerStatus, string? FaultCode, string? RfidDec, bool? DoorInput8, bool? DoorOutput24,
+         bool? BenchMode, bool? BenchArmed, bool? BenchDirect, bool? BenchWebControl, string? BenchWindowId, string? BenchAckId,
+         string? BenchResult, bool? BenchTimingConfig, int? DoOnMs, int? DoOffMs, DateTimeOffset UpdatedAt,
+-        bool? ManualFloorControl, bool? ManualTimingConfig, string? ManualFloorCommandId, string? ManualFloorTarget,
+-        string? ManualFloorResult);
++        bool? ManualFloorControl, bool? ManualFloorReady, bool? ManualTimingConfig, string? ManualFloorCommandId,
++        string? ManualFloorTarget, string? ManualFloorResult);
+ 
+     private sealed record B24mMonitorEvent(string Direction, string? RobotId, string Type, DateTimeOffset Ts,
+         string? PickupFloor = null, string? RequestedFloor = null, string? TargetFloor = null,
+@@ -768,11 +768,14 @@ public class MqttBrokerService
+             var manualCommandId = ReadString(root, "manualFloorCommandId");
+             var manualTarget = ReadB24mFloorCode(root, "manualFloorTarget");
+             var manualResult = ReadString(root, "manualFloorResult");
++            // A missing field identifies legacy firmware. Any malformed explicit value stays disabled.
++            bool? manualReady = root.TryGetProperty("manualFloorReady", out var manualReadyValue)
++                ? manualReadyValue.ValueKind == JsonValueKind.True : null;
+             bool validManualReport = IsCanonicalUuid(manualCommandId) && (manualResult switch
+             {
+                 "REJECTED" => true,
+                 "TIMING_SAVED" => manualTarget == null,
+-                "RUNNING" or "ARRIVED" or "CANCELED" or "TIMEOUT" or "ABORTED" => manualTarget != null,
++                "RUNNING" or "PRESSED" or "ARRIVED" or "CANCELED" or "TIMEOUT" or "ABORTED" => manualTarget != null,
+                 _ => false
+             });
+             var status = new B24mStatus(session.StoreId, session.ElevatorId, session.ClientId, true,
+@@ -788,7 +791,7 @@ public class MqttBrokerService
+                 ReadMilliseconds(root, "doOnMs", BenchOnMinMs, BenchOnMaxMs),
+                 ReadMilliseconds(root, "doOffMs", BenchOffMinMs, BenchOffMaxMs),
+                 stamp > now ? now : stamp,
+-                ReadOptionalBoolean(root, "manualFloorControl"), ReadOptionalBoolean(root, "manualTimingConfig"),
++                ReadOptionalBoolean(root, "manualFloorControl"), manualReady, ReadOptionalBoolean(root, "manualTimingConfig"),
+                 validManualReport ? manualCommandId : null, validManualReport ? manualTarget : null,
+                 validManualReport ? manualResult : null);
+             lock (session.BenchLock)
+@@ -1489,7 +1492,9 @@ public class MqttBrokerService
+ 
+         if (request.Floor != null && !cabin.Floors.Contains(request.Floor, StringComparer.Ordinal))
+             return "MANUAL_FLOOR_NOT_MAPPED";
+-        if (status.ControllerStatus != "READY" || status.ManualFloorResult == "RUNNING")
++        bool ready = request.Type == ManualFloorType && status.ManualFloorReady is bool manualReady
++            ? manualReady : status.ControllerStatus == "READY";
++        if (!ready || status.ManualFloorResult == "RUNNING")
+             return "MANUAL_FLOOR_NOT_READY";
+         return null;
+     }
+@@ -1502,7 +1507,7 @@ public class MqttBrokerService
+ 
+         return pending.Request.Type switch
+         {
+-            ManualFloorCancelType => status.ManualFloorResult is "ARRIVED" or "CANCELED" or "TIMEOUT" or "ABORTED",
++            ManualFloorCancelType => status.ManualFloorResult is "PRESSED" or "ARRIVED" or "CANCELED" or "TIMEOUT" or "ABORTED",
+             ManualFloorTimingType => status.ManualFloorTarget == null &&
+                 (status.ManualFloorResult == "REJECTED" ||
+                 (status.ManualFloorResult == "TIMING_SAVED" && pending.Request.Timing is { } timing &&
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index c98ae22..e307e2a 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8781,7 +8781,7 @@
+     const b24mManualFloorViews = new WeakMap();
+     const b24mManualFloorOperations = new Map();
+     const b24mCommandIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+-    const b24mManualFloorTerminalResults = new Set(["ARRIVED", "CANCELED", "REJECTED", "TIMEOUT", "ABORTED"]);
++    const b24mManualFloorTerminalResults = new Set(["PRESSED", "ARRIVED", "CANCELED", "REJECTED", "TIMEOUT", "ABORTED"]);
+     const b24mManualFloorFreshMs = 6000;
+ 
+     function b24mControllerStatusText(status) {
+@@ -8839,12 +8839,14 @@
+       const available = enabled && permitted && capable;
+       const timingCapable = enabled && permitted && state?.manualTimingConfig === true && state.benchMode !== true;
+       const running = state?.manualFloorResult === "RUNNING";
+-      const ready = state?.controllerStatus === "READY" && !running && !pending;
++      const idle = !running && !pending;
++      const controllerReady = state?.controllerStatus === "READY";
++      const manualReady = state?.manualFloorReady == null ? controllerReady : state.manualFloorReady === true;
+       return {
+         state, pending, enabled, permitted, running, capable, timingCapable,
+-        canStart: available && ready,
++        canStart: available && idle && manualReady,
+         canCancel: available && running && !pending && b24mCommandIdPattern.test(state.manualFloorCommandId),
+-        canSaveTiming: timingCapable && ready
++        canSaveTiming: timingCapable && idle && controllerReady
+       };
+     }
+ 
+@@ -8853,6 +8855,7 @@
+       const floor = code ? floors.get(code) || "Tầng " + code : "";
+       switch (state?.manualFloorResult) {
+         case "RUNNING": return "B24M đang gọi " + floor + ".";
++        case "PRESSED": return floor ? "B24M đã nhấn nút " + floor + "." : "B24M đã nhấn nút chọn tầng.";
+         case "ARRIVED": return "B24M xác nhận đã đến " + floor + ".";
+         case "CANCELED": return "B24M đã hủy gọi " + floor + ".";
+         case "REJECTED": return floor ? "B24M từ chối gọi " + floor + "." : "B24M từ chối yêu cầu.";
+@@ -8911,6 +8914,8 @@
+           (state.controllerStatus === "NOT_READY" ? " · Bộ điều khiển chưa sẵn sàng" : "")
+         : running ? "Đang gọi tầng"
+         : pending ? "Đang xử lý yêu cầu"
++        : state.manualFloorReady === true ? "Sẵn sàng gọi tầng thủ công"
++        : state.manualFloorReady != null ? "Chưa sẵn sàng gọi tầng thủ công"
+         : b24mControllerStatusText(state.controllerStatus);
+       for (const button of view.floorButtons) button.disabled = !canStart;
+       view.cancel.hidden = !running;
