@@ -1148,7 +1148,7 @@ void LiftController::locallyClearRecovery() {
 
 void LiftController::reportState() {
   const LiftFeedback feedback = panel_.feedback();
-  const uint8_t reportedFloor = floor_;
+  const uint8_t reportedFloor = floorStable_ ? floor_ : 0;
   const bool feedbackKnown = feedback.valid && feedback.configured;
   const Input8State input8 = panel_.input8();
   bool doorOutputOn = false;
