@@ -38,3 +38,5 @@ b24m-native-timing.patch -text
 CAP_NHAT_CHU_KY_TAY_VA_AUTO_B24M.cmd text eol=crlf
 b24m-pickup-only-monitor.patch -text
 CAP_NHAT_HIEN_THI_GOI_TANG_DON_B24M.cmd text eol=crlf
+b24m-pickup-readiness-monitor.patch -text
+CAP_NHAT_SAN_SANG_GOI_TANG_DON_B24M.cmd text eol=crlf

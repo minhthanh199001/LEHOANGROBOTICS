@@ -1,0 +1,104 @@
+diff --git a/Services/MqttBrokerService.cs b/Services/MqttBrokerService.cs
+index f7cb9fc..c5e9651 100644
+--- a/Services/MqttBrokerService.cs
++++ b/Services/MqttBrokerService.cs
+@@ -79,7 +79,7 @@ public class MqttBrokerService
+         bool? BenchMode, bool? BenchArmed, bool? BenchDirect, bool? BenchWebControl, string? BenchWindowId, string? BenchAckId,
+         string? BenchResult, bool? BenchTimingConfig, int? DoOnMs, int? DoOffMs, DateTimeOffset UpdatedAt,
+         bool? ManualFloorControl, bool? ManualFloorReady, bool? ManualTimingConfig, string? ManualFloorCommandId,
+-        string? ManualFloorTarget, string? ManualFloorResult);
++        string? ManualFloorTarget, string? ManualFloorResult, string? RobotPickupStatus);
+ 
+     private sealed record B24mMonitorEvent(string Direction, string? RobotId, string Type, DateTimeOffset Ts,
+         string? PickupFloor = null, string? RequestedFloor = null, string? TargetFloor = null,
+@@ -98,7 +98,7 @@ public class MqttBrokerService
+         string? WaitingPickupFloor, string? WaitingDestinationFloor, DateTimeOffset? WaitingAt);
+     private sealed record B24mMqttMonitor(bool Online, string? CurrentFloor, bool? DoorInput8, bool? DoorOutput24,
+         DateTimeOffset? UpdatedAt, B24mMonitorRobot[] Robots, B24mMonitorEvent[] Events, B24mRobotLink[] RobotLinks,
+-        RobotMissionProgress[] RobotMissions);
++        RobotMissionProgress[] RobotMissions, string? RobotPickupStatus = null, string? ControllerStatus = null);
+ 
+     private sealed record RobotMissionProgress(string RobotId, string MissionId, int Seq, string PickupFloor,
+         string DestinationFloor, string Phase, string? FailedPhase, string? ReasonCode,
+@@ -768,6 +768,7 @@ public class MqttBrokerService
+             var manualCommandId = ReadString(root, "manualFloorCommandId");
+             var manualTarget = ReadB24mFloorCode(root, "manualFloorTarget");
+             var manualResult = ReadString(root, "manualFloorResult");
++            var pickupStatus = ReadString(root, "robotPickupStatus");
+             // A missing field identifies legacy firmware. Any malformed explicit value stays disabled.
+             bool? manualReady = root.TryGetProperty("manualFloorReady", out var manualReadyValue)
+                 ? manualReadyValue.ValueKind == JsonValueKind.True : null;
+@@ -793,7 +794,8 @@ public class MqttBrokerService
+                 stamp > now ? now : stamp,
+                 ReadOptionalBoolean(root, "manualFloorControl"), manualReady, ReadOptionalBoolean(root, "manualTimingConfig"),
+                 validManualReport ? manualCommandId : null, validManualReport ? manualTarget : null,
+-                validManualReport ? manualResult : null);
++                validManualReport ? manualResult : null,
++                pickupStatus is "READY" or "BUSY" or "NOT_READY" or "ERROR" ? pickupStatus : null);
+             lock (session.BenchLock)
+             {
+                 var previous = session.Status;
+@@ -1211,8 +1213,10 @@ public class MqttBrokerService
+                 .OrderBy(view => view.RobotId, StringComparer.Ordinal).ToArray();
+             var events = session.MonitorEvents.Select(item => item.Event).Reverse()
+                 .Where(entry => entry.RobotId == null || boundRobots.Contains(entry.RobotId)).ToArray();
++            var pickupStatus = fresh ? status!.RobotPickupStatus : null;
+             return new B24mMqttMonitor(fresh, fresh ? status!.CurrentFloor : null,
+-                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events, links, missions);
++                fresh ? status!.DoorInput8 : null, fresh ? status!.DoorOutput24 : null, status?.UpdatedAt, robots, events, links, missions,
++                pickupStatus, pickupStatus != null ? status!.ControllerStatus : null);
+         }
+     }
+ 
+diff --git a/wwwroot/index.html b/wwwroot/index.html
+index 238c2ba..8fd9ce4 100644
+--- a/wwwroot/index.html
++++ b/wwwroot/index.html
+@@ -8693,7 +8693,8 @@
+ 
+       const live = data?.online === true ? data : null;
+       const floor = value => b24mMonitorFloor(value, view.elevator, "-");
+-      view.status.textContent = notice || (live ? "B24M trực tuyến"
++      const pickup = live?.robotPickupStatus ? " · " + b24mControllerSummaryText(live) : "";
++      view.status.textContent = notice || (live ? "B24M trực tuyến" + pickup
+         : data?.online === false ? "B24M ngoại tuyến" : "Chưa nhận trạng thái B24M.");
+       view.floor.textContent = floor(live?.currentFloor);
+       view.di8.textContent = live ? b24mMonitorDi8(live.doorInput8) : "-";
+@@ -8802,6 +8803,19 @@
+       }
+     }
+ 
++    function b24mControllerSummaryText(state) {
++      if (state.controllerStatus === "ERROR" || state.controllerStatus === "RECOVERY") {
++        return b24mControllerStatusText(state.controllerStatus);
++      }
++      switch (state.robotPickupStatus) {
++        case "READY": return "Sẵn sàng nhận lệnh gọi tầng đón";
++        case "BUSY": return "Đang bận gọi tầng";
++        case "NOT_READY": return "Chưa thể nhận lệnh gọi tầng đón";
++        case "ERROR": return "Lỗi nhận lệnh gọi tầng đón";
++        default: return b24mControllerStatusText(state.controllerStatus);
++      }
++    }
++
+     function b24mCabinKey(elevator) {
+       return elevator.controllerModuleId
+         ? JSON.stringify([elevator.storeId, elevator.elevatorId, elevator.controllerModuleId])
+@@ -9117,7 +9131,7 @@
+       panel.querySelector(".b24m-calib-rfid-dec").textContent = rfidDec || (online ? "Chưa đọc" : "—");
+       panel.querySelector(".b24m-calib-door").textContent =
+         online ? b24mMonitorDi8(state.doorInput8) : "—";
+-      const controller = online ? b24mControllerStatusText(state.controllerStatus) : "—";
++      const controller = online ? b24mControllerSummaryText(state) : "—";
+       const fault = online && typeof state.faultCode === "string" && state.faultCode !== "NONE" &&
+         /^[A-Z][A-Z0-9_-]{0,63}$/.test(state.faultCode) ? state.faultCode : "";
+       panel.querySelector(".b24m-calib-controller").textContent = fault ? controller + " · Mã lỗi " + fault : controller;
+@@ -9165,7 +9179,7 @@
+       const details = [
+         floor ? "Tầng " + floor : "",
+         state.doorState ? "Cửa " + state.doorState : "",
+-        state.controllerStatus ? b24mControllerStatusText(state.controllerStatus) : "",
++        state.controllerStatus ? b24mControllerSummaryText(state) : "",
+         typeof state.carStopped === "boolean" ? (state.carStopped ? "Cabin dừng" : "Cabin đang chạy") : "",
+         state.faultCode && state.faultCode !== "NONE" ? "Lỗi " + state.faultCode : ""
+       ].filter(Boolean);
