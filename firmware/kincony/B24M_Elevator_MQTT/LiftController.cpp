@@ -89,7 +89,10 @@ void LiftController::begin() {
     if (saveIdentity()) log_.println("Journal: empty history rebound to configured cabin.");
   }
   if (persistenceOk_) {
-    if (Trip *trip = activeTrip()) changeStage(*trip, Stage::Recovery, Reason::PositionUncertain);
+    if (Trip *trip = activeTrip()) {
+      interruptedNativePickup_ = isNativePickup(*trip);
+      if (!interruptedNativePickup_) changeStage(*trip, Stage::Recovery, Reason::PositionUncertain);
+    }
   }
 }
 
@@ -123,6 +126,10 @@ void LiftController::observeFloor(uint64_t number, uint32_t now) {
 
 void LiftController::tick(uint32_t now, bool networkReady, bool clockReady) {
   now_ = now;
+  if (clockReady && interruptedNativePickup_) {
+    interruptedNativePickup_ = false;
+    if (Trip *trip = activeTrip()) changeStage(*trip, Stage::Skipped, Reason::RobotLinkLost);
+  }
   // Discard stale position data before millis() can make an old sample appear fresh again.
   if (floor_ && now - lastFloorAt_ > kFloorFreshMs) {
     floor_ = 0;
@@ -541,6 +548,18 @@ bool LiftController::manualFloorRunning() const {
   return manualFloorResult_ == ManualFloorResult::Running;
 }
 
+LiftController::ManualFloorResult LiftController::pollNativeFloorCall(uint8_t floor) {
+  if (panel_.outputActive(floor)) return ManualFloorResult::Running;
+  if (floorStable_ && rfidConfirmsFloor(floor)) {
+    return panel_.allOutputsOff() ? ManualFloorResult::Pressed : ManualFloorResult::Aborted;
+  }
+  if (panel_.manualFloorButtonReady() &&
+      (!panel_.allOutputsOff() || !panel_.pressManualFloorButton(floor, timing_->onMs()))) {
+    return ManualFloorResult::Aborted;
+  }
+  return ManualFloorResult::Running;
+}
+
 bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
   const uint32_t ackAt = lastBrokerAckAt_ ? lastBrokerAckAt_ : onlineAt_;
   if (now_ - ackAt >= kManualFloorLeaseMs) return false;
@@ -551,9 +570,21 @@ bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
          feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
 }
 
+bool LiftController::floorCallsAvailable(const LiftFeedback &feedback) const {
+  if (!panel_.manualFloorButtonsEnabled()) return ready();
+  if (!manualFloorReady(feedback)) return false;
+  for (const Trip &trip : journal_.trips) if (trip.stage == Stage::Recovery) return false;
+  return true;
+}
+
+bool LiftController::isNativePickup(const Trip &trip) const {
+  return panel_.manualFloorButtonsEnabled() && trip.stage == Stage::Calling && !trip.dropoff &&
+         !trip.grantId[0] && !trip.acceptedGrant[0];
+}
+
 LiftController::RobotPickupStatus LiftController::robotPickupStatus(const LiftFeedback &feedback) const {
   if (!persistenceOk_ || !panel_.healthy()) return RobotPickupStatus::Error;
-  if (!manualFloorReady(feedback)) return RobotPickupStatus::NotReady;
+  if (!floorCallsAvailable(feedback)) return RobotPickupStatus::NotReady;
   if (manualFloorRunning() || hasUnfinishedTrip() || !panel_.manualFloorButtonReady()) {
     return RobotPickupStatus::Busy;
   }
@@ -578,13 +609,8 @@ void LiftController::serviceManualFloor() {
       stopManualFloor(ManualFloorResult::Timeout);
       return;
     }
-    if (panel_.outputActive(manualFloorTarget_)) return;
-    if (floorStable_ && rfidConfirmsFloor(manualFloorTarget_)) {
-      stopManualFloor(panel_.allOutputsOff() ? ManualFloorResult::Pressed : ManualFloorResult::Aborted);
-    } else if (panel_.manualFloorButtonReady() &&
-               (!panel_.allOutputsOff() || !panel_.pressManualFloorButton(manualFloorTarget_, timing_->onMs()))) {
-      stopManualFloor(ManualFloorResult::Aborted);
-    }
+    const ManualFloorResult result = pollNativeFloorCall(manualFloorTarget_);
+    if (result != ManualFloorResult::Running) stopManualFloor(result);
     return;
   }
   const bool inTargetZone = rfidConfirmsFloor(manualFloorTarget_);
@@ -677,21 +703,12 @@ void LiftController::applyBinding(const cJSON *data) {
     bool kept = false;
     for (size_t i = 0; i < count; ++i) kept |= same(old.id, updated[i].id);
     if (kept) continue;
-    if (manualFloorRunning()) {
-      for (const AckRecord &record : journal_.acks) {
-        if (record.result == Result::PickupOnly && same(record.robotId, old.id) &&
-            same(record.msgId, manualFloorCommandId_)) {
-          stopManualFloor(ManualFloorResult::Aborted);
-          break;
-        }
-      }
-    }
     for (Trip &trip : journal_.trips) {
       if (trip.stage == Stage::Unused || finished(trip.stage) || !same(trip.robotId, old.id)) continue;
       if (trip.stage == Stage::Queued) changeStage(trip, Stage::Skipped, Reason::BindingRevoked);
       else {
         panel_.release();
-        changeStage(trip, Stage::Recovery, Reason::BindingRevoked);
+        changeStage(trip, isNativePickup(trip) ? Stage::Skipped : Stage::Recovery, Reason::BindingRevoked);
       }
     }
     char suffix[80], topic[280];
@@ -830,8 +847,6 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
 
   const char *requestId = string(data, "requestId");
   Trip *trip = nullptr;
-  Trip pickupRequest{};
-  bool startPickup = false;
   bool changed = false;
   Result result = Result::BadPayload;
   if (sync) {
@@ -883,32 +898,19 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
     const uint8_t pickup = floorNumber(data, "pickupFloor");
     const uint8_t destination = floorNumber(data, "destinationFloor");
     Trip *previous = findTrip(robot.id, requestId);
-    const AckRecord *previousPickup = findPickupRequest(robot.id, requestId, utc);
+    const AckRecord *previousPickup = findLegacyPickupRequest(robot.id, requestId, utc);
     if (!pickup || !destination || pickup == destination) {
       result = Result::InvalidFloor;
     } else if (previous) {
       result = (previous->pickup == pickup && previous->destination == destination) ? Result::Ok : Result::IdConflict;
       if (result == Result::Ok) trip = previous;
     } else if (previousPickup) {
-      pickupRequest = previousPickup->snapshot;
-      result = pickupRequest.pickup == pickup && pickupRequest.destination == destination
-                   ? Result::PickupOnly : Result::IdConflict;
-    } else if (panel_.manualFloorButtonsEnabled()) {
-      const RobotPickupStatus pickupStatus = robotPickupStatus(panel_.feedback());
-      if (pickupStatus == RobotPickupStatus::Busy) {
-        result = Result::RobotBusy;
-      } else if (pickupStatus != RobotPickupStatus::Ready || !panel_.allOutputsOff()) {
-        result = Result::NotReady;
-      } else {
-        copy(pickupRequest.requestId, requestId);
-        pickupRequest.pickup = pickup;
-        pickupRequest.destination = destination;
-        result = Result::PickupOnly;
-        startPickup = true;
-      }
+      const Trip &previousRequest = previousPickup->snapshot;
+      result = previousRequest.pickup == pickup && previousRequest.destination == destination
+                   ? Result::Expired : Result::IdConflict;
     } else if (manualFloorRunning()) {
       result = Result::RobotBusy;
-    } else if (!ready()) {
+    } else if (!floorCallsAvailable(panel_.feedback())) {
       result = Result::NotReady;
     } else {
       Trip *slot = nullptr;
@@ -945,17 +947,13 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
       if (result == Result::Ok) trip = matched;
     }
   }
-  // Pickup-only requests have a journal entry for deduplication, but no trip or boarding grant.
-  const Trip *snapshot = result == Result::PickupOnly ? &pickupRequest : trip;
-  if (durableAck(*newRecord, reply, msgId, digest, result, snapshot, changed) && startPickup) {
-    startNativeFloorCall(msgId, pickupRequest.pickup);
-  }
+  durableAck(*newRecord, reply, msgId, digest, result, trip, changed);
 }
 
-const LiftController::AckRecord *LiftController::findPickupRequest(const char *robotId, const char *requestId,
-                                                                   int64_t utc) const {
+const LiftController::AckRecord *LiftController::findLegacyPickupRequest(const char *robotId, const char *requestId,
+                                                                         int64_t utc) const {
   for (const AckRecord &record : journal_.acks) {
-    if (record.msgId[0] && record.result == Result::PickupOnly && utc - record.acceptedAt < kHistoryMs &&
+    if (record.msgId[0] && record.result == Result::LegacyPickupOnly && utc - record.acceptedAt < kHistoryMs &&
         same(record.robotId, robotId) && same(record.snapshot.requestId, requestId)) {
       return &record;
     }
@@ -963,7 +961,7 @@ const LiftController::AckRecord *LiftController::findPickupRequest(const char *r
   return nullptr;
 }
 
-bool LiftController::durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
+void LiftController::durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
                                 Result result, const Trip *trip, bool changed) {
   record = {};
   copy(record.msgId, msgId);
@@ -975,13 +973,12 @@ bool LiftController::durableAck(AckRecord &record, const Robot &robot, const cha
   record.acceptedAt = utcMs();
   if (trip) record.snapshot = *trip;
   if (persist()) {
-    const Trip *active = trip && trip->stage != Stage::Unused ? trip : nullptr;
-    sendAck(robot, msgId, result, active, &record);
-    if (changed && active) reportTrip(*active);
-    return true;
+    if (changed && trip && trip->stage == Stage::Queued) reportState();
+    sendAck(robot, msgId, result, trip, &record);
+    if (changed && trip) reportTrip(*trip);
+  } else {
+    sendAck(robot, msgId, Result::NotReady);
   }
-  sendAck(robot, msgId, Result::NotReady);
-  return false;
 }
 
 LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &trip, const Robot &robot, bool &changed) {
@@ -1007,7 +1004,8 @@ LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &tri
     }
     if (trip.grantId[0] ? !same(trip.grantId, grant) : grant != nullptr) return Result::OutOfOrder;
     panel_.release();
-    const bool clear = feedback.valid && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
+    const bool clear = isNativePickup(trip) ||
+                       (feedback.valid && feedback.permit && feedback.thresholdClear && feedback.cabinClear);
     setStage(trip, clear ? Stage::Skipped : Stage::Recovery, Reason::CannotEnter);
   } else {
     if (!same(grant, trip.grantId)) return Result::OutOfOrder;
@@ -1035,7 +1033,7 @@ LiftController::Result LiftController::handleStatus(const cJSON *data, Trip &tri
 void LiftController::sendAck(const Robot &robot, const char *replyTo, Result result, const Trip *trip, const AckRecord *saved) {
   static const char *const codes[] = {
     nullptr, "BAD_PAYLOAD", "UNSUPPORTED_VERSION", "EXPIRED", "NOT_BOUND", "NOT_SYNCED", "INVALID_FLOOR", "NOT_READY",
-    "ROBOT_BUSY", "UNKNOWN_TRIP", "OUT_OF_ORDER", "GRANT_EXPIRED", "UNSAFE", "ID_CONFLICT", "PICKUP_ONLY"
+    "ROBOT_BUSY", "UNKNOWN_TRIP", "OUT_OF_ORDER", "GRANT_EXPIRED", "UNSAFE", "ID_CONFLICT", "EXPIRED"
   };
   cJSON *data = message("ACK", robot.id, robot.session);
   if (!data) return;
@@ -1109,8 +1107,9 @@ void LiftController::serviceTrips() {
   }
   Trip *trip = activeTrip();
   const LiftFeedback feedback = panel_.feedback();
+  const bool nativeButtons = panel_.manualFloorButtonsEnabled();
   if (!trip) {
-    if (!ready() || !feedback.thresholdClear || !feedback.cabinClear) return;
+    if (!floorCallsAvailable(feedback) || (!nativeButtons && (!feedback.thresholdClear || !feedback.cabinClear))) return;
     Trip *first = nullptr;
     for (Trip &pending : journal_.trips) {
       if (pending.stage == Stage::Queued && (!first || pending.order < first->order)) first = &pending;
@@ -1119,12 +1118,16 @@ void LiftController::serviceTrips() {
     return;
   }
   if (trip->stage == Stage::Recovery) return;
-  if (!ready()) {
+  if (!floorCallsAvailable(feedback)) {
     abortActive(Reason::ControllerFault);
     return;
   }
   if (!linked(findRobot(trip->robotId))) {
     abortActive(Reason::RobotLinkLost);
+    return;
+  }
+  if (nativeButtons) {
+    serviceNativePickup(*trip);
     return;
   }
   const bool atTarget = arrival(*trip, feedback);
@@ -1183,6 +1186,24 @@ void LiftController::serviceTrips() {
   }
 }
 
+void LiftController::serviceNativePickup(Trip &trip) {
+  if (!isNativePickup(trip)) {
+    abortActive(Reason::ControllerFault);
+    return;
+  }
+  if (now_ - stageStartedAt_ >= config_.arrivalTimeoutMs) {
+    abortActive(Reason::PickupTimeout);
+    return;
+  }
+  const ManualFloorResult result = pollNativeFloorCall(trip.pickup);
+  if (result == ManualFloorResult::Pressed) {
+    // RFID confirms the floor request. The native button profile cannot verify a stop for crossing.
+    abortActive(Reason::PositionUncertain);
+  } else if (result == ManualFloorResult::Aborted) {
+    abortActive(Reason::ControllerFault);
+  }
+}
+
 void LiftController::setStage(Trip &trip, Stage stage, Reason reason) {
   trip.stage = stage;
   trip.reason = reason;
@@ -1208,6 +1229,10 @@ void LiftController::abortActive(Reason reason) {
   panel_.release();
   Trip *trip = activeTrip();
   if (!trip || trip->stage == Stage::Recovery) return;
+  if (isNativePickup(*trip)) {
+    changeStage(*trip, Stage::Skipped, reason);
+    return;
+  }
   const LiftFeedback feedback = panel_.feedback();
   const bool beforeEntry = trip->stage == Stage::Calling || trip->stage == Stage::Arrived || trip->stage == Stage::DoorOpened;
   const bool outside = !trip->dropoff && beforeEntry && feedback.valid && feedback.permit &&
@@ -1252,7 +1277,7 @@ void LiftController::reportState() {
   uint8_t status = 0;
   if (recovery) status = 4;
   else if (fault) status = 3;
-  else if (ready()) status = trip || manualFloorRunning() ? 2 : 1;
+  else if (floorCallsAvailable(feedback)) status = hasUnfinishedTrip() || manualFloorRunning() ? 2 : 1;
   const bool nativeButtons = panel_.manualFloorButtonsEnabled();
   const RobotPickupStatus pickupStatus = nativeButtons ? robotPickupStatus(feedback) : RobotPickupStatus::NotReady;
   const bool canCallFloor = manualFloorSubscribed_ &&

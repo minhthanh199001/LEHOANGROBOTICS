@@ -59,7 +59,7 @@ class LiftController {
   };
   enum class Result : uint8_t {
     Ok, BadPayload, UnsupportedVersion, Expired, NotBound, NotSynced, InvalidFloor, NotReady,
-    RobotBusy, UnknownTrip, OutOfOrder, GrantExpired, Unsafe, IdConflict, PickupOnly
+    RobotBusy, UnknownTrip, OutOfOrder, GrantExpired, Unsafe, IdConflict, LegacyPickupOnly
   };
 
   struct Trip {
@@ -163,6 +163,7 @@ class LiftController {
   bool hasClient_ = false;
   bool connected_ = false;
   bool online_ = false;
+  bool interruptedNativePickup_ = false;
   const char *transportFault_ = nullptr;
   const char *lastDisconnectReason_ = "NONE";
   bool persistenceOk_ = false;
@@ -207,10 +208,13 @@ class LiftController {
   void subscribeManualFloor();
   void handleManualFloor(const cJSON *data);
   void startNativeFloorCall(const char *commandId, uint8_t floor);
+  ManualFloorResult pollNativeFloorCall(uint8_t floor);
   void serviceManualFloor();
   void stopManualFloor(ManualFloorResult result);
   bool manualFloorRunning() const;
   bool manualFloorReady(const LiftFeedback &feedback) const;
+  bool floorCallsAvailable(const LiftFeedback &feedback) const;
+  bool isNativePickup(const Trip &trip) const;
   RobotPickupStatus robotPickupStatus(const LiftFeedback &feedback) const;
   bool hasUnfinishedTrip() const;
   bool publish(const char *suffix, cJSON *message, bool retain = false);
@@ -223,11 +227,12 @@ class LiftController {
   void sendAck(const Robot &robot, const char *replyTo, Result result, const Trip *trip = nullptr,
                const AckRecord *saved = nullptr);
   void handleRobot(Robot &robot, const cJSON *data, const char *payload);
-  bool durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
+  void durableAck(AckRecord &record, const Robot &robot, const char *msgId, const uint8_t *digest,
                   Result result, const Trip *trip, bool changed);
-  const AckRecord *findPickupRequest(const char *robotId, const char *requestId, int64_t utc) const;
+  const AckRecord *findLegacyPickupRequest(const char *robotId, const char *requestId, int64_t utc) const;
   Result handleStatus(const cJSON *data, Trip &trip, const Robot &robot, bool &changed);
   void serviceTrips();
+  void serviceNativePickup(Trip &trip);
   void setStage(Trip &trip, Stage stage, Reason reason = Reason::None);
   void changeStage(Trip &trip, Stage stage, Reason reason = Reason::None);
   void abortActive(Reason reason);

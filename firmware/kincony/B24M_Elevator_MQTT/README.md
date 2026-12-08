@@ -66,15 +66,15 @@ DI8 gửi trạng thái cảm biến cửa lên Fleet qua `doorInput8`. Khai bá
 
 ## Gọi tầng từ Fleet
 
-Với DO1–DO23 nối vào các tiếp điểm nút chọn tầng của tủ thang, cấu hình `kEnableManualFloorButtons = true` cung cấp thao tác gọi tầng tay qua Fleet. Mỗi lệnh hợp lệ nhấn nút tầng theo thời gian ON/OFF đã lưu trên Fleet. B24M hoàn thành xung đang bật rồi trả `PRESSED` khi RFID xác nhận mã tầng đích. Chu kỳ cũng kết thúc khi hủy lệnh, hết thời hạn gọi hoặc mất kết nối. Tủ thang tiếp nhận lệnh như thao tác nhấn nút trong cabin. Chế độ này dùng DI8 để báo cửa và RFID để báo vị trí, giữ DO24 tắt và giữ trạng thái `NOT_READY` cho chu trình robot. Fleet dùng trường `manualFloorReady` để hiển thị khả năng gọi tầng tay.
+Với DO1–DO23 nối vào các tiếp điểm nút chọn tầng của tủ thang, `kEnableManualFloorButtons = true` chọn cách phát xung qua các nút này cho yêu cầu từ Fleet và bước gọi tầng đón của robot. Mỗi lệnh hợp lệ nhấn nút tầng theo thời gian ON/OFF đã lưu trên Fleet. B24M hoàn thành xung đang bật rồi trả `PRESSED` cho Fleet khi RFID xác nhận mã tầng được gọi. Chu kỳ cũng kết thúc khi hủy lệnh, hết thời hạn gọi hoặc mất kết nối. Fleet dùng trường `manualFloorReady` để hiển thị khả năng gọi tầng tay.
 
 Trong trang **Thang Máy** của cabin đã ghép B24M, bấm nút tầng đã cấu hình trong mục **Gọi tầng**. B24M dùng mã tầng của cabin để chọn DO tương ứng. Khi cấu hình điều khiển tự động có đủ phản hồi từ tủ thang, thao tác gọi tầng qua Fleet dùng chu kỳ xung ON/OFF đã lưu. B24M nhả DO khi RFID xác nhận tới tầng và cabin đã dừng, khi người dùng bấm dừng yêu cầu, hoặc khi chu trình hết thời gian hay gặp lỗi. Fleet hiển thị kết quả B24M gửi về.
 
 ## Chu trình đón và trả
 
-Trong cấu hình chỉ gọi nút tầng, B24M dùng mã tầng đón của bản tin `CALL` mới với trạng thái `WAITING` từ robot đã ghép. Lucki gửi bản tin này sau khi xác nhận vị trí tại điểm chờ. B24M bắt đầu chu kỳ gọi tầng đón và trả `PICKUP_ONLY` cho cùng mã lệnh. Mã này cho biết đã ghi nhận yêu cầu nhấn nút tầng đón. Lượt qua cửa và tầng trả chỉ thực hiện trong chế độ điều khiển tự động. Bản tin trùng cùng yêu cầu giữ nguyên kết quả và không bắt đầu thêm chu kỳ.
+Mọi `CALL` hợp lệ của robot đã ghép và đang `WAITING` đều dùng hàng đợi lượt tự động. B24M lưu `tripId`, trả `ACK OK` và báo `CALLING` khi phục vụ tầng đón. Nếu chỉ có các nút chọn tầng, B24M hoàn tất xung đang bật khi RFID xác nhận đúng tầng rồi trả `SKIPPED` với lý do `POSITION_UNCERTAIN` vì còn thiếu xác nhận cabin đã dừng từ tủ thang. Một lượt cần phản hồi độc lập từ tủ thang trước bước giữ cửa, cấp quyền qua cửa và chọn tầng trả. Các yêu cầu lặp dùng lại lượt đã lưu.
 
-Ở cấu hình này, `STATE.robotPickupStatus` báo khả năng nhận lệnh gọi tầng đón. B24M báo `READY` sau khi lên MQTT và đồng bộ binding, khi bộ điều khiển hoạt động bình thường và kênh gọi tầng đang rảnh. DI8 và RFID vẫn báo dữ liệu cửa và vị trí. `controllerStatus` tiếp tục mô tả khả năng thực hiện chuyến tự động có qua cửa.
+`STATE.controllerStatus` báo `READY` khi B24M có thể nhận lệnh sau khi lên MQTT và đồng bộ binding, và `BUSY` khi có yêu cầu đang chờ hoặc đang chạy. `STATE.robotPickupStatus` tiếp tục phục vụ các bản Fleet dùng nút chọn tầng. `carStopped` và quyền qua cửa vẫn dựa vào phản hồi từ tủ thang.
 
 - `SYNC` xác lập phiên robot. `CALL` khai báo tầng đón và tầng trả ngay từ đầu theo rule, với tầng dưới dạng chuỗi `"1"`–`"23"`. `PING` mới là điều kiện cấp lượt FIFO. Mỗi cabin phục vụ một lượt tại một thời điểm.
 - Chỉ cần lắp thẻ RFID ở các tầng phục vụ robot. Mã DEC của mỗi thẻ trùng với mã tầng đã lưu trên Fleet. Khi cabin đi giữa tầng hoặc dừng ở tầng không có thẻ, B24M tiếp tục chờ tầng đích trong thời hạn gọi. Xung chọn tầng tuân theo chu kỳ đã cài và điều kiện cho phép của tủ thang.
