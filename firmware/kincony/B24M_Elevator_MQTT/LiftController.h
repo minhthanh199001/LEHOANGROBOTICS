@@ -117,7 +117,7 @@ class LiftController {
   static constexpr uint32_t kInitialRetryMs = 4000;
   static constexpr uint32_t kGrantMs = 10000;
   static constexpr uint32_t kFloorFreshMs = 2000;
-  static constexpr uint32_t kRfidStableMs = 2000;
+  static constexpr uint32_t kRfidStableMs = 3000;
   static constexpr uint64_t kNoRfid = UINT64_MAX;
   enum class BenchResult : uint8_t { None, Pending, Pulsing, Done, Rejected, Stopped, Enabled, TimingSaved };
   enum class ManualFloorResult : uint8_t {
