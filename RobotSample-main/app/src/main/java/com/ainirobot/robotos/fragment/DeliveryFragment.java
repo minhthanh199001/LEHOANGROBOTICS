@@ -5937,6 +5937,14 @@ public class DeliveryFragment extends Fragment {
                     if (!expectedFloor.equals(floor) || !stopped || !"OPEN".equals(door) || !"BUSY".equals(status)) {
                         failElevatorMission("Cabin hoặc cửa đổi trạng thái trong lúc robot qua cửa.");
                     }
+                } else if (step == ElevatorMissionStep.WAITING_PICKUP && pickup.id.equals(floor)) {
+                    if (!stopped) {
+                        mMissionTvStatusDetail.setText("Cabin báo đúng tầng. Đang chờ B24M xác nhận cabin đã dừng.");
+                    } else if (!"OPEN".equals(door)) {
+                        mMissionTvStatusDetail.setText("Cabin đã dừng tại " + pickup.label + ". Đang chờ cửa mở hết.");
+                    } else {
+                        mMissionTvStatusDetail.setText("Cửa cabin đã mở. Đang chờ B24M cấp quyền vào cabin.");
+                    }
                 } else if (step == ElevatorMissionStep.WAITING_PICKUP || step == ElevatorMissionStep.RIDING) {
                     mMissionTvStatusDetail.setText("Tầng cabin " + (floor == null ? "chưa rõ" : floor)
                             + " · Cửa " + missionDoorLabel(door));
@@ -5947,8 +5955,14 @@ public class DeliveryFragment extends Fragment {
             public void onTripProgress(String phase, String stage, String targetFloor, String grantId, String reason) {
                 if (!isCurrentMission(generation)) return;
                 if (mElevatorMissionStep == ElevatorMissionStep.WAITING_PICKUP) {
-                    mMissionTvStatusTitle.setText("QUEUED".equals(stage)
-                            ? "Đang đợi lượt kế tiếp" : "Đang chờ thang tại " + pickup.label);
+                    if ("QUEUED".equals(stage)) {
+                        mMissionTvStatusTitle.setText("Đang đợi lượt kế tiếp");
+                    } else if ("PICKUP".equals(phase) && pickup.id.equals(targetFloor)
+                            && ("ARRIVED".equals(stage) || "DOOR_OPENED".equals(stage))) {
+                        mMissionTvStatusTitle.setText("Cabin đã đến " + pickup.label);
+                    } else {
+                        mMissionTvStatusTitle.setText("Đang chờ thang tại " + pickup.label);
+                    }
                 } else if (mElevatorMissionStep == ElevatorMissionStep.RIDING && "DROPOFF".equals(phase)
                         && "ARRIVED".equals(stage) && destination.id.equals(targetFloor)) {
                     localizeMissionCabin(generation, destination);
@@ -6006,8 +6020,13 @@ public class DeliveryFragment extends Fragment {
             @Override
             public void onTripAborted(String stage, String reason) {
                 if (!isCurrentMission(generation)) return;
-                if ("NOT_READY".equals(reason)) {
-                    failElevatorMission("B24M đã nhận lệnh gọi tại " + pickup.label + " và báo chưa sẵn sàng.",
+                if (mElevatorMissionStep == ElevatorMissionStep.WAITING_PICKUP
+                        && "SKIPPED".equals(stage) && "POSITION_UNCERTAIN".equals(reason)) {
+                    failElevatorMission("Robot đã tới điểm chờ " + pickup.hall.name
+                            + ". B24M chưa xác nhận cabin đã dừng đúng tầng để cấp quyền vào thang.",
+                            "B24M_NOT_READY");
+                } else if ("NOT_READY".equals(reason)) {
+                    failElevatorMission("B24M báo chưa sẵn sàng nhận lệnh gọi tại " + pickup.label + ".",
                             "B24M_NOT_READY");
                 } else {
                     String detail = TextUtils.isEmpty(reason) ? stage : stage + " · " + reason;
@@ -6918,8 +6937,10 @@ public class DeliveryFragment extends Fragment {
         if (hallTest) {
             updateMissionStepUI(0, "Chưa hoàn tất thử điểm chờ", reason, true, "ĐÓNG");
         } else {
+            String detail = "B24M_NOT_READY".equals(reasonCode) ? reason
+                    : reason + " Kiểm tra vị trí robot và trạng thái cabin trước khi chạy lại.";
             updateMissionStepUI(missionStepIndicator(failedStep), "Nhiệm vụ liên tầng bị gián đoạn",
-                    reason + " Kiểm tra vị trí robot và trạng thái cabin trước khi chạy lại.", true, "ĐÓNG");
+                    detail, true, "ĐÓNG");
         }
     }
 
