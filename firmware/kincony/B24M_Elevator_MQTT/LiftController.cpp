@@ -551,6 +551,15 @@ bool LiftController::manualFloorReady(const LiftFeedback &feedback) const {
          feedback.valid && feedback.configured && feedback.permit && feedback.thresholdClear && feedback.cabinClear;
 }
 
+LiftController::RobotPickupStatus LiftController::robotPickupStatus(const LiftFeedback &feedback) const {
+  if (!persistenceOk_ || !panel_.healthy()) return RobotPickupStatus::Error;
+  if (!manualFloorReady(feedback)) return RobotPickupStatus::NotReady;
+  if (manualFloorRunning() || hasUnfinishedTrip() || !panel_.manualFloorButtonReady()) {
+    return RobotPickupStatus::Busy;
+  }
+  return RobotPickupStatus::Ready;
+}
+
 bool LiftController::hasUnfinishedTrip() const {
   for (const Trip &trip : journal_.trips) {
     if (trip.stage != Stage::Unused && !finished(trip.stage)) return true;
@@ -884,11 +893,11 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
       pickupRequest = previousPickup->snapshot;
       result = pickupRequest.pickup == pickup && pickupRequest.destination == destination
                    ? Result::PickupOnly : Result::IdConflict;
-    } else if (manualFloorRunning()) {
-      result = Result::RobotBusy;
     } else if (panel_.manualFloorButtonsEnabled()) {
-      if (hasUnfinishedTrip() || !manualFloorReady(panel_.feedback()) ||
-          !panel_.manualFloorButtonReady() || !panel_.allOutputsOff()) {
+      const RobotPickupStatus pickupStatus = robotPickupStatus(panel_.feedback());
+      if (pickupStatus == RobotPickupStatus::Busy) {
+        result = Result::RobotBusy;
+      } else if (pickupStatus != RobotPickupStatus::Ready || !panel_.allOutputsOff()) {
         result = Result::NotReady;
       } else {
         copy(pickupRequest.requestId, requestId);
@@ -897,6 +906,8 @@ void LiftController::handleRobot(Robot &robot, const cJSON *data, const char *pa
         result = Result::PickupOnly;
         startPickup = true;
       }
+    } else if (manualFloorRunning()) {
+      result = Result::RobotBusy;
     } else if (!ready()) {
       result = Result::NotReady;
     } else {
@@ -1242,14 +1253,17 @@ void LiftController::reportState() {
   if (recovery) status = 4;
   else if (fault) status = 3;
   else if (ready()) status = trip || manualFloorRunning() ? 2 : 1;
-  const bool canCallFloor = manualFloorSubscribed_ && !manualFloorRunning() && !hasUnfinishedTrip() &&
-                            manualFloorReady(feedback) &&
-                            (!panel_.manualFloorButtonsEnabled() || panel_.manualFloorButtonReady());
+  const bool nativeButtons = panel_.manualFloorButtonsEnabled();
+  const RobotPickupStatus pickupStatus = nativeButtons ? robotPickupStatus(feedback) : RobotPickupStatus::NotReady;
+  const bool canCallFloor = manualFloorSubscribed_ &&
+      (nativeButtons ? pickupStatus == RobotPickupStatus::Ready
+                     : !manualFloorRunning() && !hasUnfinishedTrip() && manualFloorReady(feedback));
   const uint32_t signature = reportedFloor | (door << 5) | (stopped << 7) | (status << 9) |
                              (static_cast<uint8_t>(input8) << 12) |
                              (benchArmed() << 14) | (static_cast<uint8_t>(benchResult_) << 15) |
                              (benchSubscribed_ << 18) | ((doorOutputKnown ? (doorOutputOn ? 2 : 1) : 0) << 19) |
-                             (static_cast<uint32_t>(canCallFloor) << 21);
+                             (static_cast<uint32_t>(canCallFloor) << 21) |
+                             (static_cast<uint32_t>(pickupStatus) << 22);
   if (signature == lastStateSignature_ && lastRfidDec_ == reportedRfidDec_ &&
       now_ - lastStateAt_ < kStateIntervalMs) return;
 
@@ -1262,6 +1276,10 @@ void LiftController::reportState() {
   if (stopped) cJSON_AddBoolToObject(data, "carStopped", stopped == 1);
   else cJSON_AddNullToObject(data, "carStopped");
   cJSON_AddStringToObject(data, "controllerStatus", statuses[status]);
+  if (nativeButtons) {
+    static const char *const pickupStatuses[] = {"NOT_READY", "READY", "BUSY", "ERROR"};
+    cJSON_AddStringToObject(data, "robotPickupStatus", pickupStatuses[static_cast<uint8_t>(pickupStatus)]);
+  }
   putOptional(data, "faultCode", recovery ? reasonText(trip->reason) : fault ? "CONTROLLER_FAULT" : nullptr);
   char rfidDec[21];
   if (lastRfidDec_ != kNoRfid) {

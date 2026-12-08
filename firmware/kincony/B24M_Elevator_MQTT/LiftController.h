@@ -123,6 +123,7 @@ class LiftController {
   enum class ManualFloorResult : uint8_t {
     None, Running, Arrived, Rejected, Canceled, Timeout, Aborted, TimingSaved, Pressed
   };
+  enum class RobotPickupStatus : uint8_t { NotReady, Ready, Busy, Error };
   static constexpr int64_t kHistoryMs = 24LL * 60 * 60 * 1000;
 
   const LiftConfig &config_;
@@ -210,6 +211,7 @@ class LiftController {
   void stopManualFloor(ManualFloorResult result);
   bool manualFloorRunning() const;
   bool manualFloorReady(const LiftFeedback &feedback) const;
+  RobotPickupStatus robotPickupStatus(const LiftFeedback &feedback) const;
   bool hasUnfinishedTrip() const;
   bool publish(const char *suffix, cJSON *message, bool retain = false);
   cJSON *message(const char *type, const char *robotId = nullptr, const char *robotSession = nullptr) const;
