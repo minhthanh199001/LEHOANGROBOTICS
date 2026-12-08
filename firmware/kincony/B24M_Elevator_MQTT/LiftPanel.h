@@ -14,7 +14,8 @@ constexpr bool hasCompleteLiftInputMap(LiftInputs pins) {
                             pins.thresholdClear, pins.cabinClear, pins.permit};
   uint32_t assigned = 0;
   for (uint8_t input : inputs) {
-    if (input < 1 || input > 24 || input == kDoorTelemetryInput) return false;
+    if (input < 1 || input > 24) return false;
+    if (input == kDoorTelemetryInput && pins.doorOpen != kDoorTelemetryInput) return false;
     const uint32_t mask = uint32_t{1} << (input - 1);
     if (assigned & mask) return false;
     assigned |= mask;
